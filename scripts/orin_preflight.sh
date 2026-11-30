@@ -98,6 +98,7 @@ else
 fi
 devices=(/dev/ttyTHS* /dev/ttyUSB* /dev/ttyACM* /dev/serial/by-id/*)
 if [[ -e /dev/usv-fcu || -L /dev/usv-fcu ]]; then devices+=(/dev/usv-fcu); fi
+if [[ -e /dev/usv-lidar || -L /dev/usv-lidar ]]; then devices+=(/dev/usv-lidar); fi
 if (( ${#devices[@]} == 0 )); then printf 'No matching serial devices found\n'; fi
 for device in "${devices[@]}"; do
     ls -ld -- "$device"

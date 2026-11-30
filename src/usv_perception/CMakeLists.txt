@@ -11,6 +11,7 @@ add_compile_options(
   $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wpedantic>
 )
 
+option(ENABLE_UNITREE_LIDAR "Build Unitree L1 LiDAR driver" ON)
 set(USE_CUDA AUTO CACHE STRING "Enable CUDA: AUTO, ON, or OFF")
 set_property(CACHE USE_CUDA PROPERTY STRINGS AUTO ON OFF)
 if(NOT USE_CUDA MATCHES "^(AUTO|ON|OFF)$")
@@ -73,11 +74,49 @@ add_executable(bench_water_filter src/bench_water_filter.cpp)
 target_link_libraries(bench_water_filter water_cloud_filter nlohmann_json::nlohmann_json)
 install(TARGETS water_cloud_filter_node bench_water_filter DESTINATION lib/${PROJECT_NAME})
 
+if(ENABLE_UNITREE_LIDAR)
+  if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|x86_64)$")
+    message(FATAL_ERROR
+      "Unitree L1 SDK is unavailable for ${CMAKE_SYSTEM_PROCESSOR}. Set ENABLE_UNITREE_LIDAR=OFF.")
+  endif()
+  find_package(std_msgs REQUIRED)
+  set(unitree_sdk_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/unitree_lidar_sdk")
+  add_library(unitree_lidar_sdk STATIC IMPORTED)
+  set_target_properties(unitree_lidar_sdk PROPERTIES IMPORTED_LOCATION
+    "${unitree_sdk_dir}/lib/${CMAKE_SYSTEM_PROCESSOR}/libunitree_lidar_sdk.a")
+
+  add_library(unitree_lidar_core STATIC src/unitree_lidar_driver.cpp)
+  target_include_directories(unitree_lidar_core PUBLIC include)
+  target_include_directories(unitree_lidar_core SYSTEM PRIVATE "${unitree_sdk_dir}/include")
+  ament_target_dependencies(unitree_lidar_core sensor_msgs)
+  target_link_libraries(unitree_lidar_core unitree_lidar_sdk)
+  # The driver adapts the bundled v1.0.16 archive's allocation and transport calls.
+  target_link_options(unitree_lidar_core INTERFACE
+    "LINKER:--wrap=_Znwm"
+    "LINKER:--wrap=_ZNK6serial6Serial6isOpenEv"
+    "LINKER:--wrap=_ZN6serial6Serial12waitReadableEv"
+    "LINKER:--wrap=socket"
+  )
+
+  add_executable(unitree_lidar_node src/unitree_lidar_node.cpp)
+  target_include_directories(unitree_lidar_node SYSTEM PRIVATE "${unitree_sdk_dir}/include")
+  ament_target_dependencies(unitree_lidar_node rclcpp std_msgs)
+  target_link_libraries(unitree_lidar_node unitree_lidar_core nlohmann_json::nlohmann_json)
+  install(TARGETS unitree_lidar_node DESTINATION lib/${PROJECT_NAME})
+  install(FILES "${unitree_sdk_dir}/NOTICE.md" DESTINATION share/${PROJECT_NAME}/unitree_lidar_sdk)
+endif()
+
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_water_cloud_filter test/test_water_cloud_filter.cpp)
   target_link_libraries(test_water_cloud_filter water_cloud_filter)
   ament_target_dependencies(test_water_cloud_filter tf2)
+  if(ENABLE_UNITREE_LIDAR)
+    ament_add_gtest(test_unitree_lidar test/test_unitree_lidar.cpp)
+    target_include_directories(test_unitree_lidar SYSTEM PRIVATE "${unitree_sdk_dir}/include")
+    target_link_libraries(test_unitree_lidar unitree_lidar_core water_cloud_filter)
+    ament_target_dependencies(test_unitree_lidar tf2)
+  endif()
 endif()
 
 ament_package()

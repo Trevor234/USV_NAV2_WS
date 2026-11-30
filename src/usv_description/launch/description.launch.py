@@ -22,12 +22,18 @@ def generate_launch_description():
         ' vehicle_params:="', LaunchConfiguration('vehicle_params'), '"',
         ' lidar_xyz:="', LaunchConfiguration('lidar_xyz'), '"',
         ' lidar_rpy:="', LaunchConfiguration('lidar_rpy'), '"',
+        ' lidar_imu_in_lidar_xyz:="', LaunchConfiguration('lidar_imu_in_lidar_xyz'), '"',
+        ' lidar_imu_in_lidar_rpy:="', LaunchConfiguration('lidar_imu_in_lidar_rpy'), '"',
     ])
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('vehicle_params', default_value=vehicle),
         DeclareLaunchArgument('lidar_xyz', default_value=calibration['lidar_xyz']),
         DeclareLaunchArgument('lidar_rpy', default_value=calibration['lidar_rpy']),
+        DeclareLaunchArgument(
+            'lidar_imu_in_lidar_xyz', default_value=calibration['lidar_imu_in_lidar_xyz']),
+        DeclareLaunchArgument(
+            'lidar_imu_in_lidar_rpy', default_value=calibration['lidar_imu_in_lidar_rpy']),
         Node(
             package='robot_state_publisher', executable='robot_state_publisher',
             parameters=[{

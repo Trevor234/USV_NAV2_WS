@@ -1,8 +1,10 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="usv">
   <xacro:arg name="vehicle_params" default="$(find usv_nav2_bringup)/config/usv_vehicle_params.yaml"/>
-  <xacro:arg name="lidar_xyz" default="0.15 0.0 0.45"/>
-  <xacro:arg name="lidar_rpy" default="0.0 0.0 0.0"/>
+  <xacro:arg name="lidar_xyz" default="0.0 -0.10 0.76"/>
+  <xacro:arg name="lidar_rpy" default="0.0 0.0 0.7853981634"/>
+  <xacro:arg name="lidar_imu_in_lidar_xyz" default="-0.007698 -0.014655 0.00667"/>
+  <xacro:arg name="lidar_imu_in_lidar_rpy" default="0.0 0.0 0.0"/>
   <xacro:property name="params_file" value="$(arg vehicle_params)"/>
   <xacro:property name="hull" value="${xacro.load_yaml(params_file).vehicle}"/>
   <xacro:property name="height" value="${hull.draft + hull.height}"/>
@@ -25,17 +27,20 @@
       <geometry><box size="${hull.length} ${hull.beam} ${height}"/></geometry>
     </collision>
   </link>
-  <xacro:macro name="fixed_mount" params="child xyz rpy:='0 0 0'">
+  <xacro:macro name="fixed_mount" params="child xyz rpy:='0 0 0' parent:=base_link">
     <link name="${child}"/>
     <joint name="${child}_mount" type="fixed">
-      <parent link="base_link"/>
+      <parent link="${parent}"/>
       <child link="${child}"/>
       <origin xyz="${xyz}" rpy="${rpy}"/>
     </joint>
   </xacro:macro>
+  <xacro:fixed_mount child="boat_bottom" xyz="0.0 0.0 ${-hull.draft}"/>
   <xacro:fixed_mount child="imu_link" xyz="0.0 0.0 0.10"/>
   <xacro:fixed_mount child="gnss_link" xyz="0.024 0.0 0.58"/>
   <xacro:fixed_mount child="lidar_link" xyz="$(arg lidar_xyz)" rpy="$(arg lidar_rpy)"/>
+  <xacro:fixed_mount child="lidar_imu_link" parent="lidar_link"
+                     xyz="$(arg lidar_imu_in_lidar_xyz)" rpy="$(arg lidar_imu_in_lidar_rpy)"/>
   <xacro:fixed_mount child="left_thruster_link" xyz="-0.504 ${hull.d_thruster} -0.055"/>
   <xacro:fixed_mount child="right_thruster_link" xyz="-0.504 ${-hull.d_thruster} -0.055"/>
 </robot>

@@ -12,11 +12,16 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('fcu_url', default_value='tcp://127.0.0.1:5760'),
         DeclareLaunchArgument('params_file', default_value=str(share / 'config/nav2_params_sim_fast.yaml')),
+        DeclareLaunchArgument('enable_lidar', default_value='false', choices=['false', 'true']),
+        DeclareLaunchArgument('lidar_source', default_value='external',
+                              choices=['unitree_l1', 'external']),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(share / 'launch/real_orin.launch.py')),
             launch_arguments={
                 'fcu_url': LaunchConfiguration('fcu_url'),
                 'params_file': LaunchConfiguration('params_file'),
+                'enable_lidar': LaunchConfiguration('enable_lidar'),
+                'lidar_source': LaunchConfiguration('lidar_source'),
             }.items(),
         ),
     ])

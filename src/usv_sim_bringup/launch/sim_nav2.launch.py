@@ -53,6 +53,7 @@ def launch_sim(context):
         ),
         include('usv_description', 'description.launch.py', {
             'use_sim_time': 'true', 'vehicle_params': vehicle_file,
+            'lidar_xyz': '0.15 0.0 0.45', 'lidar_rpy': '0.0 0.0 0.0',
         }),
         Node(
             package='usv_localization', executable='odom_tf_bridge_node', output='screen',

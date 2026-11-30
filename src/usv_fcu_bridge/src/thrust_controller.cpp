@@ -47,7 +47,7 @@ VrxThrust::VrxThrust(ThrustConfig config)
 
 ///速度控制（u_cmd 前向速度命令，r_cmd 角速度命令，u_meas 实际前向速度，r_meas 实际角速度） 
 Thrust VrxThrust::allocate(double u_cmd, double r_cmd, double u_meas, double r_meas, double dt)
-{/
+{
   const auto & c = config_;
   const double force = std::abs(c.xu) * u_cmd + std::abs(c.xuu) * u_cmd * std::abs(u_cmd) +
     c.kp_u * (u_cmd - u_meas);

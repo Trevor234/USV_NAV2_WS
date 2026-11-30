@@ -2,10 +2,14 @@ from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import (
+    DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction,
+    UnsetLaunchConfiguration,
+)
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 import yaml
 
 
@@ -84,6 +88,16 @@ def configure(context):
     if battery:
         bridge['require_battery'] = battery == 'true'
 
+    description_args = {'use_sim_time': 'false', 'vehicle_params': vehicle_file}
+    description_defaults = []
+    for name in ('lidar_xyz', 'lidar_rpy'):
+        value = arg(name)
+        if value:
+            description_args[name] = value
+        else:
+            # The included launch inherits configurations, including empty values.
+            description_defaults.append(UnsetLaunchConfiguration(name))
+
     actions = [
         # Keep the internal ROS node names used in mavros_orin.yaml.
         Node(
@@ -93,8 +107,10 @@ def configure(context):
                 'gcs_url': arg('gcs_url'),
             }],
         ),
-        include('usv_description', 'description.launch.py',
-                use_sim_time='false', vehicle_params=vehicle_file),
+        GroupAction([
+            *description_defaults,
+            include('usv_description', 'description.launch.py', **description_args),
+        ]),
         Node(
             package='usv_localization', executable='odom_tf_bridge_node', output='screen',
             parameters=[{'input_odom_topic': '/mavros/local_position/odom'}],
@@ -116,8 +132,24 @@ def configure(context):
         ),
     ]
     if arg('enable_lidar') == 'true':
+        lidar_params_file = arg('lidar_params_file')
+        if arg('lidar_source') == 'unitree_l1':
+            driver_overrides = {
+                'transport': arg('lidar_transport'),
+                'initialize_working_mode': arg('initialize_lidar_working_mode') == 'true',
+            }
+            port = arg('lidar_port')
+            if port:
+                driver_overrides['port'] = ParameterValue(port, value_type=str)
+            actions.append(Node(
+                package='usv_perception', executable='unitree_lidar_node',
+                name='unitree_lidar_node', output='screen',
+                parameters=[lidar_params_file, driver_overrides],
+            ))
         actions.append(Node(
-            package='usv_perception', executable='water_cloud_filter_node', output='screen',
+            package='usv_perception', executable='water_cloud_filter_node',
+            name='water_cloud_filter_node', output='screen',
+            parameters=[lidar_params_file, {'backend': arg('perception_backend')}],
         ))
     return actions
 
@@ -129,7 +161,17 @@ def generate_launch_description():
         DeclareLaunchArgument('params_file', default_value=str(config / 'nav2_params_real_safe.yaml')),
         DeclareLaunchArgument('fcu_url', default_value=''),
         DeclareLaunchArgument('gcs_url', default_value=''),
-        DeclareLaunchArgument('enable_lidar', default_value='false', choices=['false', 'true']),
+        DeclareLaunchArgument('enable_lidar', default_value='true', choices=['false', 'true']),
+        DeclareLaunchArgument('lidar_source', default_value='unitree_l1',
+                              choices=['unitree_l1', 'external']),
+        DeclareLaunchArgument('lidar_transport', default_value='serial', choices=['serial', 'udp']),
+        DeclareLaunchArgument('lidar_port', default_value=''),
+        DeclareLaunchArgument('initialize_lidar_working_mode', default_value='true',
+                              choices=['true', 'false']),
+        DeclareLaunchArgument('lidar_params_file', default_value=str(config / 'lidar_unitree_l1.yaml')),
+        DeclareLaunchArgument('perception_backend', default_value='auto', choices=['auto', 'cuda', 'cpu']),
+        DeclareLaunchArgument('lidar_xyz', default_value=''),
+        DeclareLaunchArgument('lidar_rpy', default_value=''),
         DeclareLaunchArgument('output_mode', default_value='mavros_guided_vel',
                               choices=['mavros_guided_vel', 'mavros_rc_thrust']),
         DeclareLaunchArgument('thrust_input_mode', default_value='inverse_dynamics',

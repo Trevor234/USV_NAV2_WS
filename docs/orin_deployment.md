@@ -154,11 +154,40 @@ stat -Lc '%A %G %n' /dev/usv-fcu
 id -nG
 ~~~
 
-USB 方案把上述查询和触发命令里的 ttyTHS1 改为实际设备名。通过 M4 压测后安装服务，用 start 启动 M5 台架检查。可选的 /etc/default/usv-nav2 适合配置 ROS_DOMAIN_ID 等环境变量。私密配置由部署环境提供。台架验证完成后再启用开机启动。
+FCU 使用 USB 时，把上述查询和触发命令里的 `ttyTHS1` 改为实际设备名。连接 Unitree L1 后，按下列命令查找雷达 USB 转串口适配器的属性。`/dev/ttyUSB0` 是示例查询路径，按实际枚举结果替换。安装模板后在板端编辑规则，用同一 USB 父设备的 `idVendor`、`idProduct` 和 `serial` 替换占位值，只取消匹配雷达适配器的一行的注释。FCU 也使用 USB 时，核对两份规则分别匹配各自的适配器，防止串口重新编号后互换。
+
+~~~bash
+udevadm info --attribute-walk --name=/dev/ttyUSB0
+sudo install -m 0644 scripts/deploy/99-usv-lidar.rules /etc/udev/rules.d/99-usv-lidar.rules
+sudoedit /etc/udev/rules.d/99-usv-lidar.rules
+sudo udevadm control --reload-rules
+# 重插雷达 USB 转串口适配器后继续
+udevadm settle
+ls -l /dev/usv-lidar /dev/usv-fcu
+stat -Lc '%a %G %n' /dev/usv-lidar
+test -r /dev/usv-lidar && test -w /dev/usv-lidar
+~~~
+
+确认 `/dev/usv-lidar` 指向雷达对应的 tty，目标设备权限为 `660 dialout`，当前部署用户可读写，且 `/dev/usv-fcu` 指向飞控对应的 tty。
+
+通过 M4 压测后安装服务。可选的 `/etc/default/usv-nav2` 适合配置 `ROS_DOMAIN_ID` 等环境变量。私密配置由部署环境提供。
 
 ~~~bash
 sudo install -m 0644 scripts/deploy/usv-nav2.service /etc/systemd/system/usv-nav2.service
 sudo systemctl daemon-reload
+~~~
+
+使用 `/dev/usv-lidar` 时，执行 `sudo systemctl edit usv-nav2.service`，添加以下 override。先用空的 `ExecStart=` 清除原命令，再保留原启动参数并追加 `lidar_port:=/dev/usv-lidar`。使用已确认归属雷达的默认串口 `/dev/ttyUSB0` 时，可沿用服务的原始启动命令。
+
+~~~ini
+[Service]
+ExecStart=
+ExecStart=/bin/bash -ec 'cd -P .; source /opt/ros/jazzy/setup.bash; source ./install/local_setup.bash; exec ros2 launch usv_nav2_bringup real_orin.launch.py mppi_backend:=cuda lidar_port:=/dev/usv-lidar'
+~~~
+
+启动服务进行 M5 台架检查，已运行的服务用 `restart` 应用覆盖。台架验证完成后再启用开机启动。
+
+~~~bash
 sudo systemctl start usv-nav2.service
 systemctl status usv-nav2.service
 journalctl -u usv-nav2.service -b -n 100 --no-pager
@@ -184,7 +213,8 @@ journalctl -u usv-nav2.service -b -n 100 --no-pager
 - [ ] 确认模式契约为 mavros_guided_vel 配 GUIDED，或 mavros_rc_thrust 配 MANUAL。核对 auto_arm=false、auto_mode_switch=false、failsafe_mode=report。台架断开 FCU、切换至不允许的模式或停止指令，观察桥接报告并验证无控制下发。
 - [ ] 检查 MAVLink 对应实例的 SRx_POSITION ≥ 10、SRx_EXTRA1 ≥ 20、SRx_EXTRA2 ≥ 10 Hz。新固件参数名为 MAVn_POSITION、MAVn_EXTRA1、MAVn_EXTRA2。实例按启用 MAVLink 的端口顺序编号，依据飞控实际流速复核这些设置。EXTRA2 对应 VFR_HUD。 [ArduPilot 端口与速率](https://ardupilot.org/rover/docs/common-telemetry-port-setup.html) · [参数改名映射](https://docs.ardupilot.org/rover/docs/common-param-name-changes.html) · [MAVLink 流定义](https://ardupilot.org/rover/docs/common-mavlink-configuration.html)
 - [ ] 核对心跳、里程计、电池和 GNSS/IMU 更新，检查 map → odom → base_link、艇体速度轴向以及传感器外参。有效速度链为 TwistStamped，frame_id=base_link，时间戳新鲜，艇体纵向速度取 linear.x。
-- [ ] 服务默认 enable_lidar=false。需要 LiDAR 的首航配置应通过 systemd override 的 ExecStart 保留原参数并追加 enable_lidar:=true，确认点云时间戳对应的 base_stabilized 变换、滤波输出及碰撞监控均有效后再使用该配置。
+- [ ] `real_orin.launch.py` 默认 `enable_lidar=true`、`lidar_source=unitree_l1`，`usv-nav2.service` 沿用这两个默认值。无雷达台架测试可在手动启动命令或 systemd override 的 `ExecStart` 中追加 `enable_lidar:=false`，恢复接雷达的台架配置时移除此参数。
+- [ ] 接上 Unitree L1 后，确认 `/lidar/points` 约 10 Hz、帧为 `lidar_link`，`/usv/lidar_status` 报告实际串口并持续收到点云。检查点云时间戳对应的 `base_stabilized` → `lidar_link` 变换和滤波输出，两路滤波输出的帧均为 `base_stabilized`。确认 `boat_bottom` → `lidar_link` 平移为 `[0.0, -0.10, 0.86]` m、yaw 为 `+45°`。在保持飞控未武装、推进器隔离的台架上，确认近处障碍触发碰撞监控减速或停止。
 - [ ] 首航前确认载荷、供电、散热、定位质量、地理围栏、回收条件和遥控接管。先在安全水域以低速验证前进、转向和停止响应，再逐步执行单段航点任务。出现通信、定位、温度或围栏异常时由操作员接管并记录事件。
 
 台架可在加载当前发布环境后执行以下只读取数命令。使用与服务一致的 ROS_DOMAIN_ID。
@@ -200,4 +230,31 @@ ros2 topic hz /mavros/local_position/odom
 ros2 topic hz /mavros/imu/data
 ros2 run tf2_ros tf2_echo map base_link
 ros2 topic info -v /cmd_vel
+~~~
+
+接上 Unitree L1 后可按第 4 节启动服务。若改用手动启动，先停止服务，在已加载当前发布环境的终端运行以下命令。使用默认串口时将 `lidar_port` 改为 `/dev/ttyUSB0`。
+
+~~~bash
+ros2 launch usv_nav2_bringup real_orin.launch.py lidar_port:=/dev/usv-lidar mppi_backend:=cuda
+~~~
+
+在另一个加载了相同发布环境和 `ROS_DOMAIN_ID` 的终端执行以下只读取数命令。持续输出的命令可分别运行，取得样本后用 `Ctrl-C` 停止。
+
+~~~bash
+ros2 topic hz /lidar/points
+ros2 topic echo /lidar/points --once --field header --qos-profile sensor_data
+ros2 topic hz /perception/obstacles_cloud
+ros2 topic echo /perception/obstacles_cloud --once --field header --qos-profile sensor_data
+ros2 topic hz /perception/scan
+ros2 topic echo /perception/scan --once --field header --qos-profile sensor_data
+ros2 topic echo /usv/lidar_status --once
+ros2 run tf2_ros tf2_echo base_stabilized lidar_link
+ros2 run tf2_ros tf2_echo boat_bottom lidar_link
+~~~
+
+持续收到与输入点云时间戳一致的滤波输出，可确认滤波节点能按点云时间取到变换。验证碰撞监控时，在台架已提供测试速度指令的情况下，用两个终端分别读取以下话题，对照障碍进入减速区和停止区前后的输入与输出速度。
+
+~~~bash
+ros2 topic echo /cmd_vel_smoothed
+ros2 topic echo /cmd_vel
 ~~~

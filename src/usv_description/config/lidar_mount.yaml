@@ -1,3 +1,9 @@
-# Default calibration for the mast. Pass these arguments to description.launch.py.
-lidar_xyz: "0.15 0.0 0.45"
-lidar_rpy: "0.0 0.0 0.0"
+# lidar_project/src/my_mapping_launcher/config/sensor_mounting_real.yaml
+# gives the LiDAR pose from boat_bottom as [0.0, -0.10, 0.86] m and yaw +45°.
+# To express it from the waterline base_link, subtract the 0.10 m draft
+# in usv_vehicle_params.yaml from z and convert yaw to radians.
+lidar_xyz: "0.0 -0.10 0.76"
+lidar_rpy: "0.0 0.0 0.7853981634"
+# Invert the same calibration's lidar_in_imu transform. Its rotation is identity.
+lidar_imu_in_lidar_xyz: "-0.007698 -0.014655 0.00667"
+lidar_imu_in_lidar_rpy: "0.0 0.0 0.0"
