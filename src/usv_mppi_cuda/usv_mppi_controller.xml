@@ -1,0 +1,5 @@
+<library path="usv_mppi_controller">
+  <class type="usv_mppi_cuda::MppiController" base_class_type="nav2_core::Controller">
+    <description>USV MPPI controller with CUDA and CPU backends.</description>
+  </class>
+</library>

@@ -1,0 +1,169 @@
+#include "usv_fcu_bridge/safety_monitor.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace usv_fcu_bridge
+{
+namespace
+{
+bool positive(double value)//判断有限正数
+{
+  return std::isfinite(value) && value > 0.0;
+}
+
+uint32_t sampleReason(double age, bool valid, double limit, Reason absent, Reason bad, Reason late)
+{
+  if (std::isnan(age)) {
+    return valid ? absent : bad;
+  }
+  if (!valid || age < 0.0) {
+    return bad;
+  }
+  return age >= limit ? late : 0U;
+}
+}  // namespace
+
+SafetyMonitor::SafetyMonitor(
+  const SafetyConfig & config, std::string_view output_mode,
+  const std::vector<std::string> & allowed_modes)
+: config_(config), simulation_(output_mode == "vrx_thrust")
+{
+  if (!validateFcuModeContract(output_mode, allowed_modes)) {
+    throw std::invalid_argument("Invalid output_mode / allowed_fcu_modes contract");
+  }
+  if (!allowed_modes.empty()) {
+    allowed_mode_ = allowed_modes.front();
+  }
+  const auto & c = config_;
+  if (!positive(c.state_timeout_s) || !positive(c.odom_timeout_s) ||
+    !positive(c.cmd_timeout_s) || !positive(c.battery_timeout_s) ||
+    !positive(c.geofence_radius) || !positive(c.max_speed_mps) ||
+    !positive(c.critical_battery_v) || !positive(c.low_battery_v) ||
+    c.critical_battery_v > c.low_battery_v || !std::isfinite(c.geofence_center_x) ||
+    !std::isfinite(c.geofence_center_y))
+  {
+    throw std::invalid_argument("Invalid safety monitor configuration");
+  }
+}
+
+SafetyReport SafetyMonitor::evaluate(const SafetyInputs & in)
+{
+  SafetyReport out;
+  if (!simulation_) {
+    if (std::isnan(in.state_age_s)) {
+      out.reasons |= StateMissing;
+    } else if (in.state_age_s < 0.0 || in.state_age_s >= config_.state_timeout_s) {
+      out.reasons |= StateTimeout;
+    }
+    if (!in.connected) {out.reasons |= Disconnected;}
+    if (!in.armed) {out.reasons |= Disarmed;}
+    if (in.mode != allowed_mode_) {out.reasons |= ModeMismatch;}
+  }
+  const bool finite_odom = std::isfinite(in.x) && std::isfinite(in.y) &&
+    std::isfinite(in.u) && std::isfinite(in.v);
+  out.reasons |= sampleReason(
+    in.odom_age_s, in.odom_valid && finite_odom, config_.odom_timeout_s,
+    OdomMissing, OdomInvalid, OdomTimeout);
+  out.reasons |= sampleReason(
+    in.cmd_age_s, in.command_valid, config_.cmd_timeout_s,
+    CommandMissing, CommandInvalid, CommandTimeout);
+  if (in.odom_valid && finite_odom && std::isfinite(in.odom_age_s)) {
+    out.distance_from_home_m = std::hypot(
+      in.x - config_.geofence_center_x, in.y - config_.geofence_center_y);
+    if (out.distance_from_home_m > config_.geofence_radius) {out.reasons |= Geofence;}
+    if (std::hypot(in.u, in.v) > config_.max_speed_mps) {out.reasons |= Overspeed;}
+  }
+  if (positive(in.battery_v)) {
+    if (in.battery_v < config_.low_battery_v) {out.reasons |= LowBattery;}
+    if (in.battery_v < config_.critical_battery_v) {out.reasons |= CriticalBattery;}
+    if (in.battery_age_s < 0.0 || in.battery_age_s >= config_.battery_timeout_s) {
+      out.reasons |= BatteryTimeout;
+    }
+  } else if (config_.require_battery) {
+    out.reasons |= BatteryMissing;
+  }
+
+  constexpr uint32_t immediate_faults = Geofence | Overspeed | CriticalBattery |
+    OdomInvalid | CommandInvalid;
+  constexpr uint32_t watchdogs = StateTimeout | OdomTimeout | CommandTimeout | BatteryTimeout;
+  if ((out.reasons & immediate_faults) || (was_active_ && (out.reasons & watchdogs))) {
+    out.state = SafetyState::Failsafe;
+  } else if ((out.reasons & ~LowBattery) == 0U) {
+    out.state = SafetyState::Active;
+    was_active_ = true;
+  }
+  return out;
+}
+
+GuidedVelocity::GuidedVelocity(double min_u, double max_u, double max_r)
+: min_u_(min_u), max_u_(max_u), max_r_(max_r)
+{
+  if (!std::isfinite(min_u) || min_u > 0.0 || !positive(max_u) || !positive(max_r)) {
+    throw std::invalid_argument("Invalid guided velocity limits");
+  }
+}
+
+Velocity GuidedVelocity::output(const SafetyReport & safety, Velocity demand) const
+{
+  if (!safety.active() || !std::isfinite(demand.u) || !std::isfinite(demand.r)) {
+    return {};
+  }
+  return {std::clamp(demand.u, min_u_, max_u_), std::clamp(demand.r, -max_r_, max_r_)};
+}
+
+bool validateRcPwmContract(int min_pwm, int center_pwm, int max_pwm)
+{
+  return min_pwm == kRcPwmMin && center_pwm == kRcPwmCenter && max_pwm == kRcPwmMax;
+}
+
+RcThrust::RcThrust(RcConfig config)
+: config_(config)
+{
+  const auto & c = config_;
+  if (!validateRcPwmContract(c.min_pwm, c.center_pwm, c.max_pwm)) {
+    throw std::invalid_argument("Invalid RC PWM contract: expected 1000/1500/2000 us");
+  }
+  // MAVLink uses zero as the release value only for channels 1 through 8.
+  const auto releasable = [](int channel) {return channel >= 0 && channel < 8;};
+  if (!releasable(c.steering_channel) || !releasable(c.throttle_channel) ||
+    c.steering_channel == c.throttle_channel ||
+    std::abs(c.steering_sign) != 1.0 ||
+    std::abs(c.throttle_sign) != 1.0 || !positive(c.steering_gain) ||
+    !positive(c.throttle_gain) || !positive(c.max_forward) || !positive(c.max_reverse) ||
+    !positive(c.max_rate))
+  {
+    throw std::invalid_argument("Invalid RC thrust calibration");
+  }
+}
+
+RcThrust::Channels RcThrust::output(const SafetyReport & safety, Thrust target, double dt)
+{
+  Channels channels{};
+  if (!safety.active() || !std::isfinite(target.left) || !std::isfinite(target.right) ||
+    !positive(dt))
+  {
+    last_ = {};
+    return channels;
+  }
+  const auto & c = config_;
+  const double delta = c.max_rate * dt;
+  const auto normalized = [&c, delta](double requested, double & last) {
+      const double bounded = std::clamp(requested, -c.max_reverse, c.max_forward);
+      last += std::clamp(bounded - last, -delta, delta);
+      return last / (last < 0.0 ? c.max_reverse : c.max_forward);
+    };
+  const double left = normalized(target.left, last_.left);
+  const double right = normalized(target.right, last_.right);
+  const auto pwm = [&c](double value) {
+      const double demand = std::clamp(value, -1.0, 1.0);
+      const int span = demand < 0.0 ? c.center_pwm - c.min_pwm : c.max_pwm - c.center_pwm;
+      return static_cast<uint16_t>(std::lround(c.center_pwm + demand * span));
+    };
+  channels.fill(std::numeric_limits<uint16_t>::max());
+  channels[c.steering_channel] = pwm(c.steering_sign * c.steering_gain * (right - left) / 2.0);
+  channels[c.throttle_channel] = pwm(c.throttle_sign * c.throttle_gain * (right + left) / 2.0);
+  return channels;
+}
+}  // namespace usv_fcu_bridge

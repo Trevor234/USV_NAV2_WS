@@ -1,0 +1,7 @@
+# Deployment template for the NTRIP client. Supply connection values from the deployment environment.
+ntrip:
+  host: caster.example.invalid
+  port: 2101
+  mountpoint: "<NTRIP_MOUNTPOINT>"
+  username: "<NTRIP_USERNAME>"
+  password: "<NTRIP_PASSWORD>"

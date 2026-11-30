@@ -1,0 +1,162 @@
+# 实船参数真值。此文件采用通用 YAML；bringup 按需投影到各 ROS 节点参数。
+# 旧配置来源均指 usv_mpc_ws/src/usv_bringup/config 下的同名文件。
+# 长度、角度和时间采用 SI，PWM、电压和求解预算按各键所注单位。
+
+# usv_params.yaml -> vehicle，实船满载辨识参数。
+vehicle:
+  mass: 14.2           # kg，含载荷
+  Iz: 2.13             # kg·m²，绕 base_link 原点的艏摇惯量
+  xg: 0.12             # m，质心在 base_link 的 +x 方向，y=z=0
+  d_thruster: 0.25     # m，半推进器间距，全间距 0.50 m
+  length: 1.2          # m，总长
+  beam: 0.6            # m，总宽
+  draft: 0.10          # m，吃水
+  height: 0.30         # m，水面以上的干舷高度
+
+# usv_params.yaml -> vehicle，保留 2026-07-23 辨识与 2026-09-03 阶段 3 更新。
+# 负号采用 Fossen 导数约定。u/v 是纵荡/横荡速度 (m/s)，r 是艏摇角速度 (rad/s)。
+hydrodynamics:
+  Xu_dot: -2.0        # kg，纵荡附加质量导数
+  Yv_dot: -8.0        # kg，横荡附加质量导数
+  Yr_dot: 0.0         # kg·m，横荡力对艏摇角加速度的导数
+  Nv_dot: -0.363545   # kg·m，艏摇力矩对横荡加速度的导数
+  Nr_dot: -3.41       # kg·m²，阶段 3 由 Iz_eff=5.537 kg·m² 反解
+  Xu: -2.272063       # N/(m/s)，直航辨识 R²=0.54
+  Yv: -2.629019       # N/(m/s)
+  Yr: 0.0             # N/(rad/s)，旧配置置零以消除开环不稳定
+  Nv: 0.0             # N·m/(m/s)，旧配置置零以消除开环不稳定
+  Nr: -3.105          # N·m/(rad/s)，阶段 3 更新
+  Xuu: -11.571784     # N/(m/s)²，乘 |u|u
+  Yvv: -0.05          # N/(m/s)²，乘 |v|v
+  Yrr: 0.0            # N/(rad/s)²，耦合项置零
+  Nvv: 0.0            # N·m/(m/s)²，耦合项置零
+  Nrr: -0.71          # N·m/(rad/s)²，阶段 3 更新，乘 |r|r
+  # mpc_params_B.yaml -> 旧 NMPC 追溯参数。Nav2 的控制器参数在启用时单独映射。
+  # 旧输出 rc_override 对应 mavros_contract.output_modes.mavros_rc_thrust。
+  # 推力约束来自下方 thruster，飞控状态要求来自 mavros_contract。
+  legacy_nmpc:
+    control_mode: dynamic
+    output_mode: rc_override
+    mpc_dt: 0.2                   # s，5 Hz
+    horizon: 20                   # 步
+    publish_predicted: true
+    max_solve_time_ms: 200.0      # ms
+    odom_timeout_s: 3.0           # s，旧 NMPC 输入超时，独立于 safety.odom_timeout_s
+    state_timeout_s: 5.0          # s，旧 NMPC 的 MAVLink 心跳超时
+    reference_start_offset: 8     # 路径采样点数
+    dt: 0.2                       # s，动力学求解步长
+    Q: [20.0, 20.0, 50.0, 8.0, 1.0, 8.0]  # [x, y, yaw, u, v, r] 运行代价权重
+    R: [0.05, 0.05]               # [T_left, T_right] 运行代价权重
+    Rd: [0.2, 0.2]                # 每步推力增量权重，按上述 dt 调谐
+    Qf_scale: 8.0                 # 终端代价倍率
+
+# usv_params.yaml -> thruster；PWM 范围与 rc_override / mavros_contract 统一为 1000–2000 µs、中位 1500 µs。
+# 25 N 是旧配置采用的单桨推力假设，来源注明未做系柱拉力标定。
+# mpc_params_B.yaml -> dynamic，T_max=T_max_forward，T_min=-T_max_reverse。
+thruster:
+  pwm_min: 1000        # µs
+  pwm_center: 1500     # µs
+  pwm_max: 2000        # µs
+  T_max_forward: 25.0  # N，单桨正向上限
+  T_max_reverse: 25.0  # N，单桨反向推力的绝对值
+  dT_max: 80.0         # N/s，单桨推力变化率上限
+
+# mpc_params_B.yaml -> ArduRover MANUAL 输入链。PWM 范围按统一契约收口为 1000–2000 µs、中位 1500 µs。
+rc_override:
+  rc_steering_channel: 0       # MAVROS 零基索引，RC1
+  rc_throttle_channel: 2       # MAVROS 零基索引，RC3
+  rc_pwm_min: 1000             # µs，统一 PWM 契约下限
+  rc_pwm_center: 1500          # µs，统一 PWM 契约中位
+  rc_pwm_max: 2000             # µs，统一 PWM 契约上限
+  steering_sign: -1.0          # RC1 与旧 NMPC TR-TL 的符号相反
+  throttle_sign: 1.0           # 高 RC3 对应前进
+  steering_gain: 0.4           # 无量纲
+  throttle_gain: 0.75          # 无量纲，旧配置按 SITL 调整
+
+# mpc_params_A.yaml -> kinematic，实测运动学上限。巡航调度见 cruise_safe_limits。
+kinematic_limits:
+  u_max: 3.3                  # m/s，实测 P99.5=3.24 m/s
+  u_min: 0.0                  # m/s
+  r_max: 1.25                 # rad/s，实测 P99=1.22 rad/s
+  du_max: 1.3                 # m/s²，实测 P99=1.23 m/s²
+  dr_max: 1.25                # rad/s²，实测 P99=1.22 rad/s²
+  tau_u: 0.8                  # s，纵向速度一阶滞后时间常数
+  tau_r: 1.78                 # s，艏摇角速度一阶滞后时间常数
+  legacy_mpc:
+    scheme: A
+    control_mode: kinematic
+    backend: acados
+    mpc_dt: 0.2                   # s，5 Hz
+    horizon: 20                   # 步
+    publish_predicted: true
+    max_solve_time_ms: 200.0      # ms
+    dt: 0.2                       # s，运动学求解步长
+    Q: [10.0, 10.0, 50.0]        # [x, y, yaw] 代价权重
+    R: [1.0, 1.0]                # [u, r] 代价权重
+    Qf_scale: 10.0               # 终端代价倍率
+    solution_constraint_tol: 0.005  # 旧求解器约束残差阈值
+
+# path_config.yaml -> TOPP 巡航限制和路径采样设置。
+cruise_safe_limits:
+  u_max: 0.8                # m/s，实船保守巡航速度上限
+  r_max: 0.18               # rad/s
+  lat_accel_max: 0.12       # m/s²
+  accel_max: 0.18           # m/s²
+  decel_max: 0.25           # m/s²，减速度幅值
+  v_end: 0.0                # m/s，末端目标速度
+  v_min: 0.2                # m/s，行驶速度剖面下限
+  path:
+    path_resolution: 0.5            # m，采样点间距
+    turn_radius: 12.0               # m，最小转弯/倒角半径
+    update_rate: 1.0                # Hz
+    waypoints_file: ""              # 默认等待 Mission Planner 动态航点
+    path_topic: "/path/reference"
+    profile_topic: "/path/reference_profile"
+    dynamic_waypoints_topic: "/usv/mission/waypoints_local"
+    default_waypoint_radius: 2.0    # m，到达判定半径
+    enable_curvature_opt: false
+    curvature_opt_max_iter: 40      # 次
+    curvature_opt_corridor: 1.0     # m，优化走廊半宽
+
+# vrx_model.py 的 HULL_STATIONS 和 base_link + cg 位置定义，vrx_model.yaml 的惯量注释。
+# 用实船 length/beam 生成矩形包络。原点为船体几何包络中心，质心在 (+0.12, 0, 0)。
+footprint:
+  frame_id: base_link
+  polygon: [[0.60, 0.30], [0.60, -0.30], [-0.60, -0.30], [-0.60, 0.30]]  # m，顺时针
+  circumscribed_radius: 0.671  # m，sqrt(0.60² + 0.30²) ≈ 0.670820393，向上保留毫米
+
+# safety_params.yaml -> 实船安全默认值。report 报告故障，需人工处置。
+safety:
+  geofence_radius: 200.0     # m
+  geofence_center_x: 0.0     # m，map ENU
+  geofence_center_y: 0.0     # m，map ENU
+  low_battery_v: 10.5        # V
+  critical_battery_v: 10.0   # V
+  max_solver_failures: 5    # 次
+  state_timeout_s: 3.0      # s，安全层 FCU 心跳超时
+  cmd_timeout_s: 0.5        # s，安全层控制指令超时
+  odom_timeout_s: 1.0       # s，安全层里程计超时
+  battery_timeout_s: 3.0    # s，已接入电压遥测的超时
+  require_battery: false    # 无电压遥测时可待机/导航，收到有效数据后启用保护
+  max_path_timeout_s: 5.0   # s
+  max_speed_mps: 3.0        # m/s，安全层速度上限
+  mpc_status_timeout_s: 1.0 # s，旧控制状态新鲜度看门狗
+  max_rtl_retries: 10       # 次，旧 RTL 模式重试上限
+  failsafe_mode: report
+
+# Milestone 0 实船契约。MANUAL 和 FCU 状态要求同时继承 mpc_params_B.yaml。
+mavros_contract:
+  require_fcu_state: true
+  auto_arm: false
+  auto_mode_switch: false
+  plugin_denylist: ["sys_time"]  # MicoAir743 SYSTEM_TIME 越界会导致 MAVROS abort
+  command_type: geometry_msgs/msg/TwistStamped
+  command_frame_id: base_link
+  rc_pwm_min: 1000             # µs，统一 PWM 契约下限
+  rc_pwm_center: 1500          # µs，统一 PWM 契约中位
+  rc_pwm_max: 2000             # µs，统一 PWM 契约上限
+  output_modes:
+    mavros_guided_vel:
+      allowed_fcu_modes: ["GUIDED"]
+    mavros_rc_thrust:
+      allowed_fcu_modes: ["MANUAL"]

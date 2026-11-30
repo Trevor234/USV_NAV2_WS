@@ -1,0 +1,42 @@
+# MAVROS 2.14 separates the launcher node, the UAS, and the plugin nodes.
+/mavros_node:
+  ros__parameters:
+    fcu_url: "/dev/usv-fcu:921600"
+    gcs_url: ""
+    tgt_system: 1
+    tgt_component: 1
+
+/mavros:
+  ros__parameters:
+    fcu_protocol: "v2.0"
+    system_id: 255
+    component_id: 191
+    target_system_id: 1
+    target_component_id: 1
+    plugin_denylist: ["sys_time"]
+    base_link_frame_id: base_link
+    odom_frame_id: odom
+    map_frame_id: map
+
+/mavros/setpoint_velocity:
+  ros__parameters:
+    # TwistStamped.header.frame_id does not select the MAVLink velocity frame.
+    mav_frame: BODY_NED
+
+/mavros/local_position:
+  ros__parameters:
+    frame_id: map
+    tf.send: false
+    tf.frame_id: map
+    tf.child_frame_id: base_link
+
+/mavros/global_position:
+  ros__parameters:
+    frame_id: map
+    child_frame_id: base_link
+    tf.send: false
+
+/mavros/mission:
+  ros__parameters:
+    pull_after_gcs: true
+    use_mission_item_int: true

@@ -1,0 +1,40 @@
+<root BTCPP_format="4" main_tree_to_execute="Navigate">
+  <BehaviorTree ID="Navigate">
+    <RecoveryNode number_of_retries="4">
+      <PipelineSequence>
+        <PlannerSelector selected_planner="{planner_id}" default_planner="HybridAStar"
+                         topic_name="/planner_selector"/>
+        <ControllerSelector selected_controller="{controller_id}" default_controller="FollowPath"
+                            topic_name="/controller_selector"/>
+        <RateController hz="2.0">
+          <Fallback>
+            <ReactiveSequence>
+              <Inverter><PathExpiringTimer seconds="45.0" path="{path}"/></Inverter>
+              <Inverter><GlobalUpdatedGoal/></Inverter>
+              <IsPathValid path="{path}"/>
+            </ReactiveSequence>
+            <Sequence>
+              <RemovePassedGoals input_goals="{goals}" output_goals="{goals}" radius="1.0"/>
+              <ComputePathThroughPoses goals="{goals}" path="{raw_path}" planner_id="{planner_id}"
+                                       error_code_id="{compute_path_error_code}"/>
+              <SmoothPath unsmoothed_path="{raw_path}" smoothed_path="{path}"
+                          smoother_id="ConstrainedSmoother" max_smoothing_duration="0.6"
+                          check_for_collisions="true" error_code_id="{smoother_error_code}"/>
+            </Sequence>
+          </Fallback>
+        </RateController>
+        <FollowPath path="{path}" controller_id="{controller_id}"
+                    goal_checker_id="general_goal_checker" progress_checker_id="progress_checker"
+                    error_code_id="{follow_path_error_code}"/>
+      </PipelineSequence>
+      <ReactiveFallback>
+        <GoalUpdated/>
+        <Sequence>
+          <ClearEntireCostmap service_name="local_costmap/clear_entirely_local_costmap"/>
+          <ClearEntireCostmap service_name="global_costmap/clear_entirely_global_costmap"/>
+          <Wait wait_duration="2.0"/>
+        </Sequence>
+      </ReactiveFallback>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>

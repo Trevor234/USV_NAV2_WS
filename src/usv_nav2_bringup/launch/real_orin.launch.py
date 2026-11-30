@@ -1,0 +1,145 @@
+from pathlib import Path
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+import yaml
+
+
+def include(package, filename, **arguments):
+    path = Path(get_package_share_directory(package)) / 'launch' / filename
+    return IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(str(path)), launch_arguments=arguments.items(),
+    )
+
+
+def load(path):
+    return yaml.safe_load(Path(path).read_text(encoding='utf-8'))
+
+
+def configure(context):
+    share = Path(get_package_share_directory('usv_nav2_bringup'))
+    config = share / 'config'
+
+    def arg(name):
+        return LaunchConfiguration(name).perform(context)
+
+    vehicle_file = arg('vehicle_params')
+    params_file = arg('params_file')
+    vehicle = load(vehicle_file)
+    mavros_file = config / 'mavros_orin.yaml'
+    mavros_config = load(mavros_file)
+    mavros_transport = mavros_config['/mavros_node']['ros__parameters']
+    denylist = mavros_config['/mavros']['ros__parameters']['plugin_denylist']
+    contract = vehicle['mavros_contract']
+    if denylist != contract['plugin_denylist'] or denylist != ['sys_time']:
+        raise ValueError('MAVROS must deny sys_time on the /mavros UAS node')
+    pwm_contract = (contract['rc_pwm_min'], contract['rc_pwm_center'], contract['rc_pwm_max'])
+    thruster = vehicle['thruster']
+    rc_override = vehicle['rc_override']
+    if pwm_contract != (1000, 1500, 2000):
+        raise ValueError('MAVROS RC PWM contract must be 1000/1500/2000 us')
+    if (thruster['pwm_min'], thruster['pwm_center'], thruster['pwm_max']) != pwm_contract:
+        raise ValueError('thruster PWM range must match mavros_contract (1000/1500/2000 us)')
+    if (rc_override['rc_pwm_min'], rc_override['rc_pwm_center'], rc_override['rc_pwm_max']) != pwm_contract:
+        raise ValueError('rc_override PWM range must match mavros_contract (1000/1500/2000 us)')
+
+    mode = arg('output_mode')
+    input_mode = arg('thrust_input_mode')
+    controller = arg('controller_id')
+    direct_thrust = mode == 'mavros_rc_thrust' and input_mode == 'mppi_thrust'
+    if direct_thrust and controller != 'FollowPath':
+        raise ValueError('mppi_thrust requires controller_id:=FollowPath')
+    profile = load(params_file) or {}
+    smoother = load(config / 'nav2_params_base.yaml')['velocity_smoother']['ros__parameters']
+    smoother.update(profile.get('velocity_smoother', {}).get('ros__parameters', {}))
+    kinematic = vehicle['kinematic_limits']
+    safety = vehicle['safety']
+    safety_keys = (
+        'state_timeout_s', 'odom_timeout_s', 'cmd_timeout_s', 'geofence_center_x',
+        'geofence_center_y', 'geofence_radius', 'max_speed_mps', 'low_battery_v',
+        'critical_battery_v', 'battery_timeout_s', 'require_battery',
+    )
+    bridge = {
+        **{key: safety[key] for key in safety_keys},
+        'output_mode': mode,
+        'allowed_fcu_modes': vehicle['mavros_contract']['output_modes'][mode]['allowed_fcu_modes'],
+        'auto_arm': False,
+        'auto_mode_switch': False,
+        'failsafe_mode': 'report',
+        'vx_min': max(kinematic['u_min'], smoother['min_velocity'][0]),
+        'vx_max': min(kinematic['u_max'], smoother['max_velocity'][0]),
+        'wz_max': min(kinematic['r_max'], smoother['max_velocity'][2], -smoother['min_velocity'][2]),
+    }
+    if mode == 'mavros_rc_thrust':
+        bridge.update(vehicle['rc_override'])
+        bridge.update({key: vehicle['thruster'][key]
+                       for key in ('T_max_forward', 'T_max_reverse', 'dT_max')})
+        bridge.update({key: vehicle['hydrodynamics'][key] for key in ('Xu', 'Xuu', 'Nr', 'Nrr')})
+        bridge.update({'d_thruster': vehicle['vehicle']['d_thruster'], 'thrust_input_mode': input_mode})
+    battery = arg('require_battery')
+    if battery:
+        bridge['require_battery'] = battery == 'true'
+
+    actions = [
+        # Keep the internal ROS node names used in mavros_orin.yaml.
+        Node(
+            package='mavros', executable='mavros_node', output='screen',
+            parameters=[str(mavros_file), {
+                'fcu_url': arg('fcu_url') or mavros_transport['fcu_url'],
+                'gcs_url': arg('gcs_url'),
+            }],
+        ),
+        include('usv_description', 'description.launch.py',
+                use_sim_time='false', vehicle_params=vehicle_file),
+        Node(
+            package='usv_localization', executable='odom_tf_bridge_node', output='screen',
+            parameters=[{'input_odom_topic': '/mavros/local_position/odom'}],
+        ),
+        include(
+            'usv_nav2_bringup', 'nav2_stack.launch.py', use_sim_time='false',
+            vehicle_params=vehicle_file, params_file=params_file, controller_id=controller,
+            planner_id=arg('planner_id'), enable_collision_monitor=arg('enable_lidar'),
+            mppi_motion_model='fossen_3dof' if direct_thrust else 'lag_diffdrive',
+            mppi_backend=arg('mppi_backend'),
+        ),
+        Node(
+            package='usv_fcu_bridge', executable='fcu_bridge_node', output='screen',
+            parameters=[bridge],
+        ),
+        Node(
+            package='usv_mission_adapter', executable='mission_adapter_node', output='screen',
+            parameters=[{'auto_pull': arg('auto_pull') == 'true'}],
+        ),
+    ]
+    if arg('enable_lidar') == 'true':
+        actions.append(Node(
+            package='usv_perception', executable='water_cloud_filter_node', output='screen',
+        ))
+    return actions
+
+
+def generate_launch_description():
+    config = Path(get_package_share_directory('usv_nav2_bringup')) / 'config'
+    return LaunchDescription([
+        DeclareLaunchArgument('vehicle_params', default_value=str(config / 'usv_vehicle_params.yaml')),
+        DeclareLaunchArgument('params_file', default_value=str(config / 'nav2_params_real_safe.yaml')),
+        DeclareLaunchArgument('fcu_url', default_value=''),
+        DeclareLaunchArgument('gcs_url', default_value=''),
+        DeclareLaunchArgument('enable_lidar', default_value='false', choices=['false', 'true']),
+        DeclareLaunchArgument('output_mode', default_value='mavros_guided_vel',
+                              choices=['mavros_guided_vel', 'mavros_rc_thrust']),
+        DeclareLaunchArgument('thrust_input_mode', default_value='inverse_dynamics',
+                              choices=['inverse_dynamics', 'mppi_thrust']),
+        DeclareLaunchArgument('require_battery', default_value='', choices=['', 'false', 'true']),
+        DeclareLaunchArgument('controller_id', default_value='FollowPath',
+                              choices=['FollowPath', 'FollowPathSafe', 'FollowPathCPU']),
+        DeclareLaunchArgument('planner_id', default_value='HybridAStar',
+                              choices=['HybridAStar', 'GridAStar2D']),
+        DeclareLaunchArgument('mppi_backend', default_value='auto', choices=['auto', 'cuda', 'cpu']),
+        DeclareLaunchArgument('auto_pull', default_value='true', choices=['true', 'false']),
+        OpaqueFunction(function=configure),
+    ])

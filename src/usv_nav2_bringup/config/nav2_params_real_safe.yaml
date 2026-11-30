@@ -1,0 +1,22 @@
+# Apply over nav2_params_base.yaml after mapping the identified hull parameters.
+controller_server:
+  ros__parameters:
+    general_goal_checker:
+      xy_goal_tolerance: 2.0
+    FollowPath:
+      vx_max: 0.8
+      wz_max: 0.45
+      ax_max: 0.35
+      ax_min: -0.45
+      ax_max_cmd: 0.35
+      ax_min_cmd: -0.45
+    FollowPathSafe:
+      desired_linear_vel: 0.60
+
+velocity_smoother:
+  ros__parameters:
+    max_velocity: [0.8, 0.0, 0.45]
+    min_velocity: [0.0, 0.0, -0.45]
+    max_accel: [0.35, 0.0, 0.70]
+    max_decel: [-0.45, 0.0, -0.70]
+    stop_on_input_timeout: true

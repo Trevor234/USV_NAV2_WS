@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="usv">
+  <xacro:arg name="vehicle_params" default="$(find usv_nav2_bringup)/config/usv_vehicle_params.yaml"/>
+  <xacro:arg name="lidar_xyz" default="0.15 0.0 0.45"/>
+  <xacro:arg name="lidar_rpy" default="0.0 0.0 0.0"/>
+  <xacro:property name="params_file" value="$(arg vehicle_params)"/>
+  <xacro:property name="hull" value="${xacro.load_yaml(params_file).vehicle}"/>
+  <xacro:property name="height" value="${hull.draft + hull.height}"/>
+  <xacro:property name="shape_center" value="${(hull.height - hull.draft) / 2}"/>
+  <xacro:property name="izz" value="${hull.Iz - hull.mass * hull.xg ** 2}"/>
+  <link name="base_link">
+    <inertial>
+      <origin xyz="${hull.xg} 0 0"/>
+      <mass value="${hull.mass}"/>
+      <inertia ixx="${hull.mass * (hull.beam ** 2 + height ** 2) / 12}"
+               iyy="${hull.mass * (hull.length ** 2 + height ** 2) / 12}"
+               izz="${izz}" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 ${shape_center}"/>
+      <geometry><box size="${hull.length} ${hull.beam} ${height}"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 ${shape_center}"/>
+      <geometry><box size="${hull.length} ${hull.beam} ${height}"/></geometry>
+    </collision>
+  </link>
+  <xacro:macro name="fixed_mount" params="child xyz rpy:='0 0 0'">
+    <link name="${child}"/>
+    <joint name="${child}_mount" type="fixed">
+      <parent link="base_link"/>
+      <child link="${child}"/>
+      <origin xyz="${xyz}" rpy="${rpy}"/>
+    </joint>
+  </xacro:macro>
+  <xacro:fixed_mount child="imu_link" xyz="0.0 0.0 0.10"/>
+  <xacro:fixed_mount child="gnss_link" xyz="0.024 0.0 0.58"/>
+  <xacro:fixed_mount child="lidar_link" xyz="$(arg lidar_xyz)" rpy="$(arg lidar_rpy)"/>
+  <xacro:fixed_mount child="left_thruster_link" xyz="-0.504 ${hull.d_thruster} -0.055"/>
+  <xacro:fixed_mount child="right_thruster_link" xyz="-0.504 ${-hull.d_thruster} -0.055"/>
+</robot>

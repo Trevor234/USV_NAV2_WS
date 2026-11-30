@@ -1,0 +1,41 @@
+cmake_minimum_required(VERSION 3.22)
+project(usv_fcu_bridge LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+add_compile_options(
+  $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wall>
+  $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wextra>
+  $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wpedantic>
+)
+
+find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(mavros_msgs REQUIRED)
+find_package(tf2_ros REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
+
+add_library(thrust_controller STATIC src/thrust_controller.cpp src/safety_monitor.cpp)
+target_include_directories(thrust_controller PUBLIC include)
+ament_target_dependencies(thrust_controller geometry_msgs)
+add_executable(fcu_bridge_node src/fcu_bridge_node.cpp)
+target_link_libraries(fcu_bridge_node thrust_controller)
+ament_target_dependencies(fcu_bridge_node rclcpp geometry_msgs nav_msgs sensor_msgs std_msgs mavros_msgs
+  tf2_ros tf2_geometry_msgs)
+install(TARGETS fcu_bridge_node DESTINATION lib/${PROJECT_NAME})
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_thrust_controller test/test_thrust_controller.cpp)
+  target_link_libraries(test_thrust_controller thrust_controller)
+  ament_add_gtest(test_safety_monitor test/test_safety_monitor.cpp)
+  target_link_libraries(test_safety_monitor thrust_controller)
+endif()
+
+ament_package()

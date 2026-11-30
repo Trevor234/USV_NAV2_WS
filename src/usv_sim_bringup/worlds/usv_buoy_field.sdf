@@ -1,0 +1,90 @@
+<?xml version="1.0"?>
+<sdf version="1.11">
+  <world name="usv_buoy_field">
+    <physics name="surface" type="dart">
+      <max_step_size>0.004</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+    <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+    <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <light type="directional" name="sun">
+      <pose>0 0 40 0 0 0</pose><direction>-0.3 0.2 -1</direction>
+      <diffuse>0.9 0.9 0.9 1</diffuse>
+    </light>
+    <model name="water_surface">
+      <static>true</static>
+      <link name="surface">
+        <visual name="water">
+          <geometry><plane><normal>0 0 1</normal><size>280 280</size></plane></geometry>
+          <material><ambient>0.12 0.35 0.50 1</ambient><diffuse>0.12 0.35 0.50 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <include><uri>model://usv</uri></include>
+    <model name="buoy_1">
+      <static>true</static><pose>8.0 0.38 0.775 0 0 0</pose>
+      <link name="buoy">
+        <collision name="cylinder"><geometry><cylinder><radius>0.65</radius><length>1.55</length></cylinder></geometry></collision>
+        <visual name="buoy_surface">
+          <geometry><cylinder><radius>0.65</radius><length>1.55</length></cylinder></geometry>
+          <material><ambient>1 0.32 0.03 1</ambient><diffuse>1 0.32 0.03 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="buoy_2">
+      <static>true</static><pose>9.0 7.0 0.625 0 0 0</pose>
+      <link name="buoy">
+        <collision name="cylinder"><geometry><cylinder><radius>0.55</radius><length>1.25</length></cylinder></geometry></collision>
+        <visual name="buoy_surface">
+          <geometry><cylinder><radius>0.55</radius><length>1.25</length></cylinder></geometry>
+          <material><ambient>1 0.32 0.03 1</ambient><diffuse>1 0.32 0.03 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="buoy_3">
+      <static>true</static><pose>26.0 0.47 0.9 0 0 0</pose>
+      <link name="buoy">
+        <collision name="cylinder"><geometry><cylinder><radius>0.75</radius><length>1.8</length></cylinder></geometry></collision>
+        <visual name="buoy_surface">
+          <geometry><cylinder><radius>0.75</radius><length>1.8</length></cylinder></geometry>
+          <material><ambient>1 0.32 0.03 1</ambient><diffuse>1 0.32 0.03 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="buoy_4">
+      <static>true</static><pose>28.0 -7.0 0.5 0 0 0</pose>
+      <link name="buoy">
+        <collision name="cylinder"><geometry><cylinder><radius>0.45</radius><length>1.0</length></cylinder></geometry></collision>
+        <visual name="buoy_surface">
+          <geometry><cylinder><radius>0.45</radius><length>1.0</length></cylinder></geometry>
+          <material><ambient>1 0.32 0.03 1</ambient><diffuse>1 0.32 0.03 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="buoy_5">
+      <static>true</static><pose>44.0 0.34 0.7 0 0 0</pose>
+      <link name="buoy">
+        <collision name="cylinder"><geometry><cylinder><radius>0.6</radius><length>1.4</length></cylinder></geometry></collision>
+        <visual name="buoy_surface">
+          <geometry><cylinder><radius>0.6</radius><length>1.4</length></cylinder></geometry>
+          <material><ambient>1 0.32 0.03 1</ambient><diffuse>1 0.32 0.03 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="buoy_6">
+      <static>true</static><pose>46.0 7.0 0.575 0 0 0</pose>
+      <link name="buoy">
+        <collision name="cylinder"><geometry><cylinder><radius>0.4</radius><length>1.15</length></cylinder></geometry></collision>
+        <visual name="buoy_surface">
+          <geometry><cylinder><radius>0.4</radius><length>1.15</length></cylinder></geometry>
+          <material><ambient>1 0.32 0.03 1</ambient><diffuse>1 0.32 0.03 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+  </world>
+</sdf>

@@ -1,0 +1,12 @@
+build/
+install/
+log/
+.pytest_cache/
+__pycache__/
+*.bag
+*.mcap
+*.db3
+.local-backups/
+*ntrip_params.yaml
+*.secret*
+.vscode/

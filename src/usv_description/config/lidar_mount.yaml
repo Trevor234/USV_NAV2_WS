@@ -1,0 +1,3 @@
+# Default calibration for the mast. Pass these arguments to description.launch.py.
+lidar_xyz: "0.15 0.0 0.45"
+lidar_rpy: "0.0 0.0 0.0"
