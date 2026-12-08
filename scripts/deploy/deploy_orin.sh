@@ -44,7 +44,7 @@ git -C "$workspace" ls-files -z --cached -- src ':(exclude)src/usv_sim_bringup' 
     tar -C "$release" -xf -
 mkdir -p -- "$release/scripts" "$release/docs"
 cp -- "$workspace/scripts/bench_mppi_cuda.sh" "$workspace/scripts/bench_orin.py" \
-    "$workspace/scripts/orin_preflight.sh" "$release/scripts/"
+    "$workspace/scripts/orin_preflight.sh" "$workspace/scripts/gcs_ws_mission.py" "$release/scripts/"
 printf '%s\n' "$revision" > "$release/.source-head"
 
 (

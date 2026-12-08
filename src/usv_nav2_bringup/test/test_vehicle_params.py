@@ -261,3 +261,29 @@ def test_edge_package_has_no_simulation_dependencies(package):
     }
     forbidden = sorted(name for name in dependencies if SIM_DEPENDENCY.search(name))
     assert not forbidden, f"{package}: simulation dependencies {forbidden}"
+
+
+def test_mission_params_and_nav2_extensions_respect_safety_contracts(params):
+    with (CONFIG_DIR / "mission_params.yaml").open(encoding="utf-8") as stream:
+        mission = yaml.load(stream, Loader=UniqueKeyLoader)["mission_adapter"]["ros__parameters"]
+    assert mission["default_hold_radius_m"] == 2.5
+    assert mission["min_orbit_radius_m"] >= 4.0
+    assert params["cruise_safe_limits"]["v_min"] < mission["max_override_speed_mps"] <= params["safety"]["max_speed_mps"]
+    assert mission["ws_auth_token_env"] == "USV_MISSION_WS_TOKEN"
+    assert "auth_token" not in mission and "password" not in mission
+
+    with (CONFIG_DIR / "nav2_params_base.yaml").open(encoding="utf-8") as stream:
+        nav2 = yaml.load(stream, Loader=UniqueKeyLoader)
+    ctrl = nav2["controller_server"]["ros__parameters"]
+    assert ctrl["speed_limit_topic"] == "speed_limit"
+    assert "hold_goal_checker" in ctrl["goal_checker_plugins"]
+    assert ctrl["hold_goal_checker"]["xy_goal_tolerance"] < mission["default_hold_radius_m"]
+    beh = nav2["behavior_server"]["ros__parameters"]
+    assert "spin" in beh["behavior_plugins"]
+
+    bt_dir = PACKAGE_DIR / "behavior_trees"
+    for tree_name in ("usv_nav_to_pose.xml", "usv_nav_through_poses.xml"):
+        tree = ElementTree.parse(bt_dir / tree_name)
+        selector = tree.find(".//GoalCheckerSelector")
+        assert selector is not None, tree_name
+        assert selector.attrib["topic_name"] == "/goal_checker_selector"

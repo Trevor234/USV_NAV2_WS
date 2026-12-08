@@ -39,7 +39,7 @@ SafetyMonitor::SafetyMonitor(
   const auto & c = config_;
   if (!positive(c.state_timeout_s) || !positive(c.odom_timeout_s) ||
     !positive(c.cmd_timeout_s) || !positive(c.battery_timeout_s) ||
-    !positive(c.geofence_radius) || !positive(c.max_speed_mps) ||
+    !positive(c.hold_timeout_s) || !positive(c.geofence_radius) || !positive(c.max_speed_mps) ||
     !positive(c.critical_battery_v) || !positive(c.low_battery_v) ||
     c.critical_battery_v > c.low_battery_v || !std::isfinite(c.geofence_center_x) ||
     !std::isfinite(c.geofence_center_y))
@@ -66,9 +66,16 @@ SafetyReport SafetyMonitor::evaluate(const SafetyInputs & in)
   out.reasons |= sampleReason(
     in.odom_age_s, in.odom_valid && finite_odom, config_.odom_timeout_s,
     OdomMissing, OdomInvalid, OdomTimeout);
-  out.reasons |= sampleReason(
+  const bool hold_active = std::isfinite(in.hold_age_s) &&
+    in.hold_age_s >= 0.0 && in.hold_age_s < config_.hold_timeout_s;
+  const uint32_t cmd_reason = sampleReason(
     in.cmd_age_s, in.command_valid, config_.cmd_timeout_s,
     CommandMissing, CommandInvalid, CommandTimeout);
+  if (hold_active && (cmd_reason == CommandMissing || cmd_reason == CommandTimeout)) {
+    out.reasons |= MissionHold;
+  } else {
+    out.reasons |= cmd_reason;
+  }
   if (in.odom_valid && finite_odom && std::isfinite(in.odom_age_s)) {
     out.distance_from_home_m = std::hypot(
       in.x - config_.geofence_center_x, in.y - config_.geofence_center_y);
@@ -102,6 +109,13 @@ GuidedVelocity::GuidedVelocity(double min_u, double max_u, double max_r)
 {
   if (!std::isfinite(min_u) || min_u > 0.0 || !positive(max_u) || !positive(max_r)) {
     throw std::invalid_argument("Invalid guided velocity limits");
+  }
+}
+
+void GuidedVelocity::setMaxSpeed(double max_u)
+{
+  if (positive(max_u)) {
+    max_u_ = max_u;
   }
 }
 

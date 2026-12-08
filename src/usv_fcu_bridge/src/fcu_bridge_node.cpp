@@ -15,6 +15,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/battery_state.hpp"
 #include "std_msgs/msg/float64.hpp"
+#include "std_msgs/msg/header.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2_ros/buffer.hpp"
@@ -80,7 +81,7 @@ constexpr std::pair<Reason, const char *> reason_names[] = {
   {CommandMissing, "cmd_missing"}, {CommandInvalid, "cmd_invalid"}, {CommandTimeout, "cmd_timeout"},
   {Geofence, "geofence_breach"}, {Overspeed, "overspeed"}, {BatteryMissing, "battery_missing"},
   {BatteryTimeout, "battery_timeout"}, {LowBattery, "low_battery"},
-  {CriticalBattery, "critical_battery"},
+  {CriticalBattery, "critical_battery"}, {MissionHold, "mission_hold"},
 };
 
 void jsonNumber(std::ostream & stream, const char * key, double value)
@@ -125,6 +126,7 @@ public:
     config.low_battery_v = declare_parameter("low_battery_v", config.low_battery_v);
     config.critical_battery_v = declare_parameter("critical_battery_v", config.critical_battery_v);
     config.battery_timeout_s = declare_parameter("battery_timeout_s", config.battery_timeout_s);
+    config.hold_timeout_s = declare_parameter("hold_timeout_s", config.hold_timeout_s);
     config.require_battery = declare_parameter("require_battery", config.require_battery);
     monitor_ = std::make_unique<SafetyMonitor>(config, mode, modes);
 
@@ -145,6 +147,10 @@ public:
       const auto min_u = declare_parameter("vx_min", 0.0);
       const auto max_u = declare_parameter("vx_max", 0.8);
       const auto max_r = declare_parameter("wz_max", 0.45);
+      const auto max_override_u = declare_parameter("max_override_vx", 0.0);
+      default_vx_max_ = max_u;
+      max_override_vx_ = max_override_u > max_u ?
+        std::min(max_override_u, config.max_speed_mps) : max_u;
       velocity_ = std::make_unique<GuidedVelocity>(min_u, max_u, max_r);
     }
     RcConfig rc_config;
@@ -219,6 +225,26 @@ public:
           {
             battery_time_ = {stamp, Steady::now()};
             inputs_.battery_v = msg.voltage;
+          }
+        });
+      hold_sub_ = create_subscription<std_msgs::msg::Header>(
+        "/usv/mission/hold", 1,
+        [this](const std_msgs::msg::Header & msg) {
+          const auto stamp = stampNs(msg.stamp);
+          if (stamp > 0) {
+            hold_time_ = {stamp, Steady::now()};
+          }
+        });
+      speed_override_sub_ = create_subscription<std_msgs::msg::Float64>(
+        "/usv/mission/speed_limit_override", 10,
+        [this](const std_msgs::msg::Float64 & msg) {
+          if (!velocity_ || !std::isfinite(msg.data) || msg.data < 0.0) {
+            return;
+          }
+          if (msg.data == 0.0) {
+            velocity_->setMaxSpeed(default_vx_max_);
+          } else {
+            velocity_->setMaxSpeed(std::clamp(msg.data, 0.01, max_override_vx_));
           }
         });
     }
@@ -304,6 +330,7 @@ private:
     inputs_.odom_age_s = sampleAge(odom_time_, time, steady, use_sim_time_);
     inputs_.cmd_age_s = sampleAge(cmd_time_, time, steady, use_sim_time_);
     inputs_.battery_age_s = sampleAge(battery_time_, time, steady, use_sim_time_);
+    inputs_.hold_age_s = sampleAge(hold_time_, time, steady, use_sim_time_);
     const double elapsed = previous_tick_ > 0 ?
       static_cast<double>(time - previous_tick_) * 1e-9 : cycle_seconds_;
     previous_tick_ = time;
@@ -382,10 +409,11 @@ private:
   tf2_ros::TransformListener tf_listener_;
   bool vrx_{}, direct_thrust_{}, use_sim_time_{};
   double cycle_seconds_{};
+  double default_vx_max_{0.8}, max_override_vx_{0.8};
   int64_t previous_tick_{};
   SafetyInputs inputs_;
   SafetyReport report_;
-  SampleTime state_time_, odom_time_, cmd_time_, battery_time_;
+  SampleTime state_time_, odom_time_, cmd_time_, battery_time_, hold_time_;
   std::string fcu_mode_;
   Thrust thrust_demand_;
   Velocity velocity_demand_;
@@ -404,6 +432,8 @@ private:
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<mavros_msgs::msg::State>::SharedPtr state_sub_;
   rclcpp::Subscription<sensor_msgs::msg::BatteryState>::SharedPtr battery_sub_;
+  rclcpp::Subscription<std_msgs::msg::Header>::SharedPtr hold_sub_;
+  rclcpp::Subscription<std_msgs::msg::Float64>::SharedPtr speed_override_sub_;
   rclcpp::TimerBase::SharedPtr tick_, status_tick_;
 };
 }  // namespace usv_fcu_bridge

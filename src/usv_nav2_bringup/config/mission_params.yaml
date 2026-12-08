@@ -1,0 +1,30 @@
+# 5G WebSocket JSON mission adapter parameters.
+# Credentials/tokens must NEVER be stored in this file; provide the shared token
+# through the deployment environment variable named by ws_auth_token_env.
+mission_adapter:
+  ros__parameters:
+    mission_source: "both"
+    enable_ws_gateway: true
+    ws_bind_address: "0.0.0.0"
+    ws_port: 8765
+    ws_path: "/ws/mission"
+    ws_auth_token_env: "USV_MISSION_WS_TOKEN"
+    max_payload_bytes: 65536
+    max_waypoints: 200
+    default_hold_radius_m: 2.5
+    max_hold_s: 3600.0
+    min_orbit_radius_m: 4.0
+    heading_tolerance_rad: 0.15
+    spin_time_allowance_s: 30.0
+    backtrack_sample_spacing_m: 5.0
+    pause_on_bridge_inactive: true
+    hold_heartbeat_hz: 5.0
+    max_override_speed_mps: 2.8
+    speed_limit_topic: "/speed_limit"
+    speed_limit_override_topic: "/usv/mission/speed_limit_override"
+    standard_planner_id: "HybridAStar"
+    cautious_planner_id: "GridAStar2D"
+    standard_controller_id: "FollowPath"
+    cautious_controller_id: "FollowPathSafe"
+    general_goal_checker_id: "general_goal_checker"
+    hold_goal_checker_id: "hold_goal_checker"

@@ -276,5 +276,67 @@ TEST_F(PluginTest, LoadsAndRunsLifecycle)
   controller->deactivate();
   controller->cleanup();
 }
+
+TEST_F(PluginTest, SpeedLimitOverrideAllowsAboveDefaultAndRestoresOnZero)
+{
+  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("mppi_override_test");
+  auto costmap = std::make_shared<nav2_costmap_2d::Costmap2DROS>("mppi_override_costmap");
+  ASSERT_TRUE(costmap->set_parameter(rclcpp::Parameter("plugins", std::vector<std::string>{})).successful);
+  ASSERT_EQ(costmap->configure().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  costmap->getCostmap()->resizeMap(200, 200, 0.1, -10., -10.);
+  std::fill_n(costmap->getCostmap()->getCharMap(), 200 * 200, 0);
+  auto tf = std::make_shared<tf2_ros::Buffer>(node->get_clock());
+  tf->setUsingDedicatedThread(true);
+  geometry_msgs::msg::TransformStamped transform;
+  transform.header.frame_id = costmap->getGlobalFrameID();
+  transform.child_frame_id = "path_frame";
+  transform.transform.rotation.w = 1.0;
+  ASSERT_TRUE(tf->setTransform(transform, "test", true));
+  pluginlib::ClassLoader<nav2_core::Controller> loader("nav2_core", "nav2_core::Controller");
+  auto controller = loader.createUniqueInstance("usv_mppi_cuda::MppiController");
+  node->declare_parameter("FollowPath.backend", "cpu");
+  node->declare_parameter("FollowPath.batch_size", 32);
+  node->declare_parameter("FollowPath.vx_max", 0.8);
+  node->declare_parameter("FollowPath.cruise_speed", 0.6);
+  node->declare_parameter("FollowPath.ax_max_cmd", 1.3);
+  node->declare_parameter("FollowPath.allow_speed_limit_override", true);
+  node->declare_parameter("FollowPath.max_override_speed", 2.8);
+  controller->configure(node, "FollowPath", tf, costmap);
+  controller->activate();
+
+  nav_msgs::msg::Path path;
+  path.header.frame_id = "path_frame";
+  geometry_msgs::msg::PoseStamped pose;
+  pose.header.frame_id = path.header.frame_id;
+  pose.pose.orientation.w = 1.0;
+  for (int i = 0; i < 200; ++i) {
+    pose.pose.position.x = i * 0.1;
+    path.poses.push_back(pose);
+  }
+  controller->setPlan(path);
+
+  // Override to 1.6 m/s (above default vx_max=0.8 m/s)
+  controller->setSpeedLimit(1.6, false);
+  pose.pose.position.x = 0.0;
+  geometry_msgs::msg::Twist vel;
+  vel.linear.x = 1.4;
+  geometry_msgs::msg::TwistStamped cmd;
+  for (int step = 0; step < 30; ++step) {
+    cmd = controller->computeVelocityCommands(pose, vel, nullptr);
+  }
+  EXPECT_GT(cmd.twist.linear.x, 1.0);
+  EXPECT_LE(cmd.twist.linear.x, 1.6 + 1e-3);
+
+  // Zero restores default vx_max = 0.8 m/s smoothly
+  controller->setSpeedLimit(0.0, false);
+  vel.linear.x = 0.6;
+  for (int step = 0; step < 30; ++step) {
+    cmd = controller->computeVelocityCommands(pose, vel, nullptr);
+  }
+  EXPECT_LE(cmd.twist.linear.x, 0.8 + 1e-3);
+
+  controller->deactivate();
+  controller->cleanup();
+}
 }  // namespace
 }  // namespace usv_mppi_cuda

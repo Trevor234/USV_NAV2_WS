@@ -25,6 +25,7 @@ struct Control
 struct LagParameters
 {
   float vx_min{0.0f}, vx_max{0.8f}, wz_max{0.5f};
+  float max_override_speed{0.0f};
   float ax_min{-1.3f}, ax_max{1.3f}, az_max{1.25f};
   float ax_min_cmd{-0.65f}, ax_max_cmd{0.6f}, az_max_cmd{0.7f};
   float tau_u{0.8f}, tau_r{1.78f};
@@ -83,6 +84,7 @@ struct Problem
   ReferencePath path;
   CostmapView map;
   float speed_limit{1.e6f};
+  bool speed_limit_override{false};
 };
 
 struct SampleScore

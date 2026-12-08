@@ -76,6 +76,8 @@ def configure(context):
         'failsafe_mode': 'report',
         'vx_min': max(kinematic['u_min'], smoother['min_velocity'][0]),
         'vx_max': min(kinematic['u_max'], smoother['max_velocity'][0]),
+        'max_override_vx': min(kinematic['u_max'], safety['max_speed_mps']),
+        'hold_timeout_s': 1.0,
         'wz_max': min(kinematic['r_max'], smoother['max_velocity'][2], -smoother['min_velocity'][2]),
     }
     if mode == 'mavros_rc_thrust':
@@ -97,6 +99,25 @@ def configure(context):
         else:
             # The included launch inherits configurations, including empty values.
             description_defaults.append(UnsetLaunchConfiguration(name))
+
+    mission_file = config / 'mission_params.yaml'
+    mission_defaults = load(mission_file)['mission_adapter']['ros__parameters']
+    mission = dict(mission_defaults)
+    mission.update({
+        'auto_pull': arg('auto_pull') == 'true',
+        'mission_source': arg('mission_source'),
+        'enable_ws_gateway': arg('enable_ws_gateway') == 'true',
+        'ws_bind_address': arg('ws_bind_address'),
+        'ws_port': int(arg('ws_port')),
+        'min_speed_mps': vehicle['cruise_safe_limits']['v_min'],
+        'max_override_speed_mps': min(
+            float(mission_defaults.get('max_override_speed_mps', 2.8)),
+            float(safety['max_speed_mps']),
+        ),
+        'geofence_center_x': safety['geofence_center_x'],
+        'geofence_center_y': safety['geofence_center_y'],
+        'geofence_radius': safety['geofence_radius'],
+    })
 
     actions = [
         # Keep the internal ROS node names used in mavros_orin.yaml.
@@ -128,7 +149,7 @@ def configure(context):
         ),
         Node(
             package='usv_mission_adapter', executable='mission_adapter_node', output='screen',
-            parameters=[{'auto_pull': arg('auto_pull') == 'true'}],
+            parameters=[mission],
         ),
     ]
     if arg('enable_lidar') == 'true':
@@ -183,5 +204,11 @@ def generate_launch_description():
                               choices=['HybridAStar', 'GridAStar2D']),
         DeclareLaunchArgument('mppi_backend', default_value='auto', choices=['auto', 'cuda', 'cpu']),
         DeclareLaunchArgument('auto_pull', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('mission_source', default_value='both',
+                              choices=['both', 'json', 'mavros']),
+        DeclareLaunchArgument('enable_ws_gateway', default_value='true',
+                              choices=['true', 'false']),
+        DeclareLaunchArgument('ws_bind_address', default_value='0.0.0.0'),
+        DeclareLaunchArgument('ws_port', default_value='8765'),
         OpaqueFunction(function=configure),
     ])

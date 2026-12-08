@@ -108,6 +108,8 @@ public:
       auto & l = c.lag;
       number("vx_min", l.vx_min);
       number("vx_max", l.vx_max);
+      number("max_override_speed", l.max_override_speed);
+      allow_speed_limit_override_ = param("allow_speed_limit_override", false);
       number("wz_max", l.wz_max);
       number("ax_min", l.ax_min);
       number("ax_max", l.ax_max);
@@ -161,6 +163,7 @@ public:
       }
       solver_ = makeSolver(c, param("backend", std::string("auto")), map_storage_.size());
       speed_limit_ = c.lag.vx_max;
+      speed_limit_override_ = false;
 
       trajectory_pub_ = node->create_publisher<Path>("/mppi/optimal_trajectory", 1);
       status_pub_ = node->create_publisher<Status>("/mppi/status", 1);
@@ -251,11 +254,24 @@ public:
   {
     const std::lock_guard<std::mutex> lock(mutex_);
     if (!solver_ || !std::isfinite(limit)) {return;}
-    const auto max_speed = solver_->settings().lag.vx_max;
+    const auto & l = solver_->settings().lag;
     // Nav2 CostmapFilterInfo uses zero for "no speed limit".
-    speed_limit_ = limit == 0.0 ? max_speed : static_cast<float>(
-      std::clamp(percentage ? limit * max_speed / 100.0 : limit, 0.0,
-      static_cast<double>(max_speed)));
+    if (limit == 0.0) {
+      speed_limit_ = l.vx_max;
+      speed_limit_override_ = false;
+      return;
+    }
+    if (allow_speed_limit_override_ && !percentage) {
+      const double ceiling = std::max(
+        static_cast<double>(l.vx_max), static_cast<double>(l.max_override_speed));
+      speed_limit_ = static_cast<float>(std::clamp(limit, 0.0, ceiling));
+      speed_limit_override_ = true;
+      return;
+    }
+    speed_limit_override_ = false;
+    speed_limit_ = static_cast<float>(
+      std::clamp(percentage ? limit * l.vx_max / 100.0 : limit, 0.0,
+      static_cast<double>(l.vx_max)));
   }
 
   geometry_msgs::msg::TwistStamped computeVelocityCommands(
@@ -283,6 +299,7 @@ public:
       throw nav2_core::NoValidControl("Non-finite odometry in USV MPPI");
     }
     problem_.speed_limit = speed_limit_;
+    problem_.speed_limit_override = speed_limit_override_;
     updatePath(pathTransform(pose.header.stamp));
     copyCostmap();
 
@@ -513,6 +530,7 @@ private:
   bool active_{};
   tf2::Duration tf_tolerance_{};
   float prune_distance_{8.0f}, speed_limit_{};
+  bool allow_speed_limit_override_{false}, speed_limit_override_{false};
   std::string local_frame_;
   std::shared_ptr<tf2_ros::Buffer> tf_;
   std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap_;

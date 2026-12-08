@@ -27,7 +27,7 @@ void validate(const Settings & c)
     c.cruise_speed, c.lookahead, c.approach_distance, c.half_length, c.half_beam,
     c.costmap_weight, c.path_align_weight, c.path_follow_weight, c.path_angle_weight,
     c.goal_weight, c.goal_angle_weight, c.forward_weight, c.rate_weight, c.effort_weight,
-    l.vx_min, l.vx_max, l.wz_max, l.ax_min, l.ax_max, l.az_max, l.ax_min_cmd,
+    l.vx_min, l.vx_max, l.max_override_speed, l.wz_max, l.ax_min, l.ax_max, l.az_max, l.ax_min_cmd,
     l.ax_max_cmd, l.az_max_cmd, l.tau_u, l.tau_r, f.mass, f.Iz, f.xg, f.d_thruster,
     f.Xu_dot, f.Yv_dot, f.Yr_dot, f.Nv_dot, f.Nr_dot, f.Xu, f.Xuu, f.Yv, f.Yr,
     f.Yvv, f.Yrr, f.Nv, f.Nr, f.Nvv, f.Nrr, f.T_max_forward, f.T_max_reverse, f.dT_max};
@@ -38,7 +38,8 @@ void validate(const Settings & c)
     c.temperature <= 0 || std::abs(c.noise_corr_rho) >= 1 || c.noise_std.a < 0 ||
     c.noise_std.b < 0 || c.cruise_speed <= 0 || c.lookahead <= 0 || c.approach_distance <= 0 ||
     c.half_length <= 0 || c.half_beam <= 0 || !std::isfinite(c.collision_cost) ||
-    c.collision_cost <= 0 || l.vx_min > 0 || l.vx_max <= 0 || l.wz_max <= 0 ||
+    c.collision_cost <= 0 || l.vx_min > 0 || l.vx_max <= 0 || l.max_override_speed < 0 ||
+    l.wz_max <= 0 ||
     l.ax_min >= 0 || l.ax_min_cmd >= 0 || l.ax_max <= 0 || l.ax_max_cmd <= 0 ||
     l.az_max <= 0 || l.az_max_cmd <= 0 || l.tau_u <= 0 || l.tau_r <= 0 ||
     f.d_thruster <= 0 || f.T_max_forward <= 0 || f.T_max_reverse <= 0 || f.dT_max <= 0 ||
@@ -133,7 +134,7 @@ private:
       Control last = previous_;
       for (int t = 0; t < c.time_steps; ++t) {
         last = project(c, candidate(k, t, nominal_.data(), guide_.data(), noise, c.batch_size),
-          last, t ? c.model_dt : c.control_dt, p.speed_limit);
+          last, t ? c.model_dt : c.control_dt, p.speed_limit, p.speed_limit_override);
         row[t] = sum(row[t], {w * last.a, w * last.b, w});
       }
     }
@@ -273,7 +274,8 @@ void MppiSolver::makeGuide(const Problem & p)
       const float yaw = (-(f.Nr + f.Nrr * std::abs(r)) * r + 6.0f * (r - s.r)) / f.d_thruster;
       cmd = {0.5f * (surge - yaw), 0.5f * (surge + yaw)};
     }
-    prior = project(c, cmd, prior, t ? c.model_dt : c.control_dt, p.speed_limit);
+    prior = project(
+      c, cmd, prior, t ? c.model_dt : c.control_dt, p.speed_limit, p.speed_limit_override);
     guide_[t] = prior;
     s = advance(c, s, prior, c.model_dt);
   }

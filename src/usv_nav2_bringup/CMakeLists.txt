@@ -13,10 +13,12 @@ add_compile_options(
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
+find_package(nav2_msgs REQUIRED)
 find_package(nav2_velocity_smoother REQUIRED)
 
 add_executable(stamped_velocity_smoother src/stamped_velocity_smoother.cpp)
-ament_target_dependencies(stamped_velocity_smoother rclcpp rclcpp_lifecycle nav2_velocity_smoother)
+ament_target_dependencies(
+  stamped_velocity_smoother rclcpp rclcpp_lifecycle nav2_msgs nav2_velocity_smoother)
 install(TARGETS stamped_velocity_smoother DESTINATION lib/${PROJECT_NAME})
 
 install(DIRECTORY config launch behavior_trees

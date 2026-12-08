@@ -161,3 +161,67 @@ TEST(RcThrust, MixesSignsQuantizesAndReleasesAllChannels)
   EXPECT_EQ(saturated.output(active, {100.0, 100.0}, 1.0)[2], 2000);
   EXPECT_EQ(saturated.output(active, {-100.0, -100.0}, 1.0)[2], 1000);
 }
+
+TEST(SafetyMonitor, HoldHeartbeatPreventsFalseCmdTimeoutWithoutMaskingFaults)
+{
+  SafetyConfig config;
+  config.hold_timeout_s = 1.0;
+  SafetyMonitor monitor(config, "mavros_guided_vel", {"GUIDED"});
+
+  // Enter ACTIVE first so watchdogs are armed.
+  auto in = ready();
+  ASSERT_TRUE(monitor.evaluate(in).active());
+
+  // Command stops while fresh mission hold heartbeat is active -> STANDBY + MissionHold (zero output).
+  in.cmd_age_s = 2.0;
+  in.hold_age_s = 0.2;
+  auto report = monitor.evaluate(in);
+  EXPECT_EQ(report.state, SafetyState::Standby);
+  EXPECT_EQ(report.reasons, MissionHold);
+
+  // Hold heartbeat expires without command -> FAILSAFE + CommandTimeout.
+  in.hold_age_s = 1.1;
+  report = monitor.evaluate(in);
+  EXPECT_EQ(report.state, SafetyState::Failsafe);
+  EXPECT_EQ(report.reasons, CommandTimeout);
+
+  // Fresh hold heartbeat MUST NEVER mask immediate faults (geofence, overspeed, critical battery, invalid cmd).
+  in.hold_age_s = 0.1;
+  in.x = 205.0;
+  report = monitor.evaluate(in);
+  EXPECT_EQ(report.state, SafetyState::Failsafe);
+  EXPECT_TRUE((report.reasons & Geofence) != 0U);
+
+  in = ready();
+  in.cmd_age_s = 2.0;
+  in.hold_age_s = 0.1;
+  in.u = 3.5;
+  report = monitor.evaluate(in);
+  EXPECT_EQ(report.state, SafetyState::Failsafe);
+  EXPECT_TRUE((report.reasons & Overspeed) != 0U);
+
+  in = ready();
+  in.cmd_age_s = 2.0;
+  in.hold_age_s = 0.1;
+  in.odom_age_s = 1.5;
+  report = monitor.evaluate(in);
+  EXPECT_EQ(report.state, SafetyState::Failsafe);
+  EXPECT_TRUE((report.reasons & OdomTimeout) != 0U);
+
+  // Resuming fresh cmd_vel returns immediately to ACTIVE even if hold heartbeat hasn't expired yet.
+  in = ready();
+  in.hold_age_s = 0.1;
+  report = monitor.evaluate(in);
+  EXPECT_EQ(report.state, SafetyState::Active);
+  EXPECT_EQ(report.reasons, 0U);
+}
+
+TEST(GuidedVelocity, SupportsDynamicSpeedLimitOverrideAndRestore)
+{
+  GuidedVelocity guided(0.0, 0.8, 0.45);
+  EXPECT_DOUBLE_EQ(guided.output({SafetyState::Active}, {2.0, 0.0}).u, 0.8);
+  guided.setMaxSpeed(1.8);
+  EXPECT_DOUBLE_EQ(guided.output({SafetyState::Active}, {2.0, 0.0}).u, 1.8);
+  guided.setMaxSpeed(0.8);
+  EXPECT_DOUBLE_EQ(guided.output({SafetyState::Active}, {2.0, 0.0}).u, 0.8);
+}

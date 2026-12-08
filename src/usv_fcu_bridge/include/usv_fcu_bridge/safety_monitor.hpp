@@ -21,6 +21,7 @@ struct SafetyConfig
   double low_battery_v{10.5};
   double critical_battery_v{10.0};
   double battery_timeout_s{3.0};
+  double hold_timeout_s{1.0};
   bool require_battery{false};
 };
 
@@ -39,6 +40,7 @@ struct SafetyInputs
   bool command_valid{true};
   double battery_age_s{missing};
   double battery_v{missing};
+  double hold_age_s{missing};
 };
 
 enum class SafetyState {Active, Standby, Failsafe};
@@ -50,6 +52,7 @@ enum Reason : uint32_t
   CommandInvalid = 1U << 9, CommandTimeout = 1U << 10, Geofence = 1U << 11,
   Overspeed = 1U << 12, BatteryMissing = 1U << 13, BatteryTimeout = 1U << 14,
   LowBattery = 1U << 15, CriticalBattery = 1U << 16,
+  MissionHold = 1U << 17,
 };
 
 struct SafetyReport
@@ -85,6 +88,8 @@ class GuidedVelocity
 {
 public:
   GuidedVelocity(double min_u, double max_u, double max_r);
+  void setMaxSpeed(double max_u);
+  double maxSpeed() const {return max_u_;}
   Velocity output(const SafetyReport & safety, Velocity demand) const;
 
 private:

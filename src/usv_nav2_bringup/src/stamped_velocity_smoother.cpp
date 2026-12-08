@@ -1,8 +1,11 @@
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <memory>
+#include <string>
 #include <vector>
 
+#include "nav2_msgs/msg/speed_limit.hpp"
 #include "nav2_velocity_smoother/velocity_smoother.hpp"
 
 namespace usv_nav2_bringup
@@ -11,7 +14,10 @@ class StampedVelocitySmoother final : public nav2_velocity_smoother::VelocitySmo
 {
 public:
   StampedVelocitySmoother()
-  : stop_on_input_timeout_(declare_parameter("stop_on_input_timeout", false)) {}
+  : stop_on_input_timeout_(declare_parameter("stop_on_input_timeout", false)),
+    allow_speed_limit_override_(declare_parameter("allow_speed_limit_override", false)),
+    max_override_vx_(declare_parameter("max_override_vx", 0.0)),
+    speed_limit_topic_(declare_parameter<std::string>("speed_limit_topic", "speed_limit")) {}
 
 private:
   using CallbackReturn = nav2_util::CallbackReturn;
@@ -20,6 +26,16 @@ private:
   {
     const auto status = VelocitySmoother::on_activate(state);
     if (status == CallbackReturn::SUCCESS) {
+      if (!max_velocities_.empty()) {
+        default_max_vx_ = max_velocities_[0];
+      }
+      if (allow_speed_limit_override_) {
+        speed_limit_sub_ = create_subscription<nav2_msgs::msg::SpeedLimit>(
+          speed_limit_topic_, rclcpp::QoS(10),
+          [this](const nav2_msgs::msg::SpeedLimit & msg) {
+            onSpeedLimit(msg);
+          });
+      }
       installTimer();
       // Nav2 replaces its timer when smoothing_frequency changes.
       frequency_callback_ = add_post_set_parameters_callback(
@@ -37,11 +53,31 @@ private:
 
   CallbackReturn on_deactivate(const rclcpp_lifecycle::State & state) override
   {
+    speed_limit_sub_.reset();
+    if (!max_velocities_.empty() && default_max_vx_ > 0.0) {
+      max_velocities_[0] = default_max_vx_;
+    }
     if (frequency_callback_) {
       remove_post_set_parameters_callback(frequency_callback_.get());
       frequency_callback_.reset();
     }
     return VelocitySmoother::on_deactivate(state);
+  }
+
+  void onSpeedLimit(const nav2_msgs::msg::SpeedLimit & msg)
+  {
+    if (max_velocities_.empty() || !std::isfinite(msg.speed_limit) || msg.speed_limit < 0.0) {
+      return;
+    }
+    if (msg.speed_limit == 0.0) {
+      max_velocities_[0] = default_max_vx_;
+      return;
+    }
+    const double ceiling = std::max(default_max_vx_, max_override_vx_);
+    const double requested = msg.percentage ?
+      (msg.speed_limit * default_max_vx_ / 100.0) : msg.speed_limit;
+    const double lower = min_velocities_.empty() ? 0.0 : std::max(0.0, min_velocities_[0]);
+    max_velocities_[0] = std::clamp(requested, lower, ceiling);
   }
 
   void installTimer()
@@ -69,6 +105,11 @@ private:
   }
 
   const bool stop_on_input_timeout_;
+  const bool allow_speed_limit_override_;
+  const double max_override_vx_;
+  const std::string speed_limit_topic_;
+  double default_max_vx_{0.8};
+  rclcpp::Subscription<nav2_msgs::msg::SpeedLimit>::SharedPtr speed_limit_sub_;
   rclcpp::node_interfaces::PostSetParametersCallbackHandle::SharedPtr frequency_callback_;
 };
 }  // namespace usv_nav2_bringup

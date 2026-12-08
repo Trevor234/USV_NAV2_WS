@@ -1,0 +1,4 @@
+string json_payload
+---
+bool accepted
+string ack_json

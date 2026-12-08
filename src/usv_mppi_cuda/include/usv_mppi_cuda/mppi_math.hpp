@@ -28,8 +28,17 @@ USV_MPPI_HD inline float angle(float value)
   return value;
 }
 
+USV_MPPI_HD inline float effectiveSpeedCeiling(const Settings & c, float speed_limit, bool override_enabled)
+{
+  const auto & l = c.lag;
+  const float ceiling = (override_enabled && l.max_override_speed > l.vx_max) ?
+    l.max_override_speed : l.vx_max;
+  return maxValue(l.vx_min, minValue(ceiling, speed_limit));
+}
+
 USV_MPPI_HD inline Control project(
-  const Settings & c, Control requested, Control previous, float dt, float speed_limit)
+  const Settings & c, Control requested, Control previous, float dt, float speed_limit,
+  bool speed_limit_override = false)
 {
   if (c.model == MotionModel::fossen_3dof) {
     const auto & f = c.fossen;
@@ -41,13 +50,15 @@ USV_MPPI_HD inline Control project(
         -f.T_max_reverse, f.T_max_forward)};
   }
   const auto & l = c.lag;
-  const float upper = maxValue(l.vx_min, minValue(l.vx_max, speed_limit));
+  const float ceiling = (speed_limit_override && l.max_override_speed > l.vx_max) ?
+    l.max_override_speed : l.vx_max;
+  const float upper = maxValue(l.vx_min, minValue(ceiling, speed_limit));
   // When a new external limit arrives below the current command, decelerate
   // at the configured rate until the new limit is reachable.
+  const float rate_low = maxValue(l.vx_min, previous.a + l.ax_min_cmd * dt);
+  const float rate_high = maxValue(rate_low, minValue(maxValue(ceiling, previous.a), previous.a + l.ax_max_cmd * dt));
   return {
-    clamp(clamp(requested.a, l.vx_min, upper),
-      maxValue(l.vx_min, previous.a + l.ax_min_cmd * dt),
-      minValue(l.vx_max, previous.a + l.ax_max_cmd * dt)),
+    clamp(clamp(requested.a, l.vx_min, upper), rate_low, rate_high),
     clamp(requested.b, maxValue(-l.wz_max, previous.b - l.az_max_cmd * dt),
       minValue(l.wz_max, previous.b + l.az_max_cmd * dt))};
 }
@@ -190,8 +201,9 @@ USV_MPPI_HD inline PathMatch matchPath(
 
 USV_MPPI_HD inline float approachSpeed(const Settings & c, const Problem & p, float distance)
 {
-  return minValue(p.speed_limit, c.cruise_speed) *
-         clamp(distance / c.approach_distance, 0.0f, 1.0f);
+  const float target_cruise = p.speed_limit_override ?
+    effectiveSpeedCeiling(c, p.speed_limit, true) : minValue(p.speed_limit, c.cruise_speed);
+  return target_cruise * clamp(distance / c.approach_distance, 0.0f, 1.0f);
 }
 
 USV_MPPI_HD inline float criticCost(
@@ -260,7 +272,8 @@ USV_MPPI_HD inline SampleScore rollout(
   int collisions = 0;
   for (int t = 0; t < c.time_steps; ++t) {
     const auto desired = fixed ? fixed[t] : candidate(sample, t, nominal, guide, noise, c.batch_size);
-    const auto control = project(c, desired, previous, t ? c.model_dt : c.control_dt, p.speed_limit);
+    const auto control = project(
+      c, desired, previous, t ? c.model_dt : c.control_dt, p.speed_limit, p.speed_limit_override);
     s = advance(c, s, control, c.model_dt);
     const int cell = footprintCost(c, p.map, s);
     collisions += cell >= 253;
@@ -321,7 +334,8 @@ USV_MPPI_HD inline void finalizeSequence(
     const Control after = weighted[t + 1 < c.time_steps ? t + 1 : t];
     const Control smooth{0.15f * (before.a + after.a) + 0.70f * weighted[t].a,
       0.15f * (before.b + after.b) + 0.70f * weighted[t].b};
-    last = project(c, smooth, last, t ? c.model_dt : c.control_dt, p.speed_limit);
+    last = project(
+      c, smooth, last, t ? c.model_dt : c.control_dt, p.speed_limit, p.speed_limit_override);
     selected[t] = last;
   }
   if (rollout(c, p, previous, 0, nullptr, nullptr, nullptr, selected).collisions == 0) {
@@ -331,7 +345,7 @@ USV_MPPI_HD inline void finalizeSequence(
   last = previous;
   for (int t = 0; t < c.time_steps; ++t) {
     last = project(c, candidate(best, t, nominal, guide, noise, c.batch_size), last,
-      t ? c.model_dt : c.control_dt, p.speed_limit);
+      t ? c.model_dt : c.control_dt, p.speed_limit, p.speed_limit_override);
     selected[t] = last;
   }
 }

@@ -50,7 +50,7 @@ uname -m
         regulated-pure-pursuit-controller smac-planner smoother util velocity-smoother
         voxel-grid waypoint-follower)
   packages=(build-essential cmake git file binutils python3-colcon-common-extensions
-            python3-numpy python3-yaml nlohmann-json3-dev geographiclib-tools
+            python3-numpy python3-yaml nlohmann-json3-dev libboost-dev geographiclib-tools
             ros-jazzy-ros-base ros-jazzy-ament-cmake-gtest ros-jazzy-ament-cmake-pytest
             ros-jazzy-mavros ros-jazzy-mavros-msgs ros-jazzy-robot-state-publisher ros-jazzy-xacro)
   for component in "${nav2[@]}"; do
@@ -208,6 +208,8 @@ journalctl -u usv-nav2.service -b -n 100 --no-pager
 ~~~
 
 ## 5. M5 台架与首航检查
+
+完整的可勾选 M5 台架测试 SOP（含 5G WebSocket 鉴权、全模式与三层限速验证矩阵、安全故障注入与签核表）见 [m5_bench_test_guide.md](m5_bench_test_guide.md)。以下为核心检查摘要：
 
 - [ ] 台架先保持飞控未武装、断开推进器供电或拆桨，安排操作员持有遥控接管与物理急停。确认 MAVROS /mavros UAS 的 plugin_denylist 为 ["sys_time"]，启动无 SYSTEM_TIME 崩溃。
 - [ ] 确认模式契约为 mavros_guided_vel 配 GUIDED，或 mavros_rc_thrust 配 MANUAL。核对 auto_arm=false、auto_mode_switch=false、failsafe_mode=report。台架断开 FCU、切换至不允许的模式或停止指令，观察桥接报告并验证无控制下发。

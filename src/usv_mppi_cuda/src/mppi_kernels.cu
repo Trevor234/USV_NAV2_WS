@@ -160,7 +160,7 @@ __global__ void softmaxUpdateKernel(
     // Replay only the rate projection; fused rollouts never store trajectories.
     for (int j = 0; j <= t; ++j) {
       last = project(c, candidate(k, j, nominal, guide, noise, c.batch_size),
-        last, j ? c.model_dt : c.control_dt, p->speed_limit);
+        last, j ? c.model_dt : c.control_dt, p->speed_limit, p->speed_limit_override);
     }
     partial = sum(partial, {w * last.a, w * last.b, w});
   }

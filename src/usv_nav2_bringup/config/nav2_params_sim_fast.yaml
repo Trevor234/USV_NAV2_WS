@@ -7,9 +7,11 @@ controller_server:
       cruise_speed: 1.2
       ax_max_cmd: 0.60
       ax_min_cmd: -0.65
+      allow_speed_limit_override: true
 
 velocity_smoother:
   ros__parameters:
     max_velocity: [2.0, 0.0, 0.45]
     min_velocity: [0.0, 0.0, -0.45]
     stop_on_input_timeout: true
+    allow_speed_limit_override: true

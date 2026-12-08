@@ -15,6 +15,10 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_lidar', default_value='false', choices=['false', 'true']),
         DeclareLaunchArgument('lidar_source', default_value='external',
                               choices=['unitree_l1', 'external']),
+        DeclareLaunchArgument('mission_source', default_value='both'),
+        DeclareLaunchArgument('enable_ws_gateway', default_value='true'),
+        DeclareLaunchArgument('ws_bind_address', default_value='127.0.0.1'),
+        DeclareLaunchArgument('ws_port', default_value='8765'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(share / 'launch/real_orin.launch.py')),
             launch_arguments={
@@ -22,6 +26,10 @@ def generate_launch_description():
                 'params_file': LaunchConfiguration('params_file'),
                 'enable_lidar': LaunchConfiguration('enable_lidar'),
                 'lidar_source': LaunchConfiguration('lidar_source'),
+                'mission_source': LaunchConfiguration('mission_source'),
+                'enable_ws_gateway': LaunchConfiguration('enable_ws_gateway'),
+                'ws_bind_address': LaunchConfiguration('ws_bind_address'),
+                'ws_port': LaunchConfiguration('ws_port'),
             }.items(),
         ),
     ])

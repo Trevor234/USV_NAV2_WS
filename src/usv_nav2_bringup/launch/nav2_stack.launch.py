@@ -60,11 +60,13 @@ def configure(context):
         hull = vehicle['vehicle']
         kinematics = vehicle['kinematic_limits']
         cruise = vehicle['cruise_safe_limits']
+        safety = vehicle['safety']
         mppi.update({
             'mass': hull['mass'], 'Iz': hull['Iz'], 'xg': hull['xg'],
             'd_thruster': hull['d_thruster'],
             'half_length': hull['length'] / 2, 'half_beam': hull['beam'] / 2,
             'vx_min': kinematics['u_min'], 'vx_max': min(kinematics['u_max'], cruise['u_max']),
+            'max_override_speed': min(kinematics['u_max'], safety['max_speed_mps']),
             'wz_max': min(kinematics['r_max'], cruise['r_max']),
             'tau_u': kinematics['tau_u'], 'tau_r': kinematics['tau_r'],
             'ax_min': -kinematics['du_max'], 'ax_max': kinematics['du_max'],
@@ -104,6 +106,10 @@ def configure(context):
         nodes.pop('collision_monitor')
     for name in nodes:
         params[name]['ros__parameters']['use_sim_time'] = sim_time
+    smoother_params = params['velocity_smoother']['ros__parameters']
+    smoother_params['max_override_vx'] = min(
+        vehicle['kinematic_limits']['u_max'], vehicle['safety']['max_speed_mps'],
+    )
     with (share / 'config/nav2_velocity_contract.yaml').open(encoding='utf-8') as stream:
         contract = yaml.safe_load(stream)
     for name in contract.keys() & NAV2_NODES.keys():
