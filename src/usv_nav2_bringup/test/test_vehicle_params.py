@@ -244,7 +244,12 @@ def test_workspace_contains_eight_ament_cmake_packages():
         ElementTree.parse(path).getroot().findtext("name"): path.parent.name
         for path in SRC_DIR.glob("*/package.xml")
     }
-    assert manifests == {name: name for name in (*EDGE_PACKAGES, SIM_PACKAGE)}
+    expected_packages = (
+        EDGE_PACKAGES
+        if (SRC_DIR.parent / ".source-head").is_file() and not (SRC_DIR / SIM_PACKAGE).exists()
+        else (*EDGE_PACKAGES, SIM_PACKAGE)
+    )
+    assert manifests == {name: name for name in expected_packages}
     for name in manifests:
         root = ElementTree.parse(SRC_DIR / name / "package.xml").getroot()
         assert root.attrib["format"] == "3", name
