@@ -1,0 +1,115 @@
+# BENCH EXPERIMENT ONLY. Loaded only by bench_navigation.launch.py.
+# Navigation slice: unilidar_lidar z <= 0.05 m, with the existing self mask.
+### M3 water-surface obstacle filter (feeds Nav2 costmaps)
+obstacle_filter:
+    ros__parameters:
+        use_sim_time: false
+
+        # Point-LIO registered cloud, already in the LIO world frame camera_init.
+        input_topic: "/cloud_registered"
+
+        # Real L1 scan for near-field navigation and the independent safety cloud.
+        raw_input_topic: "/unilidar/cloud"
+        safety_output_topic: "/usv/safety_cloud"
+        raw_obstacle_output_topic: "/usv/raw_obstacle_cloud"
+
+        # Experiment: retain points at/below 5 cm above the LiDAR origin.
+        # The crop runs in base_link. The current base_link <- unilidar_lidar
+        # TF has identity rotation and z=-0.00667 m, so z_lidar=0.05 m is
+        # z_base=0.04333 m. Recompute this bound if that mounting TF changes.
+        # The lower bound spans the entire existing 35 m radial window;
+        # ground returns below the LiDAR are intentionally included.
+        raw_z_min: -35.0
+        raw_z_max: 0.04333
+        # Measured real boat envelope, expressed after TF in base_link.
+        # x points forward and y points to port/left. The L1 measurements are
+        # front=0.80 m, rear=0.41 m, port=0.31 m, starboard=0.31 m.
+        # With base_link -> L1 = [0.007698, 0.014655, -0.00667] m, the
+        # equivalent base_link limits are x[-0.417698, 0.792302],
+        # y[-0.324655, 0.295345].
+        self_mask_mode: "rectangle"
+        # Reused by the real-LiDAR bench launch. These are output-frame
+        # (base_link) bounds, not a box to apply directly in unilidar_lidar.
+        self_x_min: -0.417698
+        self_x_max: 0.792302
+        self_y_min: -0.324655
+        self_y_max: 0.295345
+        # Kept for compatibility with older parameter files.
+        self_y_half_width: 0.324655
+        # L1 height above the waterline; informational for this 2-D mask.
+        lidar_mount_height_m: 0.30
+
+        # Filtered clouds are transformed into this frame before publishing.
+        # MUST be the boat base frame: Nav2's obstacle layer uses the
+        # observation frame's origin as the sensor origin (range filtering +
+        # raytrace-clearing). In the boat frame the sensor is the boat, so
+        # local avoidance stays correct no matter how far the boat travels
+        # from the map origin. Set to "camera_init" to disable the transform.
+        output_frame: "base_link"
+
+        # Wide band output (kept for comparison/rollback).
+        output_topic: "/usv/costmap_cloud"
+
+        # Strict structure output. Height filtering is applied after TF into
+        # base_link.
+        #
+        # ⚠️ 注意基准：本链路 base_link = L1 的 IMU 体（不是船体原点），
+        # z=0 在【水面以上 0.30 m】。曾有一版注释写成 "z~=0 is the local water
+        # surface"，并据此推出 "0.10m 阈值能保留浮标顶部（~0.25m）" ——
+        # 那个推理在错误基准下是错的：base_link z=0.10 实际是水面以上 0.40 m，
+        # 反而把圆浮标整个切掉了。
+        # 阈值现已按 0.30 m 修正（见上面的 structure_z_min/z_max），
+        # 水面附近的目标不再被高度带误删。
+        structure_output_topic: "/usv/structure_cloud"
+
+        # Same filtered structure points in the fixed LIO world frame.  The
+        # local topic above is base_link for rolling local avoidance; this
+        # topic is consumed by the global costmap and is never ray-cleared.
+        structure_map_output_topic: "/usv/structure_map_cloud"
+        world_output_frame: "camera_init"
+
+        # /cloud_registered is a single registered scan. Build a world-fixed
+        # voxel map during startup, then freeze it before dynamic avoidance.
+        # This makes /usv/structure_map_cloud genuinely persistent instead of
+        # subtracting the current moving-target scan from itself.
+        structure_map_accumulate: true
+        structure_map_voxel_size: 0.5
+        # Do not persist the first unstable LIO/cloud frames. After warmup, a
+        # voxel must recur in several scans before it becomes permanent.
+        structure_map_warmup_s: 5.0
+        structure_map_freeze_after_s: 15.0
+        structure_map_min_observations: 3
+        structure_map_max_points: 200000
+        # 高度基准同 raw_z_*：base_link z=0 在水面以上 0.30 m。
+        # base_link 阈值 = 期望的水面高度 − 0.30：
+        #   structure_z_min = -0.20  →  水面以上 0.10 m
+        #   structure_z_max =  2.70  →  水面以上 3.00 m
+        # 下界取负是刻意的：base_link 比水面高，水面附近的回波（浮标下半部分、
+        # 浪花）在 base_link 里就是负 z，不应被切掉。
+        structure_z_min: -0.20
+        structure_z_max: 2.70
+
+        # Wider comparison output, also cropped in base_link coordinates.
+        # 基准同上：base_link -0.20 ~ 2.70 = 水面以上 0.10 ~ 3.00 m。
+        z_min: -0.20
+        z_max: 2.70
+
+        # Voxel downsample leaf (m); <=0 disables. Eases costmap + outlier cost.
+        voxel_size: 0.1
+
+        # Radius outlier removal: a point with fewer than min_neighbors within
+        # outlier_radius is dropped (isolated spray / wave-crest specks).
+        # 平衡设置：保留离群点过滤（滤水花/波峰单点噪声），但放宽到
+        # 1 个邻居即可，救回远处稀疏浮标点。半径也放大到 1.0m，让 50-80m
+        # 处间距较大的浮标点互相算作邻居而不被误删。
+        enable_outlier: true
+        outlier_radius: 1.0
+        outlier_min_neighbors: 1
+
+        # Distance crop in the output boat frame: drop points beyond this
+        # radius (meters) from the moving vessel. 35 m keeps the complete
+        # six-buoy row visible from the default start (farthest buoy is ~31 m)
+        # while still excluding distant shoreline clutter.
+        max_range: 35.0
+
+        log_throttle_ms: 5000

@@ -1,0 +1,48 @@
+# orbbec_reconstruction —— 全局约定
+#
+# 这里只放"跨节点共用"的约定（话题名、坐标系、单位）。各节点自己的
+# 参数在 camera_astra_pro_plus.yaml / rtabmap_rgbd.yaml 里。
+#
+# 注意：话题名【必须以 ros2 topic list 的实测结果为准】。不同驱动/SDK
+# 版本对 depth_registered 的命名不一致，所以这里用参数给出、便于一处修改。
+orbbec_reconstruction:
+  ros__parameters:
+    use_sim_time: false
+
+    # ---- 统一接口（第 5 节）----
+    color_topic: /camera/color/image_raw
+    depth_topic: /camera/depth/image_raw
+    color_info_topic: /camera/color/camera_info
+    depth_info_topic: /camera/depth/camera_info
+
+    # ---- 坐标约定（第 5 节）----
+    # RTAB-Map 用 map / odom / camera_link；光学坐标按 ROS 约定
+    # X 右、Y 下、Z 前。
+    map_frame: map
+    odom_frame: odom
+    camera_frame: camera_link
+
+    # ---- 数据校验阈值（第 5 节）----
+    # 每帧进入重建前必须满足；不满足就丢弃并在诊断里计数。
+    max_rgb_depth_dt_s: 0.05     # RGB 与深度时间差上限
+    min_depth_m: 0.4             # 与 rtabmap_rgbd.yaml 的 RangeMin 对齐
+    max_depth_m: 4.0             # 与 RangeMax 对齐
+    # 16UC1 的整数 → 米 的换算系数。
+    #
+    # ⚠️ 必须实测，不能从驱动参数读：本机 orbbec_camera 内部用
+    #    depth_frame->getValueScale() 处理，但【没有把它暴露成 ROS 参数】
+    #    （ros2 param get /camera/camera depth_scale → Parameter not set）。
+    #
+    # 实测定值见 config/measured/astra_pro_plus_20260912.yaml：
+    #   深度中位数 3016 → 若 scale=0.001 得 3.02 m（室内合理）
+    #                    若 scale=0.0001 得 0.30 m（不合理）
+    # 相机或 SDK 版本变化后需重测。
+    depth_scale: 0.001
+
+    # ---- 会话输出（第 4 节）----
+    # 所有产物写入 <output_root>/<session_name>/
+    output_root: reconstruction_output
+    # 拒绝覆盖同名会话（第 7 节）
+    refuse_existing_session: true
+    # 启动前检查的最小磁盘余量
+    min_free_disk_gb: 5.0

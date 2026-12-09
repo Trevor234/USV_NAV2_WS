@@ -1,0 +1,47 @@
+# Astra Pro Plus 相机节点参数 —— 第 6 节的基线
+#
+# 这份文件只声明"与重建相关的"参数，并作为记录用；实际启动由
+# camera.launch.py 转发给厂商 launch（本包【不修改厂商驱动源码】）。
+#
+# 关键点：
+#   depth_registration: true  —— 深度对齐到彩色，重建必须要有
+#   align_mode: HW            —— 优先硬件对齐；不支持再切 SW 并记录开销
+#   enable_point_cloud: false —— 点云由 RGB-D 里程计/RTAB-Map 生成，
+#                               驱动再算一份是浪费 USB 带宽和 CPU
+orbbec_camera:
+  ros__parameters:
+    # ---- 对齐（重建的前提）----
+    depth_registration: true
+    align_mode: HW
+
+    # ---- 640x480 @ 30 Hz 基线 ----
+    enable_color: true
+    enable_depth: true
+    # 重建只用 RGB+深度；IR 关掉省 USB 带宽（Jetson 上带宽是硬约束）
+    enable_ir: false
+    enable_point_cloud: false
+    enable_colored_point_cloud: false
+
+    color_width: 640
+    color_height: 480
+    color_fps: 30
+    color_format: RGB
+
+    depth_width: 640
+    depth_height: 480
+    depth_fps: 30
+    # Astra Pro Plus 的深度格式，与厂商 astra_pro_plus.launch.py 默认一致
+    depth_format: Y11
+
+    publish_tf: true
+    # 0.0 = 只在参数变化时发布静态 TF，不按固定频率刷
+    tf_publish_rate: 0.0
+
+    # 自动曝光/白平衡交给驱动；首版不做手工曝光标定
+    enable_color_auto_exposure: true
+    enable_color_auto_white_balance: true
+
+# 记录用：实际生效值以 ros2 param dump /camera 为准，采集时必须一并存档
+_session_notes:
+  baseline: "640x480@30Hz, RGB+depth, IR off, HW registration"
+  scene_limit: "室内静态场景，工作距离 0.5-4 m"

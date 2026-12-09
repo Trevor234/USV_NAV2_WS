@@ -1,0 +1,98 @@
+# Dual-antenna RTK data forwarded by the flight controller over MAVLink.
+# The port is a Jetson GPIO UART, not a USB GPS device. Override it at launch
+# after checking the actual /dev/ttyTHS* device on the deployed image.
+mavlink_rtk_bridge:
+  ros__parameters:
+    use_sim_time: false
+    port: /dev/ttyTHS1
+    baud: 115200
+    frame_id: gps_link
+    heading_topic: /gps/heading
+    heading_source_topic: /gps/heading_source
+    status_topic: /gps/status
+    raw_topic: /gps/mavlink_raw
+    publish_raw_serial: true
+    raw_publish_max_bytes: 512
+    # UART1 is bidirectional: receive RTK MAVLink and upload missions as
+    # MAVLink. Do not send COMMAND_LONG stream requests unless the FC requires
+    # them; the configured FC stream is expected to be already enabled.
+    request_stream: false
+    json_path_topic: /plan_geodetic_json
+    # MAVLink Mission is the real-boat path output. JSON forwarding is disabled
+    # so UART1 never mixes JSON with MAVLink Mission frames.
+    json_output_enabled: false
+    stream_rate_hz: 10.0
+    reconnect_period_s: 2.0
+    stale_timeout_s: 2.0
+    # Lower-quality heading fallbacks may replace RTK yaw only after this age.
+    heading_fallback_timeout_s: 2.0
+    # Add 180.0 if the reported moving-baseline direction points aft.
+    heading_offset_deg: 0.0
+    # 船在 MAVLink 网络里的身份。255:190 是 GCS 惯用身份，与 Mission Planner
+    # 默认相同 —— 同一链路（或同一 GCS 网络）里两个系统用同一个 sysid 时，
+    # 飞控回给 GCS 的 MISSION_ACK 可能被本桥当成给自己的，反之亦然。
+    # 改成一个明确不冲突的值（200 不在 GCS/伴飞计算机常用区间）。
+    source_system: 200
+    source_component: 190
+    # 0 means use the system/component ID from HEARTBEAT.
+    target_system: 0
+    target_component: 0
+    default_horizontal_accuracy_m: 2.0
+    default_vertical_accuracy_m: 3.0
+    mission_upload_enabled: true
+    mission_path_topic: /plan_geodetic
+    mission_max_points: 100
+    mission_min_spacing_m: 1.0
+    mission_acceptance_radius_m: 1.0
+    # MAV_FRAME_GLOBAL_RELATIVE_ALT. Set to 6 if the FC requires the explicit
+    # scaled-integer frame (MAV_FRAME_GLOBAL_RELATIVE_ALT_INT).
+    mission_frame: 3
+    mission_altitude_m: 0.0
+    mission_use_path_altitude: false
+    mission_timeout_s: 3.0
+    # Number of retries after the initial MISSION_COUNT.  0 means send once
+    # and wait for a newer path after timeout.
+    mission_max_retries: 3
+    cancel_topic: /cancel_navigation
+    clear_fc_mission_on_cancel: true
+    # Inbound target on the same UART. The FC pushes the next target/route with
+    # POSITION_TARGET_GLOBAL_INT (msgid 87); this bridge republishes it as
+    # /target/fix, replacing the separate /dev/ttyUSB2 text protocol. Leave
+    # false if targets arrive over the target_waypoint_serial UART instead --
+    # two producers of /target/fix would race.
+    target_input_enabled: false
+    target_topic: /target/fix
+    # Download the flight controller's own mission (GCS pull) and publish it
+    # as /target/geopath for the normal route-planning chain.  With
+    # mission_download_once this composes with mission_upload_enabled as
+    # "read the operator's mission once, then the boat owns the FC mission":
+    # the very first upload is held back until the mission has been read, so
+    # an empty /plan cannot clear it first.  Continuous download alongside
+    # upload would read back the boat's own plan and is rejected at startup.
+    # 默认打开：操作者在 Mission Planner 里规划，船启动时读一次，
+    # 之后飞控任务由船接管（持续上传规划的路径）。
+    # 与 mission_upload_enabled 只能通过 mission_download_once 组合。
+    mission_download_enabled: true
+    mission_download_once: true
+    mission_poll_period_s: 5.0
+    mission_download_max_points: 200
+    target_route_topic: /target/geopath
+    # 拉取轮询次数上限。每次轮询内部还会按 mission_max_retries 重试。
+    # 超限后【有限放弃】：释放首次上传门控并报错，而不是静默卡死
+    # （此前下载失败会让门控永远关着，船既不重试也不上传）。
+    # 0 = 不限次数。
+    mission_download_max_polls: 3
+    # 心跳超时：超过此时长未收到飞控心跳即判定失联。
+    # 此前只要收到过一次就永远报"在线"，失联后网页仍显示正常。
+    heartbeat_timeout_s: 5.0
+
+heading_to_imu:
+  ros__parameters:
+    use_sim_time: false
+    imu_topic: /unilidar/imu
+    heading_topic: /gps/heading
+    output_topic: /gps/heading_imu
+    yaw_variance: 0.01
+    require_heading: true
+    # Do not feed a stale absolute yaw into navsat_transform.
+    heading_timeout_s: 2.5

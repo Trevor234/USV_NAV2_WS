@@ -1,0 +1,5 @@
+# Ubuntu 20.04 / 22.04 / 24.04 system Python 3.8-3.12.
+# Keep NumPy 1.x for compatibility with existing ROS cv_bridge binaries.
+numpy>=1.21,<2
+opencv-python==4.8.1.78
+PyYAML>=5.3,<7

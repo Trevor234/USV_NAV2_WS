@@ -1,0 +1,27 @@
+# Real boat installation supplied by the operator, 2026-11-16.
+# X forward, Y port/left, Z up. Values are measured mounting estimates,
+# not an image/LiDAR calibration. The LiDAR measurement is treated as its
+# point-cloud origin; refine if the measurement used a different case point.
+reference: boat_bottom_center
+lidar:
+  xyz_m: [0.0, -0.10, 0.86]
+  rpy_deg: [0.0, 0.0, 45.0]
+camera:
+  xyz_m: [0.13, 0.0, 0.68]
+  rpy_deg: [0.0, 0.0, 0.0]
+  frame: camera_link
+# Internal L1 calibration: p_IMU = R_IMU_LiDAR p_LiDAR + t_IMU_LiDAR.
+# This is NOT the mounting rotation and must match Point-LIO's factory file.
+lidar_in_imu:
+  xyz_m: [0.007698, 0.014655, -0.00667]
+  rpy_deg: [0.0, 0.0, 0.0]
+# base_link: boat centre in XY, boat-aligned axes, at the IMU mounting height.
+# Keeping this Z reference preserves the planar EKF/LIO height convention;
+# boat_bottom is published separately. Neither origin denotes the waterline.
+base_height_reference: imu
+# Recorded dimensions; matching footprint/mask live in nav2_params_real.yaml
+# and cloud_filter_params_real.yaml. Regression tests check their agreement.
+hull:
+  length_m: 1.21
+  width_m: 0.62
+waterline_height_above_bottom_m: null

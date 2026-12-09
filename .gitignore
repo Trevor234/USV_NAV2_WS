@@ -10,5 +10,10 @@ __pycache__/
 *ntrip_params.yaml
 *.secret*
 .vscode/
-lidar_project/
+lidar_project/src/vrx/
+lidar_project/src/OrbbecSDK_ROS2/
+lidar_project/**/PCD/
+lidar_project/**/*.pcd
+lidar_project/**/*.las
+lidar_project/src/point_lio_ros2/image/
 lidar_project.tar

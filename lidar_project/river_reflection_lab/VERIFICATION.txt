@@ -1,0 +1,23 @@
+离线验证记录
+
+运行平台：Windows，Python 3.13.9，OpenCV headless 4.12.0，NumPy 2.2.6。
+验证环境位于独立虚拟环境，未修改用户系统 Python 包。
+
+已通过的检查：
+1. Python 文件可按 Python 3.8 语法解析。
+2. 无纹理图像输出零候选并正确保存 PNG、CSV、JSON。
+3. 平行连线可得到无穷远消失点，不发生除零。
+4. 有限消失点估计能够保留合成内点并抵抗加入的异常连线。
+5. 镜像坐标可映射回原图，合成对应满足原图的镜像位置关系。
+6. make_demo.py 与 run_image.py 命令行端到端执行成功。
+7. 合成匹配可视化已人工查看。
+
+自检脚本包含 4 个 unittest，以上第 2 至 5 项均通过。
+
+Ubuntu 部署依赖针对 Python 3.8 至 3.12，采用 requirements.txt 中的
+OpenCV 4.8.1.78 和 NumPy 1.x。该组合尚未在当前 Windows Python 3.13 环境执行。
+
+尚需在用户 Ubuntu 电脑完成：
+ROS 1 或 ROS 2 节点实际启动，cv_bridge 兼容性和消息转换，实际话题及 QoS，
+Astra Pro RGB 获取，L1 和外置 IMU 数据录制，真实水面匹配效果与运行速度。
+当前未进行 ROS 实机部署、传感器标定或真实河道精度验证。

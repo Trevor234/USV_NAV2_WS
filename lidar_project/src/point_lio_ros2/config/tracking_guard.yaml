@@ -1,0 +1,11 @@
+# Loaded by the L1 launch. Only the real-boat launch enables this gate by default.
+/**:
+  ros__parameters:
+    tracking_guard:
+      enabled: false
+      min_matches: 20
+      min_match_ratio: 0.2
+      min_normal_ratio: 0.01
+      lost_after_s: 1.0
+      recovery_good_frames: 3
+      input_timeout_s: 1.0

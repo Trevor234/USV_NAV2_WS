@@ -1,0 +1,53 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>orbbec_reconstruction</name>
+  <version>0.1.0</version>
+  <description>
+    Standalone Orbbec Astra Pro Plus RGB-D 3D reconstruction: camera bring-up,
+    RGB-D odometry + RTAB-Map mapping, MCAP recording, offline replay and
+    Open3D TSDF export.  Independent of the USV/LIO/GPS/Nav2 stack.
+  </description>
+  <maintainer email="jkjkzhang@todo.todo">jkjkzhang</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+
+  <!-- 相机驱动（本仓库内，不修改其源码） -->
+  <exec_depend>orbbec_camera</exec_depend>
+  <exec_depend>orbbec_camera_msgs</exec_depend>
+
+  <!-- RGB-D 同步与深度后处理 -->
+  <exec_depend>depth_image_proc</exec_depend>
+  <exec_depend>image_transport</exec_depend>
+  <exec_depend>image_transport_plugins</exec_depend>
+
+  <!-- SLAM -->
+  <exec_depend>rtabmap_ros</exec_depend>
+  <exec_depend>rtabmap_slam</exec_depend>
+  <exec_depend>rtabmap_odom</exec_depend>
+  <exec_depend>rtabmap_util</exec_depend>
+
+  <!-- 点云与可视化 -->
+  <exec_depend>pcl_ros</exec_depend>
+  <exec_depend>rviz2</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+
+  <!-- 录制/回放 -->
+  <exec_depend>rosbag2_py</exec_depend>
+  <exec_depend>ros2bag</exec_depend>
+
+  <test_depend>ament_copyright</test_depend>
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

@@ -1,0 +1,76 @@
+# Astra Pro Plus 实测值 —— 2026-09-12，本机（Jetson Orin Nano）
+#
+# 这份文件是【实测记录】，不是待生效的配置。reconstruction.yaml 里引用它的
+# 数值；相机或 USB 链路变化后必须重测并更新。
+#
+# 采集条件：640x480@30Hz，depth_registration=true，align_mode=HW，
+#           IR 关闭，驱动侧点云关闭。
+
+device:
+  # lsusb: 两个接口，都是 Orbbec VID 0x2bc5
+  depth_sensor: "2bc5:060f  ORBBEC Depth Sensor"
+  color_sensor: "2bc5:050f  USB 2.0 Camera"
+  # USB 链路：480M，经过两级 Hub。
+  #
+  # 澄清（曾写错）：Astra Pro Plus 【本身就是 USB 2.0 设备】——
+  # Orbbec 官方规格：数据连接与供电均为 USB 2.0 Type-A。
+  # 所以换到 USB3 口不会提速（设备仍按 480M 协商），"插错口"不是问题。
+  # （本机 Host 侧确有 USB3：/sys 里 usb2 = version 3.10 / 10000M，但那与此无关。）
+  #
+  # 真正要关注的是【供电】：两级 Hub 会削弱供电，深度相机对供电敏感，
+  # 表现为掉帧与设备重连。若要改善，直连 Jetson 的 USB 口，
+  # 而不是"换 USB3"。
+  usb_link: "480M (USB 2.0), 两级 Hub"
+  usb_speed_is_not_the_issue: true
+  direct_connection_recommended_for_power: true
+
+# ---- 重建必需 ----
+depth_scale: 0.001
+# 验证方法（两种，优先级从低到高）：
+#   ① 弱：深度图中位数 ×scale 是否落在合理室内距离。
+#      本机实测中位数 3016 → 3.02 m。此法只能排除【差一个数量级】的错误，
+#      依赖"我知道房间多大"的先验；相机对着 10 m 走廊或贴着墙就会失效。
+#   ② 强：用驱动自己的点云反推 —— scripts/measure_depth_scale.py
+#      驱动源码 ob_camera_node.cpp:1565 调 SDK 的 getValueScale() 算点云，
+#      所以 /camera/depth/points 的 Z 已是米；两者相除即是 SDK 的权威值。
+#      本机实测：8 组样本，中位数 0.00100000，散度 1.679%。
+#
+# ⚠️ 驱动【没有】把该值暴露成 ROS 参数（只有开关 enable_depth_scale），
+#    所以不能 ros2 param get，必须实测。
+depth_registration: true    # 实测生效：深度帧头为 camera_color_optical_frame
+align_mode: HW
+
+intrinsics:
+  # 来自 /camera/color/camera_info（对齐后的彩色系）
+  width: 640
+  height: 480
+  fx: 544.55
+  fy: 544.55
+  cx: 311.27
+  cy: 238.16
+  distortion_model: rational_polynomial
+  d: [0.1018, -0.1937, -0.005, 0.0029, 0.0247, 0.0, 0.0, 0.0]
+
+topics:
+  # 实测确认，与 reconstruction.yaml 的默认值一致
+  color: /camera/color/image_raw          # rgb8, 640x480, camera_color_optical_frame
+  depth: /camera/depth/image_raw          # 16UC1, 640x480, camera_color_optical_frame
+  color_info: /camera/color/camera_info
+  depth_info: /camera/depth/camera_info
+
+tf:
+  # 实测 TF 树（view_frames）：
+  #   camera_link -> camera_depth_frame -> camera_color_frame -> camera_color_optical_frame
+  #                                   \-> camera_depth_optical_frame
+  root: camera_link
+  color_optical: camera_color_optical_frame
+  depth_optical: camera_depth_optical_frame
+
+measured_20260912:
+  depth_scale_via_pointcloud: 0.00100000   # 由 /camera/depth/points 反推，8 组样本，散度 1.679%
+  color_rate_hz: 25.97      # min 0.029s / max 0.100s / std 0.0153s
+  depth_rate_hz: 28.03      # min 0.032s / max 0.068s / std 0.0083s
+  depth_valid_ratio: 0.657  # 65.7% 有效像素（室内场景）
+  depth_min_raw: 701
+  depth_median_raw: 3016
+  depth_max_raw: 4075

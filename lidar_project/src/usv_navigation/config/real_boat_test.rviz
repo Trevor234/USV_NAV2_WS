@@ -1,0 +1,153 @@
+# Real-boat visualization; configuration is supplied by the real launch.
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Global Options:
+    Fixed Frame: camera_init
+    Frame Rate: 20
+    Background Color: 32; 34; 40
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid (1 m)
+      Enabled: true
+      Cell Size: 1
+      Plane Cell Count: 40
+    - Class: rviz_default_plugins/PointCloud2
+      Name: L1 raw scan (unmasked)
+      Enabled: false
+      Topic:
+        Value: /unilidar/cloud
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+        Depth: 5
+      Color Transformer: FlatColor
+      Color: 255; 210; 70
+      Style: Points
+      Size (Pixels): 3
+      Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Point-LIO cloud (unmasked, 2 s)
+      Enabled: false
+      Topic:
+        Value: /cloud_registered
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+        Depth: 5
+      Color Transformer: AxisColor
+      Axis: Z
+      Style: Points
+      Size (Pixels): 2
+      Decay Time: 2
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Nav obstacles (self-masked)
+      Enabled: true
+      Topic:
+        Value: /usv/raw_obstacle_cloud
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+        Depth: 5
+      Color Transformer: FlatColor
+      Color: 60; 220; 230
+      Style: Points
+      Size (Pixels): 4
+      Decay Time: 0
+    - Class: rviz_default_plugins/Map
+      Name: Global 2D costmap
+      Enabled: true
+      Topic:
+        Value: /global_costmap/costmap
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        Depth: 1
+      Update Topic:
+        Value: /global_costmap/costmap_updates
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 1
+      Color Scheme: costmap
+      Alpha: 0.45
+      Draw Behind: true
+    - Class: rviz_default_plugins/Map
+      Name: Local 2D costmap (optional)
+      Enabled: false
+      Topic:
+        Value: /local_costmap/costmap
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        Depth: 1
+      Update Topic:
+        Value: /local_costmap/costmap_updates
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 1
+      Color Scheme: costmap
+      Alpha: 0.45
+      Draw Behind: true
+    - Class: rviz_default_plugins/Odometry
+      Name: Fused boat pose
+      Enabled: true
+      Topic:
+        Value: /odometry/filtered
+        Reliability Policy: Best Effort
+      Keep: 1
+      Shape:
+        Value: Axes
+        Axes Length: 0.6
+        Axes Radius: 0.03
+    - Class: rviz_default_plugins/Polygon
+      Name: Boat footprint
+      Enabled: true
+      Topic:
+        Value: /local_costmap/published_footprint
+        Reliability Policy: Reliable
+      Color: 0; 255; 100
+    - Class: rviz_default_plugins/Path
+      Name: Full mission preview (orange, unchecked)
+      Enabled: true
+      Topic:
+        Value: /mission/route
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        Depth: 1
+      Color: 255; 170; 50
+      Line Width: 0.05
+    - Class: rviz_default_plugins/Path
+      Name: Nav2 local reference (green)
+      Enabled: true
+      Topic:
+        Value: /path/reference
+        Reliability Policy: Reliable
+      Color: 60; 240; 80
+      Line Width: 0.08
+    - Class: rviz_default_plugins/Path
+      Name: MPC prediction (blue)
+      Enabled: true
+      Topic:
+        Value: /mpc/predicted_trajectory
+        Reliability Policy: Reliable
+      Color: 70; 160; 255
+      Line Width: 0.06
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/SetGoal
+      Topic: /goal_pose
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Target Frame: base_link
+      Distance: 20
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 0
+      Pitch: 0.6
+      Yaw: 0.8
+Window Geometry:
+  Width: 1500
+  Height: 900
+  X: 80
+  Y: 40

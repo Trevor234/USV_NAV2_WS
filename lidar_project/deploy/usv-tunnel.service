@@ -1,0 +1,60 @@
+# USV rosbridge 反向隧道 —— 船上 systemd 用户服务
+#
+# 作用：把公网服务器上的 127.0.0.1:9090 转发到船上 rosbridge 的 127.0.0.1:9090。
+#       由船【主动外连】，家里的路由器一个入站端口都不用开，也不受 NAT/CGNAT 影响。
+#
+# 部署：
+#   1. 先生成密钥并传到服务器（只需一次）：
+#        ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519
+#        ssh-copy-id -i ~/.ssh/id_ed25519.pub 你的用户名@64.83.14.193
+#   2. 拷贝到 ~/.config/systemd/user/usv-tunnel.service
+#   3. 把下面的 你的用户名 改掉
+#   4. 启用：
+#        systemctl --user daemon-reload
+#        systemctl --user enable --now usv-tunnel
+#        sudo loginctl enable-linger $USER     # 未登录时也能跑
+#
+# 日常：
+#   systemctl --user status usv-tunnel
+#   journalctl --user -u usv-tunnel -f
+#
+# 说明：不需要 autossh —— systemd 的 Restart=always 已覆盖断线重连，
+#       且日志统一走 journalctl。
+
+[Unit]
+Description=USV rosbridge reverse tunnel to public server
+After=network-online.target
+Wants=network-online.target
+
+# 断网/换网时永不放弃重连。
+# systemd 默认限流是「10 秒内最多重启 5 次」，超过就标记 failed 不再重试。
+# 现在靠 RestartSec=10 > 10/5=2 秒侥幸躲过，但改小 RestartSec 就会触发。
+# 设为 0 = 关闭限流：无论断多久、重试多少次，都会一直重连到网络恢复。
+#
+# ⚠️ 必须在 [Unit] 段。放 [Service] 会被 systemd 忽略
+#    （实测报 "Unknown key name ... in section 'Service', ignoring"）。
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+
+# 注意：
+#   -R 127.0.0.1:9090:... 只绑服务器回环，nginx 从这里取；不对外暴露 9090
+#   -NT            不执行远端命令、不分配终端
+#   ExitOnForwardFailure  端口被占时直接失败，让 systemd 重试而不是静默半死
+#   ServerAlive*   保活，链路断了能及时发现
+#   accept-new     首次连接自动信任主机密钥（避免交互卡住）
+ExecStart=/usr/bin/ssh -NT \
+    -o ExitOnForwardFailure=yes \
+    -o ServerAliveInterval=30 \
+    -o ServerAliveCountMax=3 \
+    -o StrictHostKeyChecking=accept-new \
+    -i %h/.ssh/id_ed25519 \
+    -R 127.0.0.1:9090:127.0.0.1:9090 \
+    你的用户名@64.83.14.193
+
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

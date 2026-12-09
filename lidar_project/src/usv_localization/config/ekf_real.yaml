@@ -1,0 +1,95 @@
+### Real-boat fused odometry, shared by Nav2 and MPC.
+# Point-LIO owns camera_init -> base_link_lio (raw IMU pose).
+# The EKF owns camera_init -> base_link -> physical sensors.
+# map_frame is an unused distinct name required by robot_localization.
+#
+# navsat anchors UTM to the raw LIO world using absolute RTK yaw. heading_to_imu
+# then rotates that yaw into camera_init for this filter. Fusing ENU yaw
+# directly here would disagree with LIO whenever the startup heading is nonzero.
+# The relay converts the raw IMU pose AND world velocity to boat-centred
+# base_link, including mounting rotation and angular-velocity lever-arm terms.
+ekf_filter_node:
+    ros__parameters:
+        use_sim_time: false
+        frequency: 30.0
+        sensor_timeout: 0.5
+        two_d_mode: true          # USV planar motion; suppresses LIO's slow Z walk
+        publish_tf: true
+        publish_acceleration: false
+
+        map_frame: map
+        odom_frame: camera_init
+        base_link_frame: base_link
+        world_frame: camera_init
+
+        # --- Point-LIO: velocity + yaw -------------------------------------
+        # Velocity (not pose deltas) is the whole point: Point-LIO publishes at
+        # ~2.7 kHz and ~2% of frames land <0.01 ms apart, so pose-delta/diff
+        # mode amplified sub-millimetre jitter into 1e6 m/s spikes and the
+        # solution ran to millions of metres.  Its own twist is clean (+/-3 m/s)
+        # and needs no division by dt.  odom0_differential MUST stay false for
+        # velocity input.
+        #
+        # odom0 is the covariance-injected relay: raw Point-LIO covariance is
+        # all zeros, which tells the EKF "infinitely certain" and stalls the
+        # filter.  Run covariance_injector.launch.py alongside this.
+        odom0: /aft_mapped_to_init/cov
+        odom0_config: [false, false, false,     # x, y, z      -> from RTK
+                       false, false, true,      # roll, pitch, yaw -> yaw from LIO
+                       true,  true,  false,     # vx, vy, vz
+                       false, false, true,      # vroll, vpitch, vyaw
+                       false, false, false]     # accel
+        odom0_differential: false
+        odom0_queue_size: 20
+        odom0_nodelay: true
+
+        # --- IMU: RTK yaw expressed in camera_init -----------------------------------------
+        # Absolute ENU heading remains on /gps/heading_imu for navsat.
+        # This local orientation includes the UTM -> camera_init rotation.
+        imu0: /gps/heading_local_imu
+        imu0_config: [false, false, false,
+                      false, false, true,       # yaw only
+                      false, false, false,
+                      false, false, false,
+                      false, false, false]
+        imu0_differential: false
+        imu0_queue_size: 20
+        imu0_nodelay: true
+        imu0_remove_gravitational_acceleration: false
+
+        # --- RTK position: absolute XY anchor -------------------------------
+        # Produced by navsat_transform from /gps/fix + the LIO odometry; already
+        # expressed in camera_init (= world_frame above), so no frame gymnastics
+        # are needed here.  Z is deliberately not fused: navsat is configured
+        # with zero_altitude:true and GPS altitude is far worse than the hull's
+        # actual vertical motion (there isn't any).
+        odom1: /odometry/gps
+        odom1_config: [true,  true,  false,
+                       false, false, false,
+                       false, false, false,
+                       false, false, false,
+                       false, false, false]
+        odom1_differential: false
+        odom1_queue_size: 10
+        odom1_nodelay: true
+
+        # Process noise.  Trust the motion model moderately: RTK is clean but
+        # drops out near structures, and during an outage the LIO motion model
+        # has to carry the estimate on its own.  These match the sim filter that
+        # went through the A/B campaign -- retune only against recorded runs,
+        # not by feel.
+        process_noise_covariance: [0.05, 0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                                   0.0,  0.05, 0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                                   0.0,  0.0,  0.06, 0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                                   0.0,  0.0,  0.0,  0.03, 0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                                   0.0,  0.0,  0.0,  0.0,  0.03, 0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                                   0.0,  0.0,  0.0,  0.0,  0.0,  0.06, 0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                                   0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.025,0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                                   0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.025,0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                                   0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.04, 0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                                   0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.01, 0.0,  0.0,  0.0,  0.0,  0.0,
+                                   0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.01, 0.0,  0.0,  0.0,  0.0,
+                                   0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.02, 0.0,  0.0,  0.0,
+                                   0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.01, 0.0,  0.0,
+                                   0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.01, 0.0,
+                                   0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.015]

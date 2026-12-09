@@ -1,0 +1,36 @@
+# rosbridge WebSocket 服务（船上）—— 供公网隧道转发
+#
+# 部署：
+#   cp deploy/usv-rosbridge.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now usv-rosbridge
+#
+# 为什么必须绑 127.0.0.1：
+#   rosbridge 没有任何鉴权（实测：启动文件里认证参数为 0 个）。
+#   绑 0.0.0.0 会让同局域网内任何人都能订阅话题、调用 /rosapi/set_param 改船参数。
+#   绑 127.0.0.1 后只有本机的隧道能连上，公网流量必须经过服务器的鉴权。
+
+[Unit]
+Description=USV rosbridge websocket (loopback only)
+After=network-online.target
+Wants=network-online.target
+
+# 与隧道同理：依赖网络，断网后要一直重试而不是放弃
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+
+# 需要 source 工作空间：rosbridge_server 在 /opt/ros，
+# 但话题里可能有本工作空间的类型，两者都要 source。
+ExecStart=/bin/bash -lc '\
+  source /opt/ros/jazzy/setup.bash && \
+  source %h/lidar_project/install/setup.bash 2>/dev/null; \
+  exec ros2 run rosbridge_server rosbridge_websocket \
+    --ros-args -p address:=127.0.0.1 -p port:=9090'
+
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

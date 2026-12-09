@@ -1,0 +1,39 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>my_gps_driver</name>
+  <version>0.1.0</version>
+  <description>GPS driver with trajectory visualization</description>
+  <maintainer email="jetson@todo.todo">jetson</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <!-- 核心ROS2依赖 -->
+  <depend>rclcpp</depend>
+  <depend>nmea_msgs</depend>
+  <depend>sensor_msgs</depend>
+  
+  <!-- 轨迹绘制新增依赖 -->
+  <depend>nav_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>visualization_msgs</depend>
+  <depend>tf2</depend>
+  <depend>tf2_ros</depend>
+  <depend>tf2_geometry_msgs</depend>
+  
+  <!-- 外部包依赖（用于GPS数据解析） -->
+  <exec_depend>nmea_navsat_driver</exec_depend>
+  <exec_depend>ntrip_client</exec_depend>
+  <exec_depend>rtcm_msgs</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>python3-serial</exec_depend>
+
+  <test_depend>ament_lint_auto</test_depend>
+  <test_depend>ament_lint_common</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

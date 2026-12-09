@@ -1,0 +1,122 @@
+# Real-boat geodetic I/O. Nav2 continues to use metres in camera_init.
+target_waypoint_serial:
+  # ⚠️ 本段在【默认配置下不生效】。
+  # 模式 B（mission_download_enabled=true，默认）下目标点来自飞控任务、
+  # 经 /dev/ttyTHS1 传入，整个串口目标节点不会启动，
+  # 因此 /dev/ttyUSB2 这根线【不需要接】。
+  # 仅在显式传 target_serial_enabled:=true 时才会用到本段。
+  ros__parameters:
+    use_sim_time: false
+    port: /dev/ttyUSB2
+    baud: 115200
+    frame_id: target_source
+    read_timeout_s: 0.05
+    poll_period_s: 0.05
+    reconnect_period_s: 2.0
+    max_line_length: 512
+    # CLEAR/CANCEL/STOP/RESET on this UART publishes /cancel_navigation.
+    cancel_topic: /cancel_navigation
+
+target_to_goal:
+  ros__parameters:
+    use_sim_time: false
+    target_topic: /target/fix
+    gps_topic: /gps/fix
+    goal_topic: /goal_pose
+    global_frame: camera_init
+    utm_frame: utm
+    goal_altitude_m: 0.0
+    publish_period_s: 0.2
+    tf_timeout_s: 0.5
+    # Mission acceptance limit, independent of the rolling costmap. The
+    # planner below selects a nearby temporary goal for distant destinations.
+    max_target_distance_m: 5000.0
+    reject_zone_mismatch: true
+    status_topic: /usv/goal_status
+    retry_period_s: 1.0
+    # 0 = retry indefinitely while TF/GPS/Nav2 are starting.
+    max_goal_retries: 0
+
+target_waypoints_to_goals:
+  ros__parameters:
+    use_sim_time: false
+    waypoints_transient_local: true
+    waypoints_topic: /target/geopath
+    gps_topic: /gps/fix
+    goals_topic: /goal_poses
+    global_frame: camera_init
+    utm_frame: utm
+    goal_altitude_m: 0.0
+    tf_timeout_s: 0.5
+    max_waypoints: 200
+    # Reject the whole route if any single waypoint is invalid, instead of
+    # silently planning the remaining subset.
+    strict_waypoint_validation: true
+    # Reject a route whose waypoints span different UTM zones/hemispheres or
+    # that disagree with the boat's current zone.
+    reject_zone_mismatch: true
+    # 0 = disable.  Otherwise reject any waypoint farther than this from the
+    # boat's current position (metres).
+    # Validate on acceptance; remote points stay in /mission/route and are
+    # not submitted directly to the 100x100 m Nav2 rolling costmap.
+    max_waypoint_distance_m: 5000.0
+    # 0 = disable.  Otherwise reject a route with a segment longer than this
+    # between adjacent waypoints (metres).
+    max_segment_distance_m: 0.0
+
+geodetic_goal_planner:
+  ros__parameters:
+    require_lio_tracking: true
+    lio_tracking_topic: /point_lio/tracking_status
+    lio_tracking_timeout_s: 1.0
+    use_sim_time: false
+    odom_topic: /odometry/filtered
+    odom_timeout_s: 1.0
+    waypoint_tolerance_m: 1.0
+    goal_tolerance_m: 0.5
+    stopped_speed_mps: 0.2
+    goal_yaw_tolerance_rad: 0.35
+    require_execution_feedback: true
+    execution_status_topic: /mpc/status
+    execution_timeout_s: 1.0
+    goals_transient_local: true
+    goal_topic: /goal_pose
+    path_topic: /plan
+    # Keep ALL mission goals, then plan the nearby ordered prefix plus a
+    # temporary goal at its first exit from this radius around the boat.
+    # /mission/route is a waypoint preview; ONLY /plan goes to the MPC bridge.
+    mission_route_topic: /mission/route
+    planning_horizon_m: 25.0
+    costmap_topic: /global_costmap/costmap
+    costmap_timeout_s: 3.0
+    costmap_margin_m: 2.0
+    action_name: /compute_path_through_poses
+    planner_id: GridBased
+    server_timeout_s: 2.0
+    # A temporary blockage clears the execution path and retries, retaining
+    # the full mission. Invalid/cancelled input still aborts. No mission upload
+    # is enabled by start_real_boat.sh, so the FC mission table is untouched.
+    abort_on_planning_error: false
+    retry_period_s: 1.0
+    # Recompute around new LiDAR obstacles/current pose while the target stays
+    # unchanged. Set to a larger value to reduce planner/MAVLink updates.
+    replan_period_s: 1.0
+    # 0 = keep retrying while the planner/costmap is starting.
+    max_retries: 0
+
+
+geodetic_path_publisher:
+  ros__parameters:
+    use_sim_time: false
+    plan_topic: /plan
+    gps_topic: /gps/fix
+    geo_path_topic: /plan_geodetic
+    json_topic: /plan_geodetic_json
+    utm_frame: utm
+    tf_timeout_s: 0.5
+    altitude_fallback_m: 0.0
+    min_point_spacing_m: 0.0
+    # Leave empty to publish only ROS topics. Set to e.g. /dev/ttyUSB3
+    # when a downstream controller expects one-line JSON over serial.
+    output_port: ''
+    output_baud: 115200

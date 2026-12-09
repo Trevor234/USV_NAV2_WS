@@ -1,0 +1,25 @@
+# Unitree L1 LiDAR — stable device alias
+#
+# WHY THIS EXISTS
+# ---------------
+# The L1 is a Silicon Labs CP210x USB-serial bridge.  Linux assigns
+# /dev/ttyUSB<N> in enumeration order, so the number changes when the adapter is
+# unplugged and replugged or when another USB-serial device appears first.  The
+# driver then opens a path that no longer exists, the SDK throws on
+# initialisation, and the process dies with SIGABRT (exit code -6) -- a symptom
+# that looks like a hardware fault but is purely a naming problem.
+#
+# This rule matches the adapter by its fixed serial number and creates a
+# predictable name, so launches can use /dev/unilidar-l1 regardless of what
+# order the kernel enumerated things in.
+#
+# The serial below belongs to the L1 currently on this boat.  To adapt the rule
+# to a replacement unit, read the new value with:
+#   udevadm info -q property -n /dev/ttyUSB0 | grep ID_SERIAL_SHORT
+#
+# Install (needs root):
+#   sudo cp 99-unilidar-l1.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+# Then unplug and replug the LiDAR once.
+
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ATTRS{serial}=="02AF50FD", SYMLINK+="unilidar-l1", MODE="0666", GROUP="dialout"

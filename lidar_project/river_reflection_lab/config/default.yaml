@@ -1,0 +1,19 @@
+# image_topic must be a raw sensor_msgs/Image topic discovered on your machine.
+ros:
+  image_topic: ""
+  debug_image_topic: "/river_reflection/debug_image"
+  statistics_topic: "/river_reflection/statistics"
+  process_hz: 2.0
+
+matching:
+  nfeatures: 2000
+  contrast_threshold: 0.004
+  ratio_threshold: 0.8
+  min_pair_distance_px: 20.0
+  deduplicate_grid_px: 3.0
+  max_candidates: 600
+  ransac_iterations: 500
+  angle_threshold_deg: 1.0
+  min_inliers: 8
+  seed: 7
+  draw_limit: 120

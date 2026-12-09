@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>point_lio_test</name>
+  <version>0.1.0</version>
+  <description>
+    Standalone Point-LIO test harness.  Drives the L1 driver and Point-LIO with
+    no GPS, RTK, Nav2, EKF or MPC in the loop, so the LiDAR-inertial odometry
+    can be evaluated by itself (startup, stationary drift, motion accuracy and
+    mapping quality) without the rest of the boat stack running.
+  </description>
+  <maintainer email="jkjkzhang@todo.todo">jkjkzhang</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>point_lio</exec_depend>
+  <exec_depend>unitree_lidar_ros2</exec_depend>
+  <exec_depend>rviz2</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

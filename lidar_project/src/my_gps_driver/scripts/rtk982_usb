@@ -1,0 +1,146 @@
+#!/usr/bin/python3
+"""Read positioning and heading logs and write NTRIP corrections on one UM982 port."""
+
+import json
+import math
+import time
+import zlib
+
+from libnmea_navsat_driver.checksum_utils import check_nmea_checksum
+from libnmea_navsat_driver.driver import Ros2NMEADriver
+from nmea_msgs.msg import Sentence
+from ntrip_client.rtcm_parser import RTCMParser
+import rclpy
+from rtcm_msgs.msg import Message
+import serial
+from std_msgs.msg import String
+
+
+PORT = '/dev/serial/by-path/platform-3610000.usb-usb-0:2.3:1.0-port0'
+
+
+def configure_receiver(port):
+    port.write(b'\r\nVERSIONA\r\n')
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        line = port.read_until(size=4096)
+        if line.startswith(b'#VERSIONA,') and b';"UM982",' in line:
+            for command in (b'GPGGA 1', b'GPGST 1', b'UNIHEADINGA 1'):
+                port.write(command + b'\r\n')
+                time.sleep(0.1)
+            return
+    raise RuntimeError('No UM982 VERSIONA reply on this serial port')
+
+
+def heading_solution(line):
+    body, checksum = line[1:].rsplit('*', 1)
+    crc = zlib.crc32(body.encode('ascii'), 0xffffffff) ^ 0xffffffff
+    if crc != int(checksum, 16):
+        raise ValueError('invalid UNIHEADINGA CRC')
+    status, solution, baseline, heading, *_ = body.split(';', 1)[1].split(',')
+    length, angle = float(baseline), float(heading)
+    valid = (status == 'SOL_COMPUTED' and solution in ('NARROW_INT', 'L1_INT')
+             and math.isfinite(length) and length > 0 and 0 <= angle < 360)
+    return {
+        'heading_status': status, 'heading_solution': solution,
+        'baseline_m': length if math.isfinite(length) else None,
+        'baseline_heading_deg': angle if valid else None,
+    }
+
+
+class Receiver(Ros2NMEADriver):
+    def __init__(self):
+        super().__init__()
+        device = self.declare_parameter('port', PORT).value
+        baud = self.declare_parameter('baud', 115200).value
+        self.frame = self.declare_parameter('frame_id', 'gps_link').value
+        self.port = serial.Serial(device, baud, timeout=0.25, write_timeout=0.5, exclusive=True)
+        configure_receiver(self.port)
+        self.port.timeout = 0
+        self.buf = bytearray()
+        self.last = {}
+        self.position = {}
+        self.direction = {}
+        self.rtcm_bytes = 0
+        self.nmea = self.create_publisher(Sentence, 'nmea', 10)
+        self.gga = self.create_publisher(Sentence, 'gga', 10)
+        self.status = self.create_publisher(String, 'status', 10)
+        self.create_subscription(Message, 'rtcm', self.write_rtcm, 50)
+        self.create_timer(0.02, self.read_serial)
+        self.create_timer(1, self.publish_status)
+        self.get_logger().info(f'UM982 connected at {device}, {baud} baud')
+
+    def write_rtcm(self, msg):
+        data = bytes(msg.message)
+        if not data or len(data) > 1029 or RTCMParser().parse(data) != [data]:
+            self.get_logger().warning('Discarding invalid RTCM3 frame')
+            return
+        count = self.port.write(data)
+        if count != len(data):
+            raise IOError('Incomplete RTCM serial write')
+        self.rtcm_bytes += count
+        self.last['rtcm'] = time.monotonic()
+
+    def read_serial(self):
+        self.buf.extend(self.port.read(min(self.port.in_waiting, 16384)))
+        while b'\n' in self.buf:
+            raw, _, self.buf = self.buf.partition(b'\n')
+            try:
+                line = raw.rstrip(b'\r').decode('ascii')
+                if line.startswith('#UNIHEADINGA,'):
+                    self.direction = heading_solution(line)
+                    self.last['heading'] = time.monotonic()
+                elif line.startswith(('$GP', '$GN')) and check_nmea_checksum(line):
+                    self.handle_nmea(line)
+            except (ValueError, IndexError, OverflowError):
+                self.get_logger().warning('Discarding malformed receiver log',
+                                          throttle_duration_sec=5)
+        if len(self.buf) > 8192:
+            self.buf.clear()
+
+    def handle_nmea(self, line):
+        msg = Sentence(sentence=line)
+        msg.header.frame_id = self.frame
+        msg.header.stamp = self.get_clock().now().to_msg()
+        self.nmea.publish(msg)
+        kind = line[3:6]
+        if kind == 'GGA':
+            fields = line.split('*', 1)[0].split(',')
+            quality = int(fields[6])
+            age = float(fields[13] or 'nan')
+            self.position = {
+                'gga_quality': quality, 'satellites_used': int(fields[7] or 0),
+                'differential_age_s': age if math.isfinite(age) else None,
+            }
+            self.last['gga'] = time.monotonic()
+            if (quality in (1, 2, 4, 5) and fields[2] and fields[4]
+                    and fields[3] in ('N', 'S') and fields[5] in ('E', 'W')):
+                self.gga.publish(msg)
+        if kind in ('GGA', 'GST'):
+            self.add_sentence(line, self.frame, msg.header.stamp)
+
+    def publish_status(self):
+        now = time.monotonic()
+        ages = {k + '_age_s': round(now - stamp, 2) for k, stamp in self.last.items()}
+        status = dict(self.position if ages.get('gga_age_s', math.inf) < 3 else {})
+        if ages.get('heading_age_s', math.inf) < 3:
+            status.update(self.direction)
+        status.update(ages, rtcm_bytes_written=self.rtcm_bytes)
+        self.status.publish(String(data=json.dumps(status, allow_nan=False)))
+
+
+def main():
+    rclpy.init()
+    receiver = Receiver()
+    try:
+        rclpy.spin(receiver)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        receiver.port.close()
+        receiver.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

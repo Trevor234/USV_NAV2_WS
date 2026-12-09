@@ -1,0 +1,87 @@
+# RTAB-Map RGB-D 参数 —— 第 6 节的基线
+#
+# ⚠️ 参数名已按本机 rtabmap_ros 0.23.7 实测核对：
+#      ros2 param list /rtabmap            (502 个参数)
+#      ros2 param list /rgbd_odometry      (388 个参数)
+#
+# 关键：参数是【分节点】的 —— Odom/* 属于 rgbd_odometry，
+# Grid/* 与 Rtabmap/* 属于 rtabmap。写错节点不会报错，只会被静默忽略，
+# 于是参数看起来"配了"却毫无效果。下面按节点分节。
+#
+# 基线策略（第 6 节）：先用默认视觉特征和图优化器，拿到基线数据后再调。
+# 首轮【不要同时改多组参数】—— 否则无法归因。
+
+rgbd_odometry:
+  ros__parameters:
+    # 近似同步。真值由 rgbd_sync 保证；这里留一点容差防止边界丢帧。
+    approx_sync: true
+    # 实测本机 RGB 与深度帧的最大时间差约 0.05 s，
+    # 而 RTAB-Map 默认的 0.02 s 会拒掉大量本可用的帧并刷警告。
+    # 设为 0.05 与 reconstruction.yaml 的 max_rgb_depth_dt_s 对齐。
+    approx_sync_max_interval: 0.05
+    # 队列不要太大：太大会把陈旧帧和当前帧拼在一起，产生错误位姿
+    queue_size: 10
+    # 里程计只负责【连续帧运动】，不做回环
+    Odom/Strategy: "0"          # 0 = Frame-to-Map（默认）
+    Odom/ResetCountdown: "1"
+    # 特征数：基线用默认值附近，室外/低纹理再调
+    Vis/FeatureType: "6"        # 6 = GFTT/ORB，具体枚举以本机为准
+    Vis/MaxFeatures: "1000"
+    # 深度有效范围，与 rtabmap 节点的 Grid/RangeMin|Max 对齐
+    Vis/DepthAsMask: "true"
+
+rtabmap:
+  ros__parameters:
+    # ---- 帧与坐标 ----
+    frame_id: camera_link
+    subscribe_depth: true
+    subscribe_rgb: true
+    approx_sync: true
+    queue_size: 10
+
+    # ---- 深度范围（第 6 节基线：0.4 - 4.0 m）----
+    # 室内 0.5-4 m 是方案约定的有效工作距离。
+    #
+    # ⚠️ 参数名是 Grid/RangeMin、Grid/RangeMax。
+    #    写成裸 RangeMin/RangeMax 【不会报错，但会被静默忽略】——
+    #    ROS 2 对未知参数只给告警，重建就会一直用默认范围而无人察觉。
+    #    （已用 `ros2 param list /rtabmap` 的实测名字核对。）
+    Grid/RangeMin: "0.4"
+    Grid/RangeMax: "4.0"
+
+    # ---- 体素（第 6 节基线：0.03-0.05 m）----
+    Grid/CellSize: "0.05"
+    Grid/3D: "true"
+    Grid/RayTracing: "true"
+    Grid/NormalsSegmentation: "false"
+
+    # ---- 关键帧与回环 ----
+    # 检测率 2-5 Hz 是第 6 节的基线。太高会在慢速采集时产生大量冗余关键帧。
+    Rtabmap/DetectionRate: "2.0"
+    # 回环：先保守，宁可漏检也不要误回环（误回环会让整个地图扭曲）
+    Rtabmap/LoopThr: "0.11"
+    # 近邻回环（空间相邻也检查）
+    RGBD/ProximityBySpace: "true"
+    RGBD/AngularUpdate: "0.1"
+    RGBD/LinearUpdate: "0.1"
+
+    # ---- 内存管理 ----
+    # 关键帧上限，防止长会话把内存吃光（第 12 节的风险对策）
+    Mem/RehearsalSimilarity: "0.30"
+    Mem/ReduceGraph: "false"
+
+    # ---- 数据库 ----
+    # 实际路径由 launch 用参数覆盖为 <session>/session.db
+    database_path: "~/.ros/rtabmap.db"
+
+# RGB-D 同步节点（depth_image_proc 的 register 组合）
+# 说明：若驱动已做硬件对齐（depth_registration=true），深度已在彩色系，
+#       本节点仍用于【时间同步】把两者打包成同步的 RGB-D。
+rgbd_sync:
+  ros__parameters:
+    approx_sync: true
+    queue_size: 10
+    # 0 = 不压缩；压缩会省带宽但引入编解码延迟，室内直连不必
+    compressed_rate: 0.0
+    # 深度单位换算由驱动给出，这里不做缩放
+    depth_scale: 1.0

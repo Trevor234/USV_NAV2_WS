@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+data/
+results/
+*.bag
+*.bag.active
+*.db3
+*.mcap

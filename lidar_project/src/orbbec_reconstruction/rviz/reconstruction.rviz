@@ -1,0 +1,117 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+    Property Tree Widget:
+      Expanded:
+        - /Global Options1
+        - /TF1
+      Splitter Ratio: 0.5
+    Tree Height: 700
+  - Class: rviz_common/Selection
+    Name: Selection
+  - Class: rviz_common/Views
+    Name: Views
+
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Alpha: 0.5
+      Cell Size: 1
+      Class: rviz_default_plugins/Grid
+      Color: 160; 160; 164
+      Enabled: true
+      Name: Grid
+      Plane: XY
+      Plane Cell Count: 20
+      Reference Frame: <Fixed Frame>
+
+    # 相机轨迹：RTAB-Map 图优化【之后】的位姿。
+    # 这是判断采集质量的第一手依据 —— 轨迹出现折角/回折通常意味着里程计丢失。
+    - Class: rviz_default_plugins/Path
+      Enabled: true
+      Name: Optimized trajectory
+      Topic:
+        Value: /mapPath
+      Color: 255; 80; 80
+      Line Style: Lines
+      Line Width: 0.03
+
+    # 里程计话题：rgbd_odometry 的连续帧位姿（未做回环修正）。
+    # 与 /mapPath 叠加可以看到回环修正前后的偏差。
+    - Class: rviz_default_plugins/Odometry
+      Enabled: true
+      Name: Odometry
+      Topic:
+        Value: /odom
+      Keep: 100
+      Shape:
+        Shaft Length: 0.3
+        Shaft Radius: 0.05
+        Head Length: 0.1
+        Head Radius: 0.1
+      Covariance:
+        Value: false
+
+    # 地图点云：RTAB-Map 累积的带色点云
+    - Class: rviz_default_plugins/PointCloud2
+      Enabled: true
+      Name: Map cloud
+      Topic:
+        Value: /cloud_map
+      Style: Points
+      Size (Pixels): 2
+      Alpha: 1
+
+    # 当前帧的障碍物栅格：实时观察这一帧看到了什么，
+    # 用于判断遮挡/漏检，而不是等累积地图才反映出来。
+    - Class: rviz_default_plugins/PointCloud2
+      Enabled: true
+      Name: Local obstacles
+      Topic:
+        Value: /cloud_obstacles
+      Style: Points
+      Size (Pixels): 3
+      Alpha: 0.8
+
+    # 当前相机视图 frustum：显示视场覆盖，便于判断哪里还没拍到
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Name: RGB
+      Topic:
+        Value: /camera/color/image_raw
+
+    # 深度图：检查空洞、飞点与无效像素率
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Name: Depth
+      Topic:
+        Value: /camera/depth/image_raw
+      # 深度是 16UC1，RViz 会按强度显示；全黑通常表示深度尺度或量程不对
+      Normalize: true
+
+    - Class: rviz_default_plugins/TF
+      Enabled: true
+      Name: TF
+      Show Names: true
+      Marker Scale: 0.3
+
+  Global Options:
+    Background Color: 48; 48; 48
+    # map 是 RTAB-Map 的固定坐标系（第 5 节）
+    Fixed Frame: map
+    Frame Rate: 30
+
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/FocusCamera
+    - Class: rviz_default_plugins/Measure
+      Line color: 128; 128; 0
+
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 8
+      Name: Current View
+      Pitch: 0.6
+      Yaw: 0.8
+      Target Frame: <Fixed Frame>
