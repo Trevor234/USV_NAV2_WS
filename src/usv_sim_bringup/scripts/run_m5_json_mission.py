@@ -44,6 +44,19 @@ def free_tcp_port() -> int:
         return s.getsockname()[1]
 
 
+def wait_ws_telemetry(run, ws: SimpleWsClient, cond, desc: str, timeout: float = 10.0) -> dict:
+    deadline = NOW() + timeout
+    last = None
+    while NOW() < deadline:
+        run.pump()
+        msg = ws.poll_json(timeout=0.02)
+        if msg and msg.get('type') == 'telemetry':
+            last = msg
+            if cond(msg):
+                return msg
+    raise TimeoutError(f'Timed out waiting for WS telemetry ({desc}); last={last}')
+
+
 class JsonSitlRun:
     def __init__(self, node, env, logs: Path, profile: Path, vehicle_file: Path, name: str):
         self.node = node
@@ -160,6 +173,33 @@ def scenario_multimode_and_speed_override(node, env, logs, real_safe, vehicle):
 
         ws = run.connect_ws()
 
+        # 1b. Verify live 5G WebSocket telemetry (position, heading, speed, battery, FCU mode)
+        t0 = wait_ws_telemetry(
+            run,
+            ws,
+            lambda m: (
+                m['fcu']['connected'] is True
+                and m['fcu']['armed'] is True
+                and m['fcu']['mode'] == 'GUIDED'
+                and m['position']['source'] == 'gnss'
+                and m['gnss']['fix_type'] == 6
+                and m['battery']['voltage_v'] is not None
+                and m['home']['available'] is True
+            ),
+            'initial FCU + GNSS + battery + home telemetry',
+            timeout=10.0,
+        )
+        check(abs(t0['position']['lat'] - ORIGIN_LAT) < 1e-4, f'Unexpected telemetry lat: {t0}')
+        check(abs(t0['position']['lon'] - ORIGIN_LON) < 1e-4, f'Unexpected telemetry lon: {t0}')
+        check(abs(t0['attitude']['heading_deg'] - 90.0) < 5.0, f'Unexpected heading_deg: {t0}')
+        check(abs(t0['battery']['voltage_v'] - 26.8) < 0.1, f'Unexpected battery_v: {t0}')
+        check(t0['battery']['cells'] == 7, f'Unexpected battery cells: {t0}')
+        check(abs(t0['battery']['low_v'] - 25.2) < 1e-3, f'Unexpected battery low_v: {t0}')
+        check(abs(t0['battery']['critical_v'] - 24.5) < 1e-3, f'Unexpected battery critical_v: {t0}')
+        check(t0['gnss']['satellites'] == 18, f'Unexpected satellites: {t0}')
+        check(abs(t0['gnss']['hdop'] - 0.65) < 0.05, f'Unexpected hdop: {t0}')
+        check(t0['safety']['geofence_radius_m'] == 200.0, f'Unexpected geofence: {t0}')
+
         # 2. Invalid JSON rejected cleanly
         ws.send_json({
             'type': 'mission', 'version': 1, 'mission_id': 'bad-speed', 'seq': 1,
@@ -202,6 +242,23 @@ def scenario_multimode_and_speed_override(node, env, logs, real_safe, vehicle):
             lambda: run.max_vx_seen > 1.0,
             25.0,
         )
+
+        # Verify moving telemetry over WebSocket reflects surge speed & east displacement
+        t_move = wait_ws_telemetry(
+            run,
+            ws,
+            lambda m: (
+                m['velocity']['surge_mps'] is not None
+                and m['velocity']['surge_mps'] > 0.3
+                and m['position']['east_m'] is not None
+                and m['position']['east_m'] > 1.0
+                and m['safety']['bridge_state'] == 'ACTIVE'
+            ),
+            'in-motion surge speed and ACTIVE bridge telemetry',
+            timeout=10.0,
+        )
+        check(t_move['velocity']['ground_speed_mps'] >= t_move['velocity']['surge_mps'] - 1e-3,
+              f'Invalid ground_speed_mps: {t_move}')
 
         # Wait until boat arrives at wp2 and enters HOLDING
         run.wait(
@@ -294,10 +351,25 @@ def scenario_commands_clamp_rtl_point_and_estop(node, env, logs, sim_fast, vehic
         err = math.hypot(run.rover.x - 8.0, run.rover.y - 6.0)
         check(err <= 2.5, f'rtl_point error too large: {err:.2f} m')
 
-        # 4. Estop locks out missions until clear_estop
+        # 4. Estop locks out missions until clear_estop & reflects in telemetry
         ws.send_json({'type': 'command', 'version': 1, 'seq': 14, 'command': 'estop'})
         check(ws.recv_ack(14)['result'] == 'accepted', 'estop rejected')
         run.wait('entered ESTOP', lambda: run.mission_status.get('state') == 'ESTOP', 10.0)
+
+        run.rover.voltage = 24.4
+        run.rover.battery()
+        wait_ws_telemetry(
+            run,
+            ws,
+            lambda m: (
+                m['safety']['estop_active'] is True
+                and 'low_battery' in m['safety']['reasons']
+                and m['battery']['voltage_v'] is not None
+                and abs(m['battery']['voltage_v'] - 24.4) < 0.1
+            ),
+            'estop_active=true, low_battery reason, and 24.4V (7S low) battery telemetry',
+            timeout=10.0,
+        )
 
         ws.send_json({
             'type': 'mission', 'version': 1, 'mission_id': 'm5-blocked', 'seq': 15,

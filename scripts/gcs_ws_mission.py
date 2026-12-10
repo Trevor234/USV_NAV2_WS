@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import os
+import select
 import socket
 import struct
 import sys
@@ -120,6 +121,13 @@ class SimpleWsClient:
         masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
         self.sock.sendall(header + masked)
 
+    def poll_json(self, timeout: float = 0.05) -> dict | None:
+        if not self._rx:
+            ready, _, _ = select.select([self.sock], [], [], timeout)
+            if not ready:
+                return None
+        return json.loads(self.recv_text(timeout=max(2.0, timeout)))
+
     def recv_ack(self, seq: int, timeout: float = 5.0) -> dict:
         deadline = time.monotonic() + timeout
         while True:
@@ -148,7 +156,13 @@ def main() -> int:
     parser.add_argument('--rtl-lon', type=float, default=None)
     parser.add_argument('--speed', type=float, default=None)
     parser.add_argument('--seq', type=int, default=int(time.time()))
-    parser.add_argument('--watch', action='store_true', help='Stream status messages after command')
+    parser.add_argument('--watch', action='store_true', help='Stream status/telemetry messages after command')
+    parser.add_argument(
+        '--watch-filter',
+        choices=['all', 'status', 'telemetry'],
+        default='all',
+        help='Filter streamed WebSocket messages when watching',
+    )
     args = parser.parse_args()
 
     token = os.environ.get(args.token_env, '')
@@ -176,7 +190,15 @@ def main() -> int:
             print(json.dumps(client.recv_ack(args.seq), ensure_ascii=False, indent=2))
         if args.watch or (not args.mission_file and not args.command):
             while True:
-                print(client.recv_text(timeout=10.0), flush=True)
+                raw = client.recv_text(timeout=10.0)
+                if args.watch_filter != 'all':
+                    try:
+                        parsed = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    if parsed.get('type') != args.watch_filter:
+                        continue
+                print(raw, flush=True)
     finally:
         client.close()
     return 0

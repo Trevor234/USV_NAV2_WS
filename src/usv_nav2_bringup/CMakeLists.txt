@@ -30,6 +30,7 @@ if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(vehicle_params test/test_vehicle_params.py)
   ament_add_pytest_test(lidar_integration test/test_lidar_integration.py)
+  ament_add_pytest_test(rosbag_recording test/test_rosbag_recording.py)
 endif()
 
 ament_package()

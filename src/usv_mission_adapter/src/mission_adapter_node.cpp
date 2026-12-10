@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -5,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -15,7 +17,9 @@
 
 #include "geographic_msgs/msg/geo_point_stamped.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
+#include "mavros_msgs/msg/gpsraw.hpp"
 #include "mavros_msgs/msg/home_position.hpp"
+#include "mavros_msgs/msg/state.hpp"
 #include "mavros_msgs/msg/waypoint_list.hpp"
 #include "mavros_msgs/srv/waypoint_pull.hpp"
 #include "nav2_msgs/action/navigate_through_poses.hpp"
@@ -26,6 +30,8 @@
 #include "nav_msgs/msg/path.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
+#include "sensor_msgs/msg/battery_state.hpp"
+#include "sensor_msgs/msg/nav_sat_fix.hpp"
 #include "std_msgs/msg/float64.hpp"
 #include "std_msgs/msg/header.hpp"
 #include "std_msgs/msg/string.hpp"
@@ -35,6 +41,7 @@
 #include "usv_mission_adapter/mission_executor.hpp"
 #include "usv_mission_adapter/msg/mission_status.hpp"
 #include "usv_mission_adapter/srv/submit_mission_json.hpp"
+#include "usv_mission_adapter/telemetry.hpp"
 #include "usv_mission_adapter/ws_gateway.hpp"
 
 namespace usv_mission_adapter
@@ -48,11 +55,38 @@ using Spin = nav2_msgs::action::Spin;
 using Pull = mavros_msgs::srv::WaypointPull;
 using Clock = std::chrono::steady_clock;
 
-double quaternionYaw(const geometry_msgs::msg::Quaternion & q)
+struct EulerRpy
 {
-  const double siny_cosp = 2.0 * (q.w * q.z + q.x * q.y);
-  const double cosy_cosp = 1.0 - 2.0 * (q.y * q.y + q.z * q.z);
-  return std::atan2(siny_cosp, cosy_cosp);
+  double roll{};
+  double pitch{};
+  double yaw{};
+};
+
+EulerRpy quaternionRpy(const geometry_msgs::msg::Quaternion & q)
+{
+  const double norm = std::hypot(std::hypot(q.x, q.y), std::hypot(q.z, q.w));
+  if (!std::isfinite(norm) || norm < 1e-6) {
+    return {};
+  }
+  const double x = q.x / norm;
+  const double y = q.y / norm;
+  const double z = q.z / norm;
+  const double w = q.w / norm;
+  const double sinr_cosp = 2.0 * (w * x + y * z);
+  const double cosr_cosp = 1.0 - 2.0 * (x * x + y * y);
+  const double roll = std::atan2(sinr_cosp, cosr_cosp);
+  const double sinp = std::clamp(2.0 * (w * y - z * x), -1.0, 1.0);
+  const double pitch = std::asin(sinp);
+  const double siny_cosp = 2.0 * (w * z + x * y);
+  const double cosy_cosp = 1.0 - 2.0 * (y * y + z * z);
+  const double yaw = std::atan2(siny_cosp, cosy_cosp);
+  return {roll, pitch, yaw};
+}
+
+int64_t systemEpochMs()
+{
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+    std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
 geometry_msgs::msg::PoseStamped toPoseStamped(
@@ -75,6 +109,37 @@ bool isHardPauseReason(const std::string & reason)
          reason == "geofence_breach" ||
          reason == "critical_battery" ||
          reason == "overspeed";
+}
+
+std::string formatErrors(const std::vector<ValidationError> & errors)
+{
+  std::ostringstream oss;
+  for (size_t i = 0; i < errors.size(); ++i) {
+    if (i > 0) {
+      oss << "; ";
+    }
+    if (errors[i].index >= 0) {
+      oss << "wp[" << errors[i].index << "].";
+    }
+    oss << errors[i].field << ": " << errors[i].reason;
+  }
+  return oss.str();
+}
+
+std::string formatWarnings(const std::vector<ValidationWarning> & warnings)
+{
+  std::ostringstream oss;
+  for (size_t i = 0; i < warnings.size(); ++i) {
+    if (i > 0) {
+      oss << "; ";
+    }
+    if (warnings[i].index >= 0) {
+      oss << "wp[" << warnings[i].index << "].";
+    }
+    oss << warnings[i].field << " " << warnings[i].requested
+        << "->" << warnings[i].applied << " (" << warnings[i].reason << ")";
+  }
+  return oss.str();
 }
 
 }  // namespace
@@ -137,6 +202,36 @@ public:
     validation_config_ = vc;
     executor_ = std::make_unique<MissionExecutor>(cfg);
 
+    const bool enable_telemetry = declare_parameter("enable_telemetry", true);
+    const double telemetry_rate_hz = declare_parameter("telemetry_rate_hz", 5.0);
+    const double telemetry_stale_timeout_s = declare_parameter("telemetry_stale_timeout_s", 3.0);
+    const int64_t battery_cells = declare_parameter<int64_t>("battery_cells", 7);
+    const double battery_full_v = declare_parameter("battery_full_v", 29.0);
+    const double battery_low_v = declare_parameter("battery_low_v", 25.2);
+    const double battery_critical_v = declare_parameter("battery_critical_v", 24.5);
+    if (!std::isfinite(telemetry_rate_hz) ||
+      (telemetry_rate_hz != 0.0 && (telemetry_rate_hz < 0.5 || telemetry_rate_hz > 20.0)))
+    {
+      throw std::invalid_argument("telemetry_rate_hz must be 0.0 or within [0.5, 20.0]");
+    }
+    if (!std::isfinite(telemetry_stale_timeout_s) || telemetry_stale_timeout_s <= 0.0) {
+      throw std::invalid_argument("Invalid telemetry_stale_timeout_s");
+    }
+    if (battery_cells <= 0 || !std::isfinite(battery_full_v) || !std::isfinite(battery_low_v) ||
+      !std::isfinite(battery_critical_v) || battery_critical_v <= 0.0 ||
+      battery_critical_v > battery_low_v || battery_low_v >= battery_full_v)
+    {
+      throw std::invalid_argument("Invalid battery telemetry voltage configuration");
+    }
+    TelemetryConfig tcfg;
+    tcfg.geofence_radius_m = vc.geofence_radius;
+    tcfg.stale_timeout_s = telemetry_stale_timeout_s;
+    tcfg.battery_cells = static_cast<int>(battery_cells);
+    tcfg.battery_full_v = battery_full_v;
+    tcfg.battery_low_v = battery_low_v;
+    tcfg.battery_critical_v = battery_critical_v;
+    telemetry_ = std::make_unique<TelemetryAggregator>(tcfg);
+
     standard_planner_id_ = declare_parameter<std::string>("standard_planner_id", "HybridAStar");
     cautious_planner_id_ = declare_parameter<std::string>("cautious_planner_id", "GridAStar2D");
     standard_controller_id_ = declare_parameter<std::string>("standard_controller_id", "FollowPath");
@@ -170,6 +265,7 @@ public:
     goal_checker_selector_pub_ = create_publisher<std_msgs::msg::String>(
       "/goal_checker_selector", rclcpp::QoS(1).transient_local());
     hold_pub_ = create_publisher<std_msgs::msg::Header>("/usv/mission/hold", 1);
+    telemetry_pub_ = create_publisher<std_msgs::msg::String>("/usv/telemetry", 10);
 
     origin_sub_ = create_subscription<geographic_msgs::msg::GeoPointStamped>(
       "/mavros/global_position/gp_origin", rclcpp::QoS(1).transient_local(),
@@ -177,6 +273,7 @@ public:
         const GeoPoint pt{message.position.latitude, message.position.longitude};
         if (validCoordinates(pt)) {
           origin_ = pt;
+          telemetry_->updateOrigin(pt);
         }
         if (executor_->setOrigin(pt, steadySeconds())) {
           publishPath();
@@ -187,7 +284,9 @@ public:
     home_sub_ = create_subscription<mavros_msgs::msg::HomePosition>(
       "/mavros/home_position/home", rclcpp::QoS(1),
       [this](const mavros_msgs::msg::HomePosition & message) {
-        if (executor_->setHomePosition({message.geo.latitude, message.geo.longitude})) {
+        const GeoPoint pt{message.geo.latitude, message.geo.longitude};
+        telemetry_->updateHome(pt);
+        if (executor_->setHomePosition(pt)) {
           publishStatus(false);
         }
       });
@@ -199,6 +298,49 @@ public:
     bridge_status_sub_ = create_subscription<std_msgs::msg::String>(
       "/usv/fcu_bridge/status", rclcpp::QoS(1).transient_local(),
       [this](const std_msgs::msg::String & msg) {onBridgeStatus(msg);});
+
+    fcu_state_sub_ = create_subscription<mavros_msgs::msg::State>(
+      "/mavros/state", rclcpp::SensorDataQoS().keep_last(1),
+      [this](const mavros_msgs::msg::State & msg) {
+        FcuStateSample sample;
+        sample.connected = msg.connected;
+        sample.armed = msg.armed;
+        sample.guided = msg.guided;
+        sample.manual_input = msg.manual_input;
+        sample.system_status = msg.system_status;
+        sample.mode = msg.mode;
+        telemetry_->updateFcuState(sample, steadySeconds());
+      });
+
+    global_pos_sub_ = create_subscription<sensor_msgs::msg::NavSatFix>(
+      "/mavros/global_position/global", rclcpp::SensorDataQoS().keep_last(1),
+      [this](const sensor_msgs::msg::NavSatFix & msg) {
+        GlobalPositionSample sample;
+        sample.lat = msg.latitude;
+        sample.lon = msg.longitude;
+        sample.alt_m = msg.altitude;
+        telemetry_->updateGlobalPosition(sample, steadySeconds());
+      });
+
+    gnss_raw_sub_ = create_subscription<mavros_msgs::msg::GPSRAW>(
+      "/mavros/gpsstatus/gps1/raw", rclcpp::SensorDataQoS().keep_last(1),
+      [this](const mavros_msgs::msg::GPSRAW & msg) {
+        GnssRawSample sample;
+        sample.fix_type = msg.fix_type;
+        sample.satellites = msg.satellites_visible;
+        sample.eph_raw = msg.eph;
+        telemetry_->updateGnssRaw(sample, steadySeconds());
+      });
+
+    battery_sub_ = create_subscription<sensor_msgs::msg::BatteryState>(
+      "/mavros/battery", rclcpp::SensorDataQoS().keep_last(1),
+      [this](const sensor_msgs::msg::BatteryState & msg) {
+        BatterySample sample;
+        sample.voltage_v = static_cast<double>(msg.voltage);
+        sample.current_a = static_cast<double>(msg.current);
+        sample.percentage = static_cast<double>(msg.percentage);
+        telemetry_->updateBattery(sample, steadySeconds());
+      });
 
     if (mission_source_ != "json") {
       waypoints_sub_ = create_subscription<mavros_msgs::msg::WaypointList>(
@@ -269,7 +411,11 @@ public:
             ws_rx_queue_.emplace_back(client_id, std::move(payload));
           },
           [this](const std::string & msg) {
-            RCLCPP_WARN(get_logger(), "WS: %s", msg.c_str());
+            if (msg.rfind("Rejected", 0) == 0) {
+              RCLCPP_WARN(get_logger(), "WS: %s", msg.c_str());
+            } else {
+              RCLCPP_INFO(get_logger(), "WS: %s", msg.c_str());
+            }
           });
         ws_gateway_->start();
         RCLCPP_INFO(
@@ -287,6 +433,11 @@ public:
     ws_drain_timer_ = create_wall_timer(20ms, [this]() {drainWsInbound();});
     advance_timer_ = create_wall_timer(100ms, [this]() {advance();});
     ws_status_timer_ = create_wall_timer(1000ms, [this]() {publishStatus(true);});
+    if (enable_telemetry && telemetry_rate_hz > 0.0) {
+      ws_telemetry_timer_ = create_wall_timer(
+        std::chrono::duration<double>(1.0 / telemetry_rate_hz),
+        [this]() {publishTelemetry();});
+    }
 
     publishPath();
     publishStatus(false);
@@ -320,11 +471,28 @@ private:
         return;
       }
     }
+    const EulerRpy rpy = quaternionRpy(pose_map.pose.orientation);
+    const double now_s = steadySeconds();
     const Pose p{
       pose_map.pose.position.x,
       pose_map.pose.position.y,
-      quaternionYaw(pose_map.pose.orientation)};
-    executor_->onOdometry(p, steadySeconds());
+      rpy.yaw};
+    executor_->onOdometry(p, now_s);
+
+    // Twist is expressed in child_frame_id=base_link (FLU); never rotate by yaw.
+    if (msg.child_frame_id == "base_link") {
+      OdometrySample sample;
+      sample.east_m = pose_map.pose.position.x;
+      sample.north_m = pose_map.pose.position.y;
+      sample.z_m = pose_map.pose.position.z;
+      sample.roll_rad = rpy.roll;
+      sample.pitch_rad = rpy.pitch;
+      sample.yaw_rad = rpy.yaw;
+      sample.surge_mps = msg.twist.twist.linear.x;
+      sample.sway_mps = msg.twist.twist.linear.y;
+      sample.yaw_rate_radps = msg.twist.twist.angular.z;
+      telemetry_->updateOdometry(sample, now_s);
+    }
   }
 
   void onBridgeStatus(const std_msgs::msg::String & msg)
@@ -337,15 +505,27 @@ private:
     }
     const std::string state = doc["state"].get<std::string>();
     bool hard_pause = false;
+    std::vector<std::string> reasons;
     if (doc.contains("reasons") && doc["reasons"].is_array()) {
       for (const auto & item : doc["reasons"]) {
-        if (item.is_string() && isHardPauseReason(item.get<std::string>())) {
-          hard_pause = true;
-          break;
+        if (item.is_string()) {
+          const auto reason = item.get<std::string>();
+          if (isHardPauseReason(reason)) {
+            hard_pause = true;
+          }
+          reasons.push_back(reason);
         }
       }
     }
     executor_->onFcuBridgeState(state, hard_pause);
+
+    SafetySample safety;
+    safety.bridge_state = state;
+    safety.reasons = std::move(reasons);
+    if (doc.contains("distance_from_home_m") && doc["distance_from_home_m"].is_number()) {
+      safety.distance_from_home_m = doc["distance_from_home_m"].get<double>();
+    }
+    telemetry_->updateSafety(safety);
   }
 
   std::string handleJsonPayload(const std::string & payload, bool & accepted_out)
@@ -357,6 +537,11 @@ private:
     }
     if (!parsed.ok) {
       accepted_out = false;
+      RCLCPP_WARN(
+        get_logger(), "RX JSON rejected (seq=%llu, mission_id=%s): %s",
+        static_cast<unsigned long long>(parsed.seq),
+        parsed.mission_id.c_str(),
+        formatErrors(parsed.errors).c_str());
       return buildAckJson(parsed);
     }
 
@@ -377,6 +562,78 @@ private:
       publishPath();
       advance();
     }
+
+    const auto st = executor_->status(steadySeconds());
+    if (parsed.type == EnvelopeType::Mission && parsed.plan) {
+      if (accepted_out) {
+        RCLCPP_INFO(
+          get_logger(),
+          "RX WS mission accepted: mission_id=%s seq=%llu waypoints=%zu auto_start=%s "
+          "repeat=%d loop=%s on_complete=%s -> state=%s",
+          parsed.plan->mission_id.c_str(),
+          static_cast<unsigned long long>(parsed.seq),
+          parsed.plan->waypoints.size(),
+          parsed.plan->auto_start ? "true" : "false",
+          parsed.plan->repeat_count,
+          toString(parsed.plan->loop_mode),
+          toString(parsed.plan->on_complete),
+          toString(st.state));
+        const size_t max_log_wps = std::min<size_t>(parsed.plan->waypoints.size(), 10U);
+        for (size_t i = 0; i < max_log_wps; ++i) {
+          const auto & wp = parsed.plan->waypoints[i];
+          if (wp.speed_mps) {
+            RCLCPP_INFO(
+              get_logger(),
+              "  WP #%zu (id=%lld): lat=%.7f lon=%.7f mode=%s nav=%s speed=%.2fm/s",
+              i + 1, static_cast<long long>(wp.id), wp.point.lat, wp.point.lon,
+              toString(wp.mode), toString(wp.nav_profile), *wp.speed_mps);
+          } else {
+            RCLCPP_INFO(
+              get_logger(),
+              "  WP #%zu (id=%lld): lat=%.7f lon=%.7f mode=%s nav=%s speed=default",
+              i + 1, static_cast<long long>(wp.id), wp.point.lat, wp.point.lon,
+              toString(wp.mode), toString(wp.nav_profile));
+          }
+        }
+        if (parsed.plan->waypoints.size() > max_log_wps) {
+          RCLCPP_INFO(
+            get_logger(), "  ... (%zu more waypoints omitted)",
+            parsed.plan->waypoints.size() - max_log_wps);
+        }
+        if (!warnings.empty()) {
+          RCLCPP_WARN(
+            get_logger(), "RX WS mission warnings (seq=%llu): %s",
+            static_cast<unsigned long long>(parsed.seq), formatWarnings(warnings).c_str());
+        }
+      } else {
+        RCLCPP_WARN(
+          get_logger(), "RX WS mission rejected (mission_id=%s seq=%llu): %s",
+          parsed.plan->mission_id.c_str(),
+          static_cast<unsigned long long>(parsed.seq),
+          formatErrors(errors).c_str());
+      }
+    } else if (parsed.type == EnvelopeType::Command && parsed.command) {
+      if (accepted_out) {
+        RCLCPP_INFO(
+          get_logger(), "RX WS command accepted: cmd=%s seq=%llu mission_id=%s -> state=%s",
+          toString(parsed.command->command),
+          static_cast<unsigned long long>(parsed.seq),
+          parsed.command->mission_id.c_str(),
+          toString(st.state));
+        if (!warnings.empty()) {
+          RCLCPP_WARN(
+            get_logger(), "RX WS command warnings (seq=%llu): %s",
+            static_cast<unsigned long long>(parsed.seq), formatWarnings(warnings).c_str());
+        }
+      } else {
+        RCLCPP_WARN(
+          get_logger(), "RX WS command rejected (cmd=%s seq=%llu): %s",
+          toString(parsed.command->command),
+          static_cast<unsigned long long>(parsed.seq),
+          formatErrors(errors).c_str());
+      }
+    }
+
     return buildAckJson(parsed.seq, parsed.mission_id, accepted_out, warnings, errors);
   }
 
@@ -734,6 +991,22 @@ private:
     typed.error = st.error;
     typed_status_pub_->publish(typed);
 
+    const bool log_changed = state_str != last_logged_state_ ||
+      st.current_index != last_logged_index_ ||
+      st.revision != last_logged_revision_;
+    if (log_changed) {
+      last_logged_state_ = state_str;
+      last_logged_index_ = st.current_index;
+      last_logged_revision_ = st.revision;
+      RCLCPP_INFO(
+        get_logger(),
+        "Mission state -> %s (source=%s mission_id=%s wp=%d/%zu id=%lld mode=%s fcu_bridge=%s)",
+        state_str.c_str(), st.source.c_str(), st.mission_id.c_str(),
+        st.current_index, st.waypoint_count,
+        static_cast<long long>(st.current_waypoint_id),
+        st.current_mode.c_str(), st.fcu_bridge_state.c_str());
+    }
+
     const bool state_changed = state_str != last_broadcast_state_ ||
       st.current_index != last_broadcast_index_ ||
       st.revision != last_broadcast_revision_;
@@ -745,6 +1018,22 @@ private:
     }
   }
 
+  void publishTelemetry()
+  {
+    const double now_s = steadySeconds();
+    const auto st = executor_->status(now_s);
+    telemetry_->setEstopActive(st.estop_active);
+    const std::string payload = telemetry_->buildTelemetryJson(now_s, systemEpochMs());
+
+    std_msgs::msg::String raw_msg;
+    raw_msg.data = payload;
+    telemetry_pub_->publish(raw_msg);
+
+    if (ws_gateway_) {
+      ws_gateway_->broadcastTelemetry(payload);
+    }
+  }
+
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
   Clock::time_point start_time_;
@@ -752,6 +1041,7 @@ private:
   ValidationConfig validation_config_;
   std::optional<GeoPoint> origin_;
   std::unique_ptr<MissionExecutor> executor_;
+  std::unique_ptr<TelemetryAggregator> telemetry_;
   std::unique_ptr<WsGateway> ws_gateway_;
   std::mutex ws_rx_mutex_;
   std::deque<std::pair<uint64_t, std::string>> ws_rx_queue_;
@@ -764,6 +1054,9 @@ private:
   std::string last_broadcast_state_;
   int last_broadcast_index_{-2};
   uint64_t last_broadcast_revision_{0};
+  std::string last_logged_state_;
+  int last_logged_index_{-2};
+  uint64_t last_logged_revision_{0};
 
   nav_msgs::msg::Path path_;
   std::string action_in_flight_status_;
@@ -777,10 +1070,15 @@ private:
   rclcpp::Subscription<mavros_msgs::msg::HomePosition>::SharedPtr home_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr bridge_status_sub_;
+  rclcpp::Subscription<mavros_msgs::msg::State>::SharedPtr fcu_state_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::NavSatFix>::SharedPtr global_pos_sub_;
+  rclcpp::Subscription<mavros_msgs::msg::GPSRAW>::SharedPtr gnss_raw_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::BatteryState>::SharedPtr battery_sub_;
 
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
   rclcpp::Publisher<msg::MissionStatus>::SharedPtr typed_status_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr telemetry_pub_;
   rclcpp::Publisher<nav2_msgs::msg::SpeedLimit>::SharedPtr speed_limit_pub_;
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr speed_override_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr planner_selector_pub_;
@@ -797,7 +1095,7 @@ private:
   rclcpp_action::ClientGoalHandle<Single>::SharedPtr single_goal_;
   rclcpp_action::ClientGoalHandle<Spin>::SharedPtr spin_goal_;
   rclcpp::TimerBase::SharedPtr pull_timer_, advance_timer_, hold_timer_,
-    ws_drain_timer_, ws_status_timer_;
+    ws_drain_timer_, ws_status_timer_, ws_telemetry_timer_;
 };
 
 }  // namespace usv_mission_adapter

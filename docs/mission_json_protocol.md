@@ -1,6 +1,6 @@
 # USV JSON 航点任务与模式协议（v1）
 
-本文档定义上位机与船端 `usv_mission_adapter` 之间通过 **5G WebSocket**（以及 ROS 服务 `~/submit_json`）交换的任务、指令、回执与状态 JSON 协议。
+本文档定义上位机与船端 `usv_mission_adapter` 之间通过 **5G WebSocket**（以及 ROS 服务 `~/submit_json`）交换的任务、指令、回执、状态与遥测 JSON 协议。原有 MAVROS UDP 遥测通道已移除。
 
 ## 1. 传输与安全约定
 
@@ -216,5 +216,26 @@
   "goals_accepted": 1,
   "goals_canceled": 0,
   "clears_sent": 0
+}
+```
+
+### 4.3 实时遥测广播（`type: "telemetry"`）
+
+默认以 5 Hz（`telemetry_rate_hz` 可配 `0.5..20.0 Hz`）广播给所有在线客户端，同时发布到 ROS 话题 `/usv/telemetry`。采用单槽最新帧覆盖发送，弱网下不挤丢 `ack`/`status`。字段详情见 [gcs_integration_api.md](gcs_integration_api.md#33-实时遥测广播type-telemetry)。
+
+```json
+{
+  "type": "telemetry",
+  "version": 1,
+  "seq": 1024,
+  "stamp_ms": 1765248601250,
+  "fcu": {"connected": true, "armed": true, "mode": "GUIDED", "guided": true, "manual_input": false, "system_status": 4, "age_s": 0.12},
+  "position": {"lat": 30.8899123, "lon": 121.8929456, "alt_m": 2.45, "east_m": 13.92, "north_m": 6.93, "source": "gnss", "age_s": 0.05},
+  "gnss": {"fix_type": 6, "satellites": 18, "hdop": 0.65, "age_s": 0.18},
+  "attitude": {"heading_deg": 84.3, "yaw_rad": 0.0995, "roll_deg": 1.2, "pitch_deg": -0.5, "age_s": 0.05},
+  "velocity": {"ground_speed_mps": 0.78, "surge_mps": 0.77, "sway_mps": -0.04, "yaw_rate_radps": 0.03, "course_deg": 87.3, "age_s": 0.05},
+  "battery": {"voltage_v": 26.82, "current_a": -12.4, "remaining_pct": 74.0, "cells": 7, "low_v": 25.2, "critical_v": 24.5, "age_s": 0.21},
+  "home": {"available": true, "lat": 30.8898500, "lon": 121.8928000, "distance_m": 15.55},
+  "safety": {"bridge_state": "ACTIVE", "reasons": [], "estop_active": false, "geofence_radius_m": 200.0}
 }
 ```

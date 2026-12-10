@@ -100,3 +100,61 @@ TEST(WsGateway, EnforcesAuthAndDeliversMessagesAndBroadcasts)
   std::lock_guard<std::mutex> lock(rx_mutex);
   ASSERT_EQ(received.size(), 2U);
 }
+
+TEST(WsGateway, TelemetrySlotNeverEvictsControlOrStatusMessages)
+{
+  WsGatewayConfig cfg;
+  cfg.bind_address = "127.0.0.1";
+  cfg.port = 0;
+  cfg.path = "/ws/mission";
+  cfg.max_outbound_queue = 4;
+
+  WsGateway gw(cfg, [](uint64_t, std::string) {});
+  gw.start();
+  const uint16_t port = gw.boundPort();
+  ASSERT_GT(port, 0U);
+
+  net::io_context ioc;
+  websocket::stream<tcp::socket> ws{ioc};
+  ws.next_layer().connect(tcp::endpoint{net::ip::make_address("127.0.0.1"), port});
+  ws.handshake("127.0.0.1:" + std::to_string(port), "/ws/mission");
+
+  // Wait briefly for server session registration
+  for (int i = 0; i < 50 && gw.clientCount() == 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_EQ(gw.clientCount(), 1U);
+
+  // Flood telemetry frames interleaved with control/status frames.
+  // Because telemetry uses a single overwrite slot, all 3 status frames must survive.
+  for (int i = 0; i < 20; ++i) {
+    gw.broadcastTelemetry("{\"type\":\"telemetry\",\"seq\":" + std::to_string(i) + "}");
+  }
+  gw.broadcast("{\"type\":\"status\",\"seq\":1}");
+  gw.broadcast("{\"type\":\"status\",\"seq\":2}");
+  gw.broadcast("{\"type\":\"status\",\"seq\":3}");
+  gw.broadcastTelemetry("{\"type\":\"telemetry\",\"seq\":999}");
+
+  std::vector<std::string> got_status;
+  std::string last_telemetry;
+  beast::flat_buffer buf;
+  while (got_status.size() < 3 || last_telemetry != "{\"type\":\"telemetry\",\"seq\":999}") {
+    ws.read(buf);
+    std::string msg = beast::buffers_to_string(buf.data());
+    buf.consume(buf.size());
+    if (msg.find("\"type\":\"status\"") != std::string::npos) {
+      got_status.push_back(std::move(msg));
+    } else if (msg.find("\"type\":\"telemetry\"") != std::string::npos) {
+      last_telemetry = std::move(msg);
+    }
+  }
+
+  ASSERT_EQ(got_status.size(), 3U);
+  EXPECT_EQ(got_status[0], "{\"type\":\"status\",\"seq\":1}");
+  EXPECT_EQ(got_status[1], "{\"type\":\"status\",\"seq\":2}");
+  EXPECT_EQ(got_status[2], "{\"type\":\"status\",\"seq\":3}");
+  EXPECT_EQ(last_telemetry, "{\"type\":\"telemetry\",\"seq\":999}");
+
+  ws.close(websocket::close_code::normal);
+  gw.stop();
+}

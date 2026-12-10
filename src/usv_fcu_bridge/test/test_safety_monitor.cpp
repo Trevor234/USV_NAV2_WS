@@ -89,13 +89,13 @@ TEST(SafetyMonitor, WarnsAtLowBatteryAndStopsAtCriticalBattery)
   auto in = ready();
   EXPECT_EQ(monitor.evaluate(in).reasons, BatteryMissing);
   in.battery_age_s = 0.0;
-  in.battery_v = 10.4;
+  in.battery_v = 25.0;
   EXPECT_TRUE(monitor.evaluate(in).active());
   EXPECT_EQ(monitor.evaluate(in).reasons, LowBattery);
-  in.battery_v = 9.8;
+  in.battery_v = 24.4;
   EXPECT_EQ(monitor.evaluate(in).state, SafetyState::Failsafe);
   EXPECT_EQ(monitor.evaluate(in).reasons, CriticalBattery | LowBattery);
-  in.battery_v = 12.0;
+  in.battery_v = 26.8;
   in.battery_age_s = 3.0;
   EXPECT_EQ(monitor.evaluate(in).reasons, BatteryTimeout);
 }

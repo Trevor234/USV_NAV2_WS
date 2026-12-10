@@ -78,10 +78,10 @@ EXPECTED = {
         "frame_id": "base_link", "circumscribed_radius": 0.671,
         "polygon": [[0.60, 0.30], [0.60, -0.30], [-0.60, -0.30], [-0.60, 0.30]],
     },
-    # safety_params.yaml
+    # safety_params.yaml (7S LiPo thresholds: 25.2 V low / 24.5 V critical)
     "safety": {
         "geofence_radius": 200.0, "geofence_center_x": 0.0, "geofence_center_y": 0.0,
-        "low_battery_v": 10.5, "critical_battery_v": 10.0, "max_solver_failures": 5,
+        "low_battery_v": 25.2, "critical_battery_v": 24.5, "max_solver_failures": 5,
         "state_timeout_s": 3.0, "cmd_timeout_s": 0.5, "odom_timeout_s": 1.0,
         "battery_timeout_s": 3.0, "require_battery": False,
         "max_path_timeout_s": 5.0, "max_speed_mps": 3.0,
@@ -276,6 +276,19 @@ def test_mission_params_and_nav2_extensions_respect_safety_contracts(params):
     assert params["cruise_safe_limits"]["v_min"] < mission["max_override_speed_mps"] <= params["safety"]["max_speed_mps"]
     assert mission["ws_auth_token_env"] == "USV_MISSION_WS_TOKEN"
     assert "auth_token" not in mission and "password" not in mission
+    assert mission["enable_telemetry"] is True
+    assert 0.5 <= mission["telemetry_rate_hz"] <= 20.0
+    assert mission["telemetry_stale_timeout_s"] > 0.0
+    assert mission["battery_cells"] == 7
+    assert mission["battery_full_v"] == 29.0
+    assert params["safety"]["critical_battery_v"] < params["safety"]["low_battery_v"] < mission["battery_full_v"]
+
+    with (CONFIG_DIR / "mavros_orin.yaml").open(encoding="utf-8") as stream:
+        mavros_cfg = yaml.load(stream, Loader=UniqueKeyLoader)
+    assert "gcs_url" not in mavros_cfg["/mavros_node"]["ros__parameters"]
+    real_launch = (PACKAGE_DIR / "launch" / "real_orin.launch.py").read_text(encoding="utf-8")
+    assert "DeclareLaunchArgument('gcs_url'" not in real_launch
+    assert "'gcs_url': ''" in real_launch
 
     with (CONFIG_DIR / "nav2_params_base.yaml").open(encoding="utf-8") as stream:
         nav2 = yaml.load(stream, Loader=UniqueKeyLoader)

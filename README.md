@@ -10,7 +10,7 @@ Milestone 0 为小型无人艇建立独立的 ROS 2 Jazzy / Nav2 1.3.14 工作�
 | `usv_mppi_cuda` | Nav2 Controller 插件骨架，预留 CPU/CUDA 控制实现 |
 | `usv_nav2_bringup` | 实船参数、Nav2 速度接口配置、启动与行为树资源、契约测试 |
 | `usv_fcu_bridge` | Stamped 速度命令、MAVROS 输出模式与飞控状态接口 |
-| `usv_mission_adapter` | 5G WebSocket JSON 多模式任务、MAVROS 兼容航点与 Nav2 Action 适配（上位机对接见 [gcs_integration_api.md](docs/gcs_integration_api.md)，台架测试见 [m5_bench_test_guide.md](docs/m5_bench_test_guide.md)） |
+| `usv_mission_adapter` | 5G WebSocket JSON 多模式任务与实时遥测推送（已移除原有 MAVROS UDP 通道）、MAVROS 兼容航点与 Nav2 Action 适配（上位机对接见 [gcs_integration_api.md](docs/gcs_integration_api.md)，台架测试见 [m5_bench_test_guide.md](docs/m5_bench_test_guide.md)） |
 | `usv_sim_bringup` | 开发机仿真世界、模型和启动资源，单向依赖端侧 bringup |
 
 Milestone 0 的 MPPI 插件可由 pluginlib 加载，配置时会明确拒绝进入控制状态。节点实现、CUDA 核函数、船体模型、实船布线和仿真启动留待后续里程碑。实船真值文件是通用 YAML，节点启动时应从中映射 ROS 参数。[`nav2_velocity_contract.yaml`](src/usv_nav2_bringup/config/nav2_velocity_contract.yaml) 是 Jazzy 的 ROS 参数片段，供后续启动文件合并。

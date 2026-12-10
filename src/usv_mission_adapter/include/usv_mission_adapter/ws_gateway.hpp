@@ -42,6 +42,7 @@ public:
 
   void sendTo(uint64_t client_id, std::string payload);
   void broadcast(std::string payload);
+  void broadcastTelemetry(std::string payload);
 
 private:
   struct Impl;

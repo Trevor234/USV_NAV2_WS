@@ -4,6 +4,7 @@
 #include <chrono>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
@@ -129,16 +130,20 @@ struct WsGateway::Impl
     }
   }
 
-  void registerSession(uint64_t id, const std::shared_ptr<Session> & session)
+  size_t registerSession(uint64_t id, const std::shared_ptr<Session> & session)
   {
     std::lock_guard<std::mutex> lock(sessions_mutex);
     sessions[id] = session;
+    return sessions.size();
   }
 
-  void unregisterSession(uint64_t id)
+  std::optional<size_t> unregisterSession(uint64_t id)
   {
     std::lock_guard<std::mutex> lock(sessions_mutex);
-    sessions.erase(id);
+    if (sessions.erase(id) == 0U) {
+      return std::nullopt;
+    }
+    return sessions.size();
   }
 
   size_t activeSessionCount() const
@@ -185,9 +190,22 @@ public:
           self->outbound_.pop_front();
         }
         self->outbound_.push_back(std::move(data));
-        if (self->outbound_.size() == 1) {
-          self->doWrite();
+        self->startWriteIfIdle();
+      });
+  }
+
+  void sendTelemetry(std::string payload)
+  {
+    net::post(
+      stream_.get_executor(),
+      [self = shared_from_this(), data = std::move(payload)]() mutable {
+        if (!self->upgraded_ || self->closing_) {
+          return;
         }
+        // Single-slot overwrite: telemetry never evicts ack/pong/status frames
+        // and recovers immediately to the freshest sample after link stalls.
+        self->latest_telemetry_ = std::move(data);
+        self->startWriteIfIdle();
       });
   }
 
@@ -270,7 +288,10 @@ private:
           return;
         }
         self->upgraded_ = true;
-        self->parent_.registerSession(self->id_, self);
+        const size_t active = self->parent_.registerSession(self->id_, self);
+        self->parent_.log(
+          "Client #" + std::to_string(self->id_) + " connected (active=" +
+          std::to_string(active) + ")");
         self->doReadWs();
       });
   }
@@ -281,7 +302,11 @@ private:
       ws_buffer_,
       [self = shared_from_this()](beast::error_code ec, std::size_t) {
         if (ec) {
-          self->parent_.unregisterSession(self->id_);
+          if (const auto active = self->parent_.unregisterSession(self->id_)) {
+            self->parent_.log(
+              "Client #" + std::to_string(self->id_) + " disconnected (active=" +
+              std::to_string(*active) + ")");
+          }
           return;
         }
         std::string payload = beast::buffers_to_string(self->ws_buffer_.data());
@@ -295,22 +320,35 @@ private:
       });
   }
 
-  void doWrite()
+  void startWriteIfIdle()
   {
-    if (outbound_.empty() || !ws_ || closing_) {
+    if (writing_ || !ws_ || closing_) {
       return;
     }
+    if (!outbound_.empty()) {
+      active_write_ = std::move(outbound_.front());
+      outbound_.pop_front();
+    } else if (latest_telemetry_.has_value()) {
+      active_write_ = std::move(*latest_telemetry_);
+      latest_telemetry_.reset();
+    } else {
+      return;
+    }
+    writing_ = true;
     ws_->async_write(
-      net::buffer(outbound_.front()),
+      net::buffer(active_write_),
       [self = shared_from_this()](beast::error_code ec, std::size_t) {
+        self->writing_ = false;
+        self->active_write_.clear();
         if (ec) {
-          self->parent_.unregisterSession(self->id_);
+          if (const auto active = self->parent_.unregisterSession(self->id_)) {
+            self->parent_.log(
+              "Client #" + std::to_string(self->id_) + " disconnected (active=" +
+              std::to_string(*active) + ")");
+          }
           return;
         }
-        self->outbound_.pop_front();
-        if (!self->outbound_.empty() && !self->closing_) {
-          self->doWrite();
-        }
+        self->startWriteIfIdle();
       });
   }
 
@@ -320,8 +358,11 @@ private:
   beast::flat_buffer ws_buffer_;
   http::request<http::string_body> req_;
   std::deque<std::string> outbound_;
+  std::optional<std::string> latest_telemetry_;
+  std::string active_write_;
   uint64_t id_;
   WsGateway::Impl & parent_;
+  bool writing_{false};
   bool upgraded_{false};
   bool closing_{false};
 };
@@ -444,6 +485,22 @@ void WsGateway::broadcast(std::string payload)
   }
   for (auto & s : targets) {
     s->send(payload);
+  }
+}
+
+void WsGateway::broadcastTelemetry(std::string payload)
+{
+  std::vector<std::shared_ptr<Impl::Session>> targets;
+  {
+    std::lock_guard<std::mutex> lock(impl_->sessions_mutex);
+    for (const auto & kv : impl_->sessions) {
+      if (auto s = kv.second.lock()) {
+        targets.push_back(std::move(s));
+      }
+    }
+  }
+  for (auto & s : targets) {
+    s->sendTelemetry(payload);
   }
 }
 

@@ -35,13 +35,14 @@ scripts/orin_preflight.sh | tee ~/usv_nav2_ws/log/m5_bench/preflight.txt
 - [ ] `trevor` 已在 `dialout` 组，`/dev/usv-fcu` 存在且当前会话 `read=yes write=yes`；
 - [ ] GeographicLib EGM96-5 数据存在（`/usr/share/GeographicLib/geoids/egm96-5.pgm` 或 `/usr/local/share/...`）。
 
-### 2.2 飞控 MAVLink 流速核对（Mission Planner / QGC）
+### 2.2 飞控 MAVLink 流速与 7S 电池电流板核对（Mission Planner / QGC）
 
 确认连接 Orin 串口的对应 MAVLink 实例已配置：
 - [ ] `SRx_POSITION`（或新固件 `MAVn_POSITION`）≥ `10` Hz；
 - [ ] `SRx_EXTRA1`（`MAVn_EXTRA1`）≥ `20` Hz；
 - [ ] `SRx_EXTRA2`（`MAVn_EXTRA2`，VFR_HUD）≥ `10` Hz；
-- [ ] 串口波特率与 [mavros_orin.yaml](../src/usv_nav2_bringup/config/mavros_orin.yaml) 一致（`921600`）。
+- [ ] 串口波特率与 [mavros_orin.yaml](../src/usv_nav2_bringup/config/mavros_orin.yaml) 一致（`921600`）；
+- [ ] **7S 电池与飞控电流板监测**（已取消独立外置 WeAct 电流计）：确认飞控 `BATT_MONITOR=4`（Analog Voltage and Current）且电压/电流板支持 7S 满电 `~29.0 V`（亏电 `~24.8 V`），使用万用表与电流钳表核准 `BATT_VOLT_MULT` / `BATT_AMP_PERVLT`；核对安全阈值为低电告警 `25.2 V`（3.60 V/节）、临界低电 `24.5 V`（3.50 V/节）。
 
 ### 2.3 配置 WebSocket 鉴权令牌与 5G 端口核验
 
@@ -84,7 +85,9 @@ ros2 launch usv_nav2_bringup real_orin.launch.py \
   mission_source:=both \
   enable_ws_gateway:=true \
   ws_bind_address:=0.0.0.0 \
-  ws_port:=8765
+  ws_port:=8765 \
+  enable_telemetry:=true \
+  telemetry_rate_hz:=5.0
 ```
 
 > 说明：
@@ -110,10 +113,11 @@ ros2 run tf2_ros tf2_echo map base_link
 ros2 topic info -v /cmd_vel
 ros2 topic echo --once /usv/fcu_bridge/status
 ros2 topic echo --once /usv/mission_adapter/status
+ros2 topic echo --once /usv/telemetry
 ```
 
 **通过判据**：
-- [ ] `plugin_denylist` 返回 `['sys_time']`，MAVROS 持续稳定在线，无 `SYSTEM_TIME` 崩溃；
+- [ ] `plugin_denylist` 返回 `['sys_time']`，MAVROS 持续稳定在线，无 `SYSTEM_TIME` 崩溃，且未开启原有 MAVROS UDP `gcs_url` 转发端口；
 - [ ] 终端 A 日志出现 `FollowPath uses cuda MPPI`、`Managed nodes are active`、`5G WebSocket mission gateway listening on 0.0.0.0:8765/ws/mission`；
 - [ ] `/mavros/state` 中 `connected: true`；`/odom` 频率 ≥ 10 Hz 且 `header.frame_id == "odom"`、`child_frame_id == "base_link"`；
 - [ ] `tf2_echo map base_link` 有持续有效变换；搬动船体向前/向左转动时，确认 `base_link` 满足 FLU（x 前、y 左、z 上）；
@@ -153,7 +157,7 @@ USV_MISSION_WS_TOKEN="wrong_token" /usr/bin/python3 scripts/gcs_ws_mission.py \
 
 - [ ] 预期：握手被拒绝，输出 `WebSocket upgrade rejected: HTTP/1.1 401 Unauthorized`。
 
-### 5.2 正确令牌连接与状态监听
+### 5.2 正确令牌连接、状态与 5 Hz 遥测监听
 
 先在当前终端注入与板端 `/etc/default/usv-nav2` 一致的令牌：
 
@@ -161,14 +165,15 @@ USV_MISSION_WS_TOKEN="wrong_token" /usr/bin/python3 scripts/gcs_ws_mission.py \
 export USV_MISSION_WS_TOKEN="<与板端一致的令牌>"
 ```
 
-开启一个状态监听终端（持续打印 1 Hz `status` JSON）：
+开启一个监听终端（同时打印 1 Hz `status` 与 5 Hz `telemetry` JSON，可用 `--watch-filter telemetry` 单独查看遥测）：
 
 ```bash
 /usr/bin/python3 scripts/gcs_ws_mission.py \
-  --url ws://10.0.0.185:8765/ws/mission --watch
+  --url ws://10.0.0.185:8765/ws/mission --watch --watch-filter telemetry
 ```
 
-- [ ] 预期：每秒收到 `{"type":"status","version":1,...}`，包含 `state`、`current_index`、`home_available`、`fcu_bridge_state`、`speed_limit_mps` 等全部字段。
+- [ ] 预期：以约 `5 Hz` 持续收到 `{"type":"telemetry","version":1,...}`，包含 `fcu`（`connected`/`armed`/`mode`）、`position`（`lat`/`lon`/`east_m`/`north_m`）、`gnss`、`attitude`（真北 `heading_deg`）、`velocity`（`surge_mps`/`ground_speed_mps`）、`battery`（7S `voltage_v`/`current_a`/`remaining_pct`/`cells=7`/`low_v=25.2`/`critical_v=24.5`）、`home` 与 `safety`；
+- [ ] 切换 `--watch-filter status`：每秒收到 `{"type":"status","version":1,...}`，包含 `state`、`current_index`、`home_available`、`fcu_bridge_state`、`speed_limit_mps` 等全部字段。
 
 ### 5.3 非法 JSON 原子拒收测试
 

@@ -260,3 +260,45 @@ ros2 run tf2_ros tf2_echo boat_bottom lidar_link
 ros2 topic echo /cmd_vel_smoothed
 ros2 topic echo /cmd_vel
 ~~~
+
+## 6. rosbag2 全栈录制与回放
+
+`real_orin`、`real_usv`、`sitl_nav2` 和 `sim_nav2` 默认关闭录制。启动时传 `enable_rosbag:=true` 开启，也可在同一 ROS 域独立运行录制器。实船一键启动示例启用 LiDAR 和默认的 `full` 档录制。
+
+~~~bash
+ros2 launch usv_nav2_bringup real_usv.launch.py enable_lidar:=true enable_rosbag:=true
+ros2 launch usv_nav2_bringup real_orin.launch.py mppi_backend:=cuda enable_rosbag:=true rosbag_profile:=light
+ros2 launch usv_nav2_bringup rosbag_record.launch.py rosbag_profile:=full
+~~~
+
+| 档位 | 录制范围 |
+| --- | --- |
+| `full` | 飞控、定位与 TF、原始雷达、感知、控制、Nav2 规划与代价地图、任务遥测、诊断与仿真 |
+| `light` | 在 `full` 的基础上排除 `/lidar/points`、全局与局部代价地图的 `costmap` 和 `costmap_updates`，保留滤波点云、扫描、雷达 IMU 和状态 |
+| `all` | 所有已发现且有发布者的非隐藏话题 |
+
+三个档位都排除 `/parameter_events` 和 `/events/write_split`。默认以 MCAP `zstd_fast` 写入 `~/usv_nav2_bags/<前缀>_<日期时间>`，每段达到 1024 MiB 或 600 秒时切分。可用 `rosbag_dir` 指定独立目录，用 `rosbag_name` 指定会话名。同名会话自动追加数字后缀。启动时可用空间低于 2 GiB 或目录创建失败，launch 日志会告警并跳过录制，导航继续启动。
+
+通过 `sudo systemctl edit usv-nav2.service` 添加下列覆盖，再在台架上重启服务。若已有 `lidar_port` 等启动参数，将其保留在同一条 `ExecStart` 中。录制目录默认位于服务用户的家目录，切换发布版本时仍可读取。
+
+~~~ini
+[Service]
+ExecStart=
+ExecStart=/bin/bash -ec 'cd -P .; source /opt/ros/jazzy/setup.bash; source ./install/local_setup.bash; exec ros2 launch usv_nav2_bringup real_orin.launch.py mppi_backend:=cuda enable_rosbag:=true rosbag_profile:=light'
+~~~
+
+在已加载 Jazzy 环境并使用与录制器相同 `ROS_DOMAIN_ID` 的终端中调用以下服务。
+
+~~~bash
+ros2 service call /usv_bag_recorder/pause rosbag2_interfaces/srv/Pause '{}'
+ros2 service call /usv_bag_recorder/resume rosbag2_interfaces/srv/Resume '{}'
+ros2 service call /usv_bag_recorder/split_bagfile rosbag2_interfaces/srv/SplitBagfile '{}'
+~~~
+
+正常停止 launch 或 systemd 服务后再读取完整会话。录制内容包含飞控与控制话题，回放应在与实船控制栈隔离的 ROS 域中进行。将示例目录替换为启动日志中的会话路径。
+
+~~~bash
+bag=~/usv_nav2_bags/real_orin_20261210_120000
+ros2 bag info "$bag"
+ROS_DOMAIN_ID=91 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ros2 bag play "$bag" --clock
+~~~

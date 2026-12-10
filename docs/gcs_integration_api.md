@@ -1,8 +1,8 @@
-# USV 上位机（GCS）5G WebSocket 路径规划与任务控制开发文档（API v1）
+# USV 上位机（GCS）5G WebSocket 路径规划、任务控制与遥测开发文档（API v1）
 
-本文档面向**上位机开发工程师**（Web/Electron、Qt/C++、Python），汇总修改上位机路径规划功能所需的全部对接信息：5G WebSocket 连接与鉴权、JSON 协议字段与校验规则、全部任务/航点模式、实时控制指令、状态机与 UI 按钮映射、错误码清单、多语言代码示例及 ROS 2 联调接口。
+本文档面向**上位机开发工程师**（Web/Electron、Qt/C++、Python），汇总上位机对接所需的全部信息：5G WebSocket 连接与鉴权、JSON 协议字段与校验规则、全部任务/航点模式、实时控制指令、实时船艇与飞控遥测（`telemetry`）、状态机与 UI 按钮映射、错误码清单、多语言代码示例及 ROS 2 联调接口。
 
-> 本文档严格对应船端已实现的 `usv_mission_adapter` v0.2.0 代码，所有字段名、枚举值与边界限制均为实际生效值。
+> 本文档严格对应船端已实现的 `usv_mission_adapter` 代码，所有字段名、枚举值与边界限制均为实际生效值。原有 MAVROS 网络 UDP 遥测通道（`gcs_url`）已移除，统一通过本 5G WebSocket 网关收发任务与遥测。
 
 ---
 
@@ -17,7 +17,7 @@
 | 公网加密（推荐） | `wss://<域名>/ws/mission` | 船端监听明文 `ws://`，公网 5G 建议经 Nginx/FRP/云网关终止 TLS |
 | 单条消息上限 | `65536` 字节（64 KiB） | 超限直接拒收 |
 | 最大并发客户端 | `8` | 满载时新连接返回 HTTP `503` |
-| 单客户端下行缓冲 | `64` 条 | 弱网阻塞时自动丢弃最旧状态帧，防止内存膨胀 |
+| 单客户端下行缓冲 | 控制/状态队列 `64` 条 + 遥测单槽最新覆盖 | 弱网阻塞时遥测自动覆盖旧帧，永不挤丢 `ack`/`pong`/`status` |
 | 协议层心跳 | WebSocket Ping/Pong + 应用层 `ping`/`pong` | 船端自动响应 RFC 6455 Ping 帧，并支持 JSON `type: "ping"` |
 
 ### 1.2 鉴权方式
@@ -266,7 +266,98 @@
 
 > UI 额外联动建议：
 > - 当 `home_available == false` 时，将“默认返航(`rtl_home`)”置灰并提示“等待飞控上报 Home 点”；
-> - 当 `fcu_bridge_state == "FAILSAFE"` 时，在顶部弹出醒目安全告警横幅（详细原因可另行遥测 `/usv/fcu_bridge/status`）。
+> - 当 `fcu_bridge_state == "FAILSAFE"` 时，在顶部弹出醒目安全告警横幅（详细原因可直接读取 `telemetry.safety.reasons` 或本地 `/usv/fcu_bridge/status`）。
+
+---
+
+### 3.3 实时遥测广播（`type: "telemetry"`）
+
+船端默认以 **5 Hz**（可通过 `telemetry_rate_hz` 在 `0.5..20.0 Hz` 配置，`0.0` 关闭）向所有已鉴权客户端广播综合遥测，取代原有的 MAVROS UDP 通道。在 5G 弱网下采用“控制队列优先 + 单槽最新遥测覆盖”策略，保证遥测不会挤掉 `ack`/`status`，且网络恢复后立即推送最新船位。
+
+```json
+{
+  "type": "telemetry",
+  "version": 1,
+  "seq": 1024,
+  "stamp_ms": 1765248601250,
+  "fcu": {
+    "connected": true,
+    "armed": true,
+    "mode": "GUIDED",
+    "guided": true,
+    "manual_input": false,
+    "system_status": 4,
+    "age_s": 0.12
+  },
+  "position": {
+    "lat": 30.8899123,
+    "lon": 121.8929456,
+    "alt_m": 2.45,
+    "east_m": 13.92,
+    "north_m": 6.93,
+    "source": "gnss",
+    "age_s": 0.05
+  },
+  "gnss": {
+    "fix_type": 6,
+    "satellites": 18,
+    "hdop": 0.65,
+    "age_s": 0.18
+  },
+  "attitude": {
+    "heading_deg": 84.3,
+    "yaw_rad": 0.0995,
+    "roll_deg": 1.2,
+    "pitch_deg": -0.5,
+    "age_s": 0.05
+  },
+  "velocity": {
+    "ground_speed_mps": 0.78,
+    "surge_mps": 0.77,
+    "sway_mps": -0.04,
+    "yaw_rate_radps": 0.03,
+    "course_deg": 87.3,
+    "age_s": 0.05
+  },
+  "battery": {
+    "voltage_v": 26.82,
+    "current_a": -12.4,
+    "remaining_pct": 74.0,
+    "cells": 7,
+    "low_v": 25.2,
+    "critical_v": 24.5,
+    "age_s": 0.21
+  },
+  "home": {
+    "available": true,
+    "lat": 30.8898500,
+    "lon": 121.8928000,
+    "distance_m": 15.55
+  },
+  "safety": {
+    "bridge_state": "ACTIVE",
+    "reasons": [],
+    "estop_active": false,
+    "geofence_radius_m": 200.0
+  }
+}
+```
+
+#### 遥测字段说明（所有缺失、超时或传感器未提供的数值均为 `null`）
+
+| 分组 | 字段 | 单位 / 约定 | 说明 |
+| --- | --- | --- | --- |
+| 顶层 | `seq` / `stamp_ms` | 递增序号 / Unix ms | 船端广播序号与系统时间戳（用于上位机绘图与丢包检测） |
+| `fcu` | `connected` / `armed` / `mode` / `guided` / `manual_input` / `system_status` / `age_s` | `bool` / `string` / `s` | 来自 `/mavros/state`；`mode` 如 `"GUIDED"`、`"MANUAL"`、`"HOLD"`；未收到状态时 `age_s` 为 `null` |
+| `position` | `lat` / `lon` / `alt_m` / `east_m` / `north_m` / `source` / `age_s` | WGS84 度 / m / ENU m | 优先取 `/mavros/global_position/global`（`source: "gnss"`）；GNSS 缺失或超时（默认 `3.0 s`）时自动由 `gp_origin` + `map` ENU 反投影回退（`source: "local_projected"`）；均不可用时 `source: "none"` |
+| `gnss` | `fix_type` / `satellites` / `hdop` / `age_s` | 枚举 / 颗 / 无量纲 | 来自 `/mavros/gpsstatus/gps1/raw`；`fix_type`: `0`=无GPS、`1`=无定位、`2`=2D、`3`=3D、`4`=DGPS、`5`=RTK Float、`6`=RTK Fixed |
+| `attitude` | `heading_deg` / `yaw_rad` / `roll_deg` / `pitch_deg` / `age_s` | 度 / rad | 来自 `/odom`（`map` ENU）。`heading_deg ∈ [0, 360)` 为**地理真北顺时针航向**（北=0°、东=90°、南=180°、西=270°），与上行 `heading_hold` 定义严格一致 |
+| `velocity` | `ground_speed_mps` / `surge_mps` / `sway_mps` / `yaw_rate_radps` / `course_deg` / `age_s` | m/s / rad/s / 度 | 来自 `/odom`（`child_frame_id=base_link` FLU）：`surge_mps` 为艇体前向速度，`sway_mps` 为左向侧移速度，`yaw_rate_radps` 为左转为正角速度；`course_deg` 在对地速度 `> 0.05 m/s` 时给出真北顺时针航迹角，低速时为 `null` |
+| `battery` | `voltage_v` / `current_a` / `remaining_pct` / `cells` / `low_v` / `critical_v` / `age_s` | V / A / % / 节 | 7S LiPo 电池（取消外置 WeAct 电流计，由飞控电流板经 `/mavros/battery` 统一监测整船电压与整船电流；自动过滤 MAVLink `65.535 V` 无效占位值；飞控未报百分比时按 7S `24.5–29.0 V` 线性估算；下发 `low_v=25.2`/`critical_v=24.5` 供 UI 直接着色） |
+| `home` | `available` / `lat` / `lon` / `distance_m` | `bool` / WGS84 / m | 来自 `/mavros/home_position/home` 与桥接距离（便于上位机绘制 Home 图标与围栏半径） |
+| `safety` | `bridge_state` / `reasons` / `estop_active` / `geofence_radius_m` | 枚举 / 数组 / m | 汇总 `/usv/fcu_bridge/status` 告警原因（如 `low_battery`、`critical_battery`、`geofence_breach`、`fcu_mode_mismatch`、`odom_timeout`）、软件急停状态与地理围栏半径 |
+
+> 上位机断流检测建议：检查各分组的 `age_s`（例如 `fcu.age_s > 3.0` 或 `position.age_s > 1.5`）及整体 WebSocket 心跳超时，触发灰显或离线告警。
 
 ---
 
@@ -353,9 +444,10 @@
 
 ```javascript
 class UsvMissionClient {
-  constructor(host, token, onStatus) {
+  constructor(host, token, onStatus, onTelemetry) {
     this.url = `ws://${host}:8765/ws/mission?token=${encodeURIComponent(token)}`;
     this.onStatus = onStatus;
+    this.onTelemetry = onTelemetry;
     this.seq = 1;
     this.pendingAcks = new Map();
     this.connect();
@@ -373,6 +465,8 @@ class UsvMissionClient {
         }
       } else if (msg.type === 'status' && this.onStatus) {
         this.onStatus(msg);
+      } else if (msg.type === 'telemetry' && this.onTelemetry) {
+        this.onTelemetry(msg);
       }
     };
     this.ws.onclose = () => setTimeout(() => this.connect(), 2000);
@@ -422,7 +516,11 @@ ws->sendTextMessage(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::C
 ```bash
 export USV_MISSION_WS_TOKEN="<部署环境共享令牌>"
 
-# 下发任务并实时监听状态
+# 仅监听 5 Hz 实时遥测流
+/usr/bin/python3 scripts/gcs_ws_mission.py \
+  --url ws://<船端5G_IP>:8765/ws/mission --watch --watch-filter telemetry
+
+# 下发任务并实时监听状态与遥测
 /usr/bin/python3 scripts/gcs_ws_mission.py \
   --url ws://<船端5G_IP>:8765/ws/mission \
   --mission-file my_mission.json --watch
@@ -447,6 +545,7 @@ export USV_MISSION_WS_TOKEN="<部署环境共享令牌>"
 | Service | `/mission_adapter/submit_json` | `usv_mission_adapter/srv/SubmitMissionJson` | 同步提交 JSON（请求 `json_payload`，返回 `accepted` + `ack_json`） |
 | Topic | `/usv/mission/status` | `usv_mission_adapter/msg/MissionStatus` | 结构化任务状态（`TRANSIENT_LOCAL`） |
 | Topic | `/usv/mission_adapter/status` | `std_msgs/msg/String` | 与 WebSocket `status` 完全一致的 JSON 字符串 |
+| Topic | `/usv/telemetry` | `std_msgs/msg/String` | 与 WebSocket `telemetry` 完全一致的 JSON 字符串（默认 5 Hz） |
 | Topic | `/usv/mission/waypoints_local` | `nav_msgs/msg/Path` | 投影后的 `map` ENU 局部航点路径（RViz 可视化用） |
 | Topic | `/usv/fcu_bridge/status` | `std_msgs/msg/String` | 飞控桥接安全状态（`ACTIVE`/`STANDBY`/`FAILSAFE` 与 `reasons`） |
 
@@ -458,7 +557,9 @@ ros2 launch usv_nav2_bringup real_orin.launch.py \
   mission_source:=both \
   enable_ws_gateway:=true \
   ws_bind_address:=0.0.0.0 \
-  ws_port:=8765
+  ws_port:=8765 \
+  enable_telemetry:=true \
+  telemetry_rate_hz:=5.0
 ```
 
 > 兼容说明：`mission_source:=both` 同时支持 5G WebSocket JSON 与旧数传 Mission Planner MAVLink 航点；若现场只允许 5G JSON 下发，可改为 `mission_source:=json`。

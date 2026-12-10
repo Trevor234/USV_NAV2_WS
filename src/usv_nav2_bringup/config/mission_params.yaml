@@ -9,6 +9,11 @@ mission_adapter:
     ws_port: 8765
     ws_path: "/ws/mission"
     ws_auth_token_env: "USV_MISSION_WS_TOKEN"
+    enable_telemetry: true
+    telemetry_rate_hz: 5.0
+    telemetry_stale_timeout_s: 3.0
+    battery_cells: 7
+    battery_full_v: 29.0
     max_payload_bytes: 65536
     max_waypoints: 200
     default_hold_radius_m: 2.5

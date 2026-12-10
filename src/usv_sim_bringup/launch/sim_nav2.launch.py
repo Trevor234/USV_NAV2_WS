@@ -64,7 +64,8 @@ def launch_sim(context):
             parameters=[sim_time, {'backend': LaunchConfiguration('perception_backend')}],
         ),
     ]
-    if LaunchConfiguration('start_navigation').perform(context) == 'true':
+    start_navigation = LaunchConfiguration('start_navigation').perform(context)
+    if start_navigation == 'true':
         if model == 'fossen_3dof':
             actions.append(Node(
                 package='usv_sim_bringup', executable='sim_mppi_thrust.py', output='screen',
@@ -93,10 +94,29 @@ def launch_sim(context):
             'mppi_motion_model': model,
             'mppi_backend': LaunchConfiguration('mppi_backend'),
         }))
+    if LaunchConfiguration('enable_rosbag').perform(context) == 'true':
+        metadata = {
+            'launch_profile': 'sim_nav2',
+            'controller_id': controller,
+            'planner_id': LaunchConfiguration('planner_id').perform(context),
+            'mppi_motion_model': model,
+            'start_navigation': start_navigation,
+        }
+        arguments = (
+            'rosbag_dir', 'rosbag_prefix', 'rosbag_name', 'rosbag_profile', 'rosbag_storage',
+            'rosbag_preset', 'rosbag_max_size_mb', 'rosbag_max_duration_s', 'rosbag_min_free_gb',
+            'rosbag_start_paused', 'rosbag_config_file',
+        )
+        actions.append(include('usv_nav2_bringup', 'rosbag_record.launch.py', {
+            **{name: LaunchConfiguration(name) for name in arguments},
+            'use_sim_time': 'true',
+            'rosbag_custom_data': ','.join(f'{key}={value}' for key, value in metadata.items()),
+        }))
     return actions
 
 
 def generate_launch_description():
+    config = Path(get_package_share_directory('usv_nav2_bringup')) / 'config'
     return LaunchDescription([
         DeclareLaunchArgument('headless', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('planner_id', default_value='HybridAStar',
@@ -111,5 +131,23 @@ def generate_launch_description():
                               choices=['auto', 'cuda', 'cpu']),
         DeclareLaunchArgument('vehicle_params', default_value=''),
         DeclareLaunchArgument('start_navigation', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('enable_rosbag', default_value='false', choices=['false', 'true']),
+        DeclareLaunchArgument('rosbag_dir', default_value=''),
+        DeclareLaunchArgument('rosbag_prefix', default_value='sim_nav2'),
+        DeclareLaunchArgument('rosbag_name', default_value=''),
+        DeclareLaunchArgument('rosbag_profile', default_value='full', choices=['full', 'light', 'all']),
+        DeclareLaunchArgument('rosbag_storage', default_value='', choices=['', 'mcap', 'sqlite3'],
+                              description='Empty uses rosbag_record.yaml (shipped default mcap)'),
+        DeclareLaunchArgument('rosbag_preset', default_value='',
+                              choices=['', 'zstd_fast', 'fastwrite', 'zstd_small', 'none'],
+                              description='Empty uses rosbag_record.yaml (shipped default zstd_fast)'),
+        DeclareLaunchArgument('rosbag_max_size_mb', default_value='',
+                              description='Empty uses rosbag_record.yaml (shipped default 1024 MiB)'),
+        DeclareLaunchArgument('rosbag_max_duration_s', default_value='',
+                              description='Empty uses rosbag_record.yaml (shipped default 600 s)'),
+        DeclareLaunchArgument('rosbag_min_free_gb', default_value='',
+                              description='Empty uses rosbag_record.yaml (shipped default 2.0 GiB)'),
+        DeclareLaunchArgument('rosbag_start_paused', default_value='false', choices=['false', 'true']),
+        DeclareLaunchArgument('rosbag_config_file', default_value=str(config / 'rosbag_record.yaml')),
         OpaqueFunction(function=launch_sim),
     ])

@@ -47,7 +47,7 @@ SCENARIOS = (
     'SIGKILL controller_server',
     '200 m 地理围栏',
     'GUIDED → HOLD',
-    '10.4 V 低电与 9.8 V 临界低电',
+    '24.4 V 低电与 23.0 V 临界低电',
     'MANUAL RC 覆写与释放',
 )
 
@@ -107,7 +107,7 @@ class Rover:
         self.max_thrust = vehicle['thruster']['T_max_forward']
         self.tau_u = vehicle['kinematic_limits']['tau_u']
         self.tau_r = vehicle['kinematic_limits']['tau_r']
-        self.voltage = 12.2
+        self.voltage = 26.8
         self.x = self.y = self.yaw = self.u = self.r = 0.0
         self.started = self.last_step = NOW()
         self.heartbeat_due = self.odom_due = self.battery_due = self.origin_due = self.started
@@ -154,15 +154,31 @@ class Rover:
         self.link.mav.gps_global_origin_send(*coordinate(0, 0), 0, self.boot_ms * 1000)
         self.origin_due = NOW() + 1.0
 
+    def set_mission(self, points):
+        self.mission = [(MAV.MAV_CMD_NAV_WAYPOINT, *coordinate(0.0, 0.0))] + [
+            (MAV.MAV_CMD_NAV_WAYPOINT, *coordinate(*point)) for point in points
+        ]
+        self.mission_writes += 1
+
+    def clear_mission(self):
+        self.mission = []
+        self.mission_writes += 1
+
     def local_position(self):
         boot = self.boot_ms
         ned_yaw = math.remainder(math.pi / 2.0 - self.yaw, 2.0 * math.pi)
         self.link.mav.raw_imu_send(boot * 1000, 0, 0, -1000, 0, 0, round(-self.r * 1000), 0, 0, 0)
         self.link.mav.attitude_send(boot, 0.0, 0.0, ned_yaw, 0.0, 0.0, -self.r)
         if self.odom_enabled:
-            self.link.mav.local_position_ned_send(
-                boot, self.y, self.x, 0.0, self.u * math.sin(self.yaw),
-                self.u * math.cos(self.yaw), 0.0)
+            vn = self.u * math.sin(self.yaw)
+            ve = self.u * math.cos(self.yaw)
+            self.link.mav.local_position_ned_send(boot, self.y, self.x, 0.0, vn, ve, 0.0)
+            lat, lon = coordinate(self.x, self.y)
+            hdg_cdeg = round((math.degrees(math.pi / 2.0 - self.yaw) % 360.0) * 100.0) % 36000
+            self.link.mav.global_position_int_send(
+                boot, lat, lon, 1500, 0, round(vn * 100.0), round(ve * 100.0), 0, hdg_cdeg)
+            self.link.mav.gps_raw_int_send(
+                boot * 1000, 6, lat, lon, 1500, 65, 100, round(abs(self.u) * 100.0), hdg_cdeg, 18)
             self.odom_sent = NOW()
 
     def receive(self, message, now):
@@ -280,38 +296,6 @@ class Rover:
             self.local_position()
 
 
-class GroundStation:
-    def __init__(self, port):
-        self.link = mavutil.mavlink_connection(
-            f'udpout:127.0.0.1:{port}', source_system=254, source_component=190)
-        self.pending = []
-        self.acks = 0
-
-    def heartbeat(self):
-        self.link.mav.heartbeat_send(
-            MAV.MAV_TYPE_GCS, MAV.MAV_AUTOPILOT_INVALID, 0, 0, MAV.MAV_STATE_ACTIVE)
-
-    def upload(self, points):
-        self.pending = [coordinate(0.0, 0.0)] + [coordinate(*point) for point in points]
-        self.link.mav.mission_count_send(1, 1, len(self.pending))
-
-    def clear(self):
-        self.link.mav.mission_clear_all_send(1, 1)
-
-    def pump(self):
-        while message := self.link.recv_match(blocking=False):
-            if message.get_srcSystem() != 1 or getattr(message, 'target_system', None) != 254:
-                continue
-            if message.get_type() == 'MISSION_REQUEST_INT':
-                lat, lon = self.pending[message.seq]
-                self.link.mav.mission_item_int_send(
-                    1, 1, message.seq, MAV.MAV_FRAME_GLOBAL_RELATIVE_ALT, MAV.MAV_CMD_NAV_WAYPOINT,
-                    int(message.seq == 0), 1, 0.0, 0.0, 0.0, 0.0, lat, lon, 0.0)
-            elif message.get_type() == 'MISSION_ACK':
-                check(message.type == MAV.MAV_MISSION_ACCEPTED, f'GCS mission rejected: {message}')
-                self.acks += 1
-
-
 class Launch:
     def __init__(self, command, env, log):
         self.log = log
@@ -376,12 +360,9 @@ class Run:
         self.thrust = None
         self.vehicle = yaml.safe_load(vehicle_file.read_text(encoding='utf-8'))
         self.rover = Rover(self.vehicle, MANUAL if scenario == 9 else GUIDED)
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.bind(('127.0.0.1', 0))
-            port = sock.getsockname()[1]
-        self.gcs = GroundStation(port)
-        self.gcs.link.port.bind(('127.0.0.1', 0))
-        gcs_port = self.gcs.link.port.getsockname()[1]
+            ws_port = sock.getsockname()[1]
         qos = QoSProfile(depth=5, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.subs = [
             node.create_subscription(String, '/usv/fcu_bridge/status', self.bridge_status, qos),
@@ -393,7 +374,7 @@ class Run:
         launch_args = [
             'ros2', 'launch', 'usv_nav2_bringup', 'sitl_nav2.launch.py',
             f'fcu_url:=tcp://127.0.0.1:{self.rover.port}',
-            f'gcs_url:=udp://127.0.0.1:{port}@127.0.0.1:{gcs_port}',
+            f'ws_port:={ws_port}',
             f'params_file:={profile}', f'vehicle_params:={vehicle_file}',
         ]
         if scenario == 9:
@@ -422,7 +403,6 @@ class Run:
 
     def pump(self):
         self.rover.pump()
-        self.gcs.pump()
         if self.thrust is not None and NOW() >= self.next_thrust:
             message = Vector3Stamped()
             message.header.stamp = self.node.get_clock().now().to_msg()
@@ -459,18 +439,13 @@ class Run:
             self.node.destroy_client(client)
 
     def upload(self, points):
-        acks = self.gcs.acks
-        self.gcs.heartbeat()
         start = NOW()
-        self.gcs.upload(points)
-        self.wait('GCS received MISSION_ACK for uploaded waypoints', lambda: self.gcs.acks > acks)
+        self.rover.set_mission(points)
         return start
 
     def clear(self):
-        acks = self.gcs.acks
         start = NOW()
-        self.gcs.clear()
-        self.wait('GCS received MISSION_ACK for MISSION_CLEAR_ALL', lambda: self.gcs.acks > acks)
+        self.rover.clear_mission()
         return start
 
     def start_navigation(self, points):
@@ -524,7 +499,6 @@ class Run:
             self.process.stop(lambda: rclpy.spin_once(self.node, timeout_sec=0.01))
         finally:
             self.rover.close()
-            self.gcs.link.close()
             self.node.destroy_publisher(self.thrust_pub)
             for sub in self.subs:
                 self.node.destroy_subscription(sub)
@@ -717,18 +691,18 @@ def set_voltage(run, voltage):
 
 def battery_fault(run):
     start_moving(run)
-    low = set_voltage(run, 10.4)
+    low = set_voltage(run, 24.4)
     warn_time = run.status_after(low, 'low_battery', 'ACTIVE')
     measured_low = run.status['battery_v']
-    check(abs(measured_low - 10.4) < 0.01, f'wrong low voltage: {measured_low}')
+    check(abs(measured_low - 24.4) < 0.01, f'wrong low voltage: {measured_low}')
     run.hold(0.3)
     moving = [p for p in run.rover.velocity if p.time >= warn_time]
     check(len(moving) >= 4 and all(p.message.vx > 0.1 for p in moving),
           'low-battery warning interrupted authorized navigation')
-    critical = set_voltage(run, 9.8)
+    critical = set_voltage(run, 23.0)
     critical_time = run.status_after(critical, 'critical_battery', 'FAILSAFE')
     measured_critical = run.status['battery_v']
-    check(abs(measured_critical - 9.8) < 0.01, f'wrong critical voltage: {measured_critical}')
+    check(abs(measured_critical - 23.0) < 0.01, f'wrong critical voltage: {measured_critical}')
     stop, frames = run.check_stop(critical)
     return (f'低电告警 {ms(warn_time - low):.1f}，'
             f'临界故障 {ms(critical_time - critical):.1f}，归零 {stop:.1f}',
@@ -782,7 +756,7 @@ def manual_rc(run):
     release_mode, mode_frames = run.check_stop(hold, release=True)
     manual = change_mode(run, MANUAL)
     active_rc(manual)
-    critical = set_voltage(run, 9.8)
+    critical = set_voltage(run, 23.0)
     fault_time = run.status_after(critical, 'critical_battery', 'FAILSAFE')
     release_fault, fault_frames = run.check_stop(critical, release=True)
     ch1, _, ch3, *_ = packet.channels()
@@ -834,8 +808,8 @@ def write_report(path, results, logs, started, domain):
         f'pymavlink {version("pymavlink")}。',
         '',
         '实际运行 `mavros_node`、USV Nav2 栈、任务适配器和 FCU 桥接节点。回环 TCP 上的 Python 船模'
-        '提供 MAVLink v2 FCU 端点并根据实际收到的速度指令推进动力学。回环 UDP 上的 GCS 端点'
-        '通过 Mission Planner 兼容的 MAVLink 任务协议上传或清空任务。',
+        '提供 MAVLink v2 FCU 端点并根据实际收到的速度指令推进动力学，直接在 FCU 侧更新或清空任务'
+        '（不再使用 MAVROS UDP `gcs_url` 转发），由 MAVROS 自动拉取航点并闭环导航。',
         '',
         '所有时延采用同一进程的单调时钟，从对应注入、航点上传或任务清空发出起算。'
         '归零和释放以持续安全序列的首个 MAVLink 帧计时，随后观察至少 650 ms 的连续安全输出。'

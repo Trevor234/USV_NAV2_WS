@@ -1,8 +1,8 @@
 # MAVROS 2.14 separates the launcher node, the UAS, and the plugin nodes.
+# GCS UDP forwarding (gcs_url) is intentionally removed; remote telemetry uses 5G WebSocket.
 /mavros_node:
   ros__parameters:
     fcu_url: "/dev/usv-fcu:921600"
-    gcs_url: ""
     tgt_system: 1
     tgt_component: 1
 

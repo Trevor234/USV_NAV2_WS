@@ -17,3 +17,4 @@ lidar_project/**/*.pcd
 lidar_project/**/*.las
 lidar_project/src/point_lio_ros2/image/
 lidar_project.tar
+bags/

@@ -18,8 +18,8 @@ struct SafetyConfig
   double geofence_center_y{0.0};
   double geofence_radius{200.0};
   double max_speed_mps{3.0};
-  double low_battery_v{10.5};
-  double critical_battery_v{10.0};
+  double low_battery_v{25.2};
+  double critical_battery_v{24.5};
   double battery_timeout_s{3.0};
   double hold_timeout_s{1.0};
   bool require_battery{false};

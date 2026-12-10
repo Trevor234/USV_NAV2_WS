@@ -1,3 +1,5 @@
+from csv import writer
+from io import StringIO
 from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
@@ -109,6 +111,8 @@ def configure(context):
         'enable_ws_gateway': arg('enable_ws_gateway') == 'true',
         'ws_bind_address': arg('ws_bind_address'),
         'ws_port': int(arg('ws_port')),
+        'enable_telemetry': arg('enable_telemetry') == 'true',
+        'telemetry_rate_hz': float(arg('telemetry_rate_hz')),
         'min_speed_mps': vehicle['cruise_safe_limits']['v_min'],
         'max_override_speed_mps': min(
             float(mission_defaults.get('max_override_speed_mps', 2.8)),
@@ -117,15 +121,18 @@ def configure(context):
         'geofence_center_x': safety['geofence_center_x'],
         'geofence_center_y': safety['geofence_center_y'],
         'geofence_radius': safety['geofence_radius'],
+        'battery_low_v': safety['low_battery_v'],
+        'battery_critical_v': safety['critical_battery_v'],
     })
 
     actions = [
         # Keep the internal ROS node names used in mavros_orin.yaml.
+        # MAVROS GCS UDP bridge is disabled; remote telemetry is served over 5G WebSocket.
         Node(
             package='mavros', executable='mavros_node', output='screen',
             parameters=[str(mavros_file), {
                 'fcu_url': arg('fcu_url') or mavros_transport['fcu_url'],
-                'gcs_url': arg('gcs_url'),
+                'gcs_url': '',
             }],
         ),
         GroupAction([
@@ -172,6 +179,32 @@ def configure(context):
             name='water_cloud_filter_node', output='screen',
             parameters=[lidar_params_file, {'backend': arg('perception_backend')}],
         ))
+    if arg('enable_rosbag') == 'true':
+        metadata = {
+            'launch_profile': arg('rosbag_prefix'),
+            'output_mode': mode,
+            'thrust_input_mode': input_mode,
+            'enable_lidar': arg('enable_lidar'),
+            'lidar_source': arg('lidar_source'),
+            'controller_id': controller,
+            'planner_id': arg('planner_id'),
+            'mppi_backend': arg('mppi_backend'),
+            'perception_backend': arg('perception_backend'),
+        }
+        metadata_csv = StringIO()
+        writer(metadata_csv).writerow(f'{key}={value}' for key, value in metadata.items())
+        actions.append(include(
+            'usv_nav2_bringup', 'rosbag_record.launch.py', use_sim_time='false',
+            rosbag_dir=arg('rosbag_dir'), rosbag_prefix=arg('rosbag_prefix'),
+            rosbag_name=arg('rosbag_name'), rosbag_profile=arg('rosbag_profile'),
+            rosbag_storage=arg('rosbag_storage'), rosbag_preset=arg('rosbag_preset'),
+            rosbag_max_size_mb=arg('rosbag_max_size_mb'),
+            rosbag_max_duration_s=arg('rosbag_max_duration_s'),
+            rosbag_min_free_gb=arg('rosbag_min_free_gb'),
+            rosbag_start_paused=arg('rosbag_start_paused'),
+            rosbag_config_file=arg('rosbag_config_file'),
+            rosbag_custom_data=metadata_csv.getvalue().rstrip('\r\n'),
+        ))
     return actions
 
 
@@ -181,7 +214,6 @@ def generate_launch_description():
         DeclareLaunchArgument('vehicle_params', default_value=str(config / 'usv_vehicle_params.yaml')),
         DeclareLaunchArgument('params_file', default_value=str(config / 'nav2_params_real_safe.yaml')),
         DeclareLaunchArgument('fcu_url', default_value=''),
-        DeclareLaunchArgument('gcs_url', default_value=''),
         DeclareLaunchArgument('enable_lidar', default_value='true', choices=['false', 'true']),
         DeclareLaunchArgument('lidar_source', default_value='unitree_l1',
                               choices=['unitree_l1', 'external']),
@@ -210,5 +242,26 @@ def generate_launch_description():
                               choices=['true', 'false']),
         DeclareLaunchArgument('ws_bind_address', default_value='0.0.0.0'),
         DeclareLaunchArgument('ws_port', default_value='8765'),
+        DeclareLaunchArgument('enable_telemetry', default_value='true',
+                              choices=['true', 'false']),
+        DeclareLaunchArgument('telemetry_rate_hz', default_value='5.0'),
+        DeclareLaunchArgument('enable_rosbag', default_value='false', choices=['false', 'true']),
+        DeclareLaunchArgument('rosbag_dir', default_value=''),
+        DeclareLaunchArgument('rosbag_prefix', default_value='real_orin'),
+        DeclareLaunchArgument('rosbag_name', default_value=''),
+        DeclareLaunchArgument('rosbag_profile', default_value='full', choices=['full', 'light', 'all']),
+        DeclareLaunchArgument('rosbag_storage', default_value='', choices=['', 'mcap', 'sqlite3'],
+                              description='Empty uses rosbag_record.yaml (shipped default mcap)'),
+        DeclareLaunchArgument('rosbag_preset', default_value='',
+                              choices=['', 'zstd_fast', 'fastwrite', 'zstd_small', 'none'],
+                              description='Empty uses rosbag_record.yaml (shipped default zstd_fast)'),
+        DeclareLaunchArgument('rosbag_max_size_mb', default_value='',
+                              description='Empty uses rosbag_record.yaml (shipped default 1024 MiB)'),
+        DeclareLaunchArgument('rosbag_max_duration_s', default_value='',
+                              description='Empty uses rosbag_record.yaml (shipped default 600 s)'),
+        DeclareLaunchArgument('rosbag_min_free_gb', default_value='',
+                              description='Empty uses rosbag_record.yaml (shipped default 2.0 GiB)'),
+        DeclareLaunchArgument('rosbag_start_paused', default_value='false', choices=['false', 'true']),
+        DeclareLaunchArgument('rosbag_config_file', default_value=str(config / 'rosbag_record.yaml')),
         OpaqueFunction(function=configure),
     ])
