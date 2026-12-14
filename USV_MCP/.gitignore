@@ -1,0 +1,73 @@
+# ROS/colcon generated artifacts
+build/
+install/
+log/
+**/build/
+**/install/
+**/log/
+
+# Runtime logs and telemetry
+logs/
+*.log
+*.tlog
+*.tlog.raw
+*.BIN
+*.bin
+*.ulg
+
+# Downloaded packages and local scratch files
+*.deb
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# C/C++ build artifacts
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+usv_mpc_ws/CMakeFiles/
+
+# Generated model validation artifacts
+usv_mpc_ws/artifacts/
+
+# Editors and local tooling
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Claude/local agent configuration
+.claude/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Experiment data, flight logs, and identification datasets
+data/
+tools/params_id/data/
+tools/params_id/data_parsed/
+tools/params_id/results/
+
+# Local agent plans
+.zcode/
+
+# Local migration backups (never commit)
+.local-backups/
+
+# ArduPilot local build/work tree (not part of USV release)
+ardurover-argus/
+ardupilot
+
+# Rosbag recordings and analysis output (not part of USV release)
+usv_vrx_logs

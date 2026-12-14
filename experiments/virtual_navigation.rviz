@@ -1,0 +1,60 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Global Options:
+    Fixed Frame: camera_init
+    Frame Rate: 20
+    Background Color: 40; 40; 40
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 1
+      Plane Cell Count: 60
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Virtual obstacle returns
+      Enabled: true
+      Topic:
+        Value: /usv/raw_obstacle_cloud
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+        Depth: 5
+      Size (m): 0.12
+      Style: Points
+      Color Transformer: FlatColor
+      Color: 255; 100; 80
+    - Class: rviz_default_plugins/Path
+      Name: Nav2 reference
+      Enabled: true
+      Topic:
+        Value: /path/reference
+      Color: 70; 220; 100
+      Line Style: Lines
+      Line Width: 0.08
+    - Class: rviz_default_plugins/Path
+      Name: MPC prediction
+      Enabled: true
+      Topic:
+        Value: /mpc/predicted_trajectory
+      Color: 80; 160; 255
+      Line Width: 0.06
+    - Class: rviz_default_plugins/Odometry
+      Name: Virtual boat
+      Enabled: true
+      Topic:
+        Value: /odometry/filtered
+      Keep: 1
+      Shape: Arrow
+      Position Tolerance: 0.05
+  Views:
+    Current:
+      Class: rviz_default_plugins/TopDownOrtho
+      Target Frame: camera_init
+      Scale: 25
+      X: 10
+      Y: 0
+Window Geometry:
+  Width: 1200
+  Height: 800

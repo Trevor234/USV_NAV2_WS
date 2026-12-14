@@ -1,0 +1,48 @@
+# MAVROS Configuration for USV MicoAir743
+#
+# Serial connection: FCU MAVLink port on Jetson Orin → /dev/ttyTHS1
+# Baud rate: 921600
+#
+# fcu_url: primary MAVLink link between Jetson Orin and flight controller
+# gcs_url: optional MAVLink forwarding endpoint for a ground station
+#          on the Raspberry Pi network
+#
+# Load only the plugins used by this workspace. This avoids a Jazzy MAVROS
+# topic type collision on /mavros/mavros/status from unrelated status plugins.
+
+/**:
+  ros__parameters:
+    fcu_url: "/dev/ttyTHS1:921600"
+    gcs_url: "tcp-l://:14550"
+    tgt_system: 1
+    tgt_component: 1
+    system_id: 255
+    component_id: 191
+    target_system_id: 1
+    target_component_id: 1
+    fcu_protocol: "v2.0"
+    use_comp_id_system_control: false
+
+    plugin_allowlist:
+      - "sys_status"
+      - "sys_time"
+      - "param"
+      - "local_position"
+      - "imu"
+      - "rc_io"
+      - "setpoint_velocity"
+      - "command"
+      - "global_position"
+      - "gps_status"
+      - "gps_rtk"
+      - "waypoint"
+    plugin_denylist:
+      # MAVROS uses allowlist entries as exceptions to this denylist.
+      # A nonmatching denylist would leave every plugin enabled.
+      - "*"
+
+# The fused EKF owns base_link; MAVROS must not publish a competing parent.
+/mavros/local_position:
+  ros__parameters:
+    tf.send: false
+

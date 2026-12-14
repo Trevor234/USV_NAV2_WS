@@ -1,0 +1,91 @@
+defaults:
+  default_dir: "~/usv_nav2_bags"
+  node_name: usv_bag_recorder
+  storage_id: mcap
+  storage_preset_profile: zstd_fast
+  max_bagfile_size_mb: 1024
+  max_bagfile_duration_s: 600
+  max_cache_size_bytes: 16777216
+  min_free_gb: 2.0
+  topic_polling_interval_ms: 200
+
+topic_groups:
+  fcu_mavros:
+    - '^/mavros/.*'
+  localization_tf:
+    - '^/(gps|point_lio|odometry)/.*'
+    - '^/aft_mapped_to_init$'
+    - '^/(tf|tf_static|odom|robot_description)$'
+    - '^/usv/localization_status$'
+  lidar_raw:
+    - '^/unilidar/.*'
+    - '^/cloud_registered.*'
+    - '^/lidar/.*'
+    - '^/usv/lidar_status$'
+  perception:
+    - '^/usv/.*cloud$'
+    - '^/perception/.*'
+  control_chain:
+    - '^/(mpc|usv/rolling)/.*'
+    - '^/cmd_vel($|_nav$|_smoothed$)'
+    - '^/speed_limit$'
+    - '^/usv/(mppi_thrust|thrust/.*|fcu_bridge/.*)$'
+    - '^/mppi/.*'
+  nav2_planning_bt:
+    - '^/(plan|plan_smoothed|local_plan|received_global_plan|transformed_global_plan)$'
+    - '^/path/.*'
+    - '^/(planner_selector|controller_selector|goal_checker_selector)$'
+    - '^/behavior_tree_log$'
+    - '^/(collision_monitor_state|slowdown_polygon|stop_polygon)$'
+    - '^/(goal_pose|initialpose)$'
+    - '^/.*/transition_event$'
+    - '^/(unsmoothed_plan|optimal_trajectory|lookahead_point|lookahead_collision_arc|carrot_arc)$'
+  nav2_costmaps:
+    - '^/(local_costmap|global_costmap)/.*'
+  mission_telemetry:
+    - '^/(mission/route|target/.*|goal_poses|plan_geodetic.*|cancel_navigation|usv/goal_status)$'
+    - '^/usv/(mission/.*|mission_adapter/.*|telemetry)$'
+  diagnostics_logs:
+    - '^/(rosout|diagnostics|diagnostics_agg)$'
+  simulation:
+    - '^/(clock|sim/.*)$'
+
+always_exclude:
+  - '^/parameter_events$'
+  - '^/events/write_split$'
+
+profiles:
+  full:
+    all_topics: false
+    include_groups:
+      - fcu_mavros
+      - localization_tf
+      - lidar_raw
+      - perception
+      - control_chain
+      - nav2_planning_bt
+      - nav2_costmaps
+      - mission_telemetry
+      - diagnostics_logs
+      - simulation
+    extra_exclude: []
+  light:
+    all_topics: false
+    include_groups:
+      - fcu_mavros
+      - localization_tf
+      - lidar_raw
+      - perception
+      - control_chain
+      - nav2_planning_bt
+      - nav2_costmaps
+      - mission_telemetry
+      - diagnostics_logs
+      - simulation
+    extra_exclude:
+      - '^/(lidar/points|unilidar/cloud|cloud_registered.*|usv/.*cloud)$'
+      - '^/(local_costmap|global_costmap)/(costmap|obstacle_layer|inflation_layer)(_raw)?(_updates)?$'
+  all:
+    all_topics: true
+    include_groups: []
+    extra_exclude: []

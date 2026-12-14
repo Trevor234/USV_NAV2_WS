@@ -1,20 +1,76 @@
+# === 构建产物 ===
 build/
 install/
 log/
-.pytest_cache/
-__pycache__/
-*.bag
-*.mcap
-*.db3
-.local-backups/
-*ntrip_params.yaml
-*.secret*
+Log/
+
+# === 运行产物 ===
+.usv_logs/
+.usv_pids
+.manual_logs/
+
+# === 前端 ===
+Vue/node_modules/
+Vue/dist/
+
+# === 编辑器 / IDE ===
 .vscode/
-lidar_project/src/vrx/
-lidar_project/src/OrbbecSDK_ROS2/
-lidar_project/**/PCD/
-lidar_project/**/*.pcd
-lidar_project/**/*.las
-lidar_project/src/point_lio_ros2/image/
-lidar_project.tar
-bags/
+.idea/
+*.swp
+*.swo
+
+# === Python ===
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+
+# === 其它 ===
+*.gv
+*.pdf
+data/
+
+# === 点云数据产物（超大文件，不进版本库）===
+*.pcd
+*.las
+
+# === 与本项目无关的游离文件 ===
+# "鹈鹕骑自行车" 演示页，误放进仓库，与 USV 项目无关。
+# 保留在工作目录，但不纳入版本控制。
+pelican_bicycle.html
+TestAI/
+
+# === 三维重建会话产物（每次不同，且体积大）===
+reconstruction_output/
+
+# 本机推理环境、训练权重和录制数据
+usv/usv-env/
+.venv/
+.venv_*/
+*.pt
+*.pth
+*.engine
+*.onnx
+*.[mM][pP]4
+*.avi
+*.mov
+*.mcap
+*.bag
+*.db3
+*.db3-wal
+*.db3-shm
+*.laz
+*.sqlite3
+
+# 可重新生成的 SDK 示例以及超出上传限额的展示网格
+/src/unitree_lidar_sdk/bin/
+/src/OrbbecSDK_ROS2/orbbec_description/meshes/AstraPlus.stl
+
+# 本机连接配置和含订阅信息的个人笔记
+.env
+*.ovpn
+*.key
+*.pem
+ntrip_params.yaml
+/USV_MCP/usv_mpc_ws/other/1.md

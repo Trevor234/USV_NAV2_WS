@@ -1,6 +1,0 @@
-# Install only on the hardware using this UART. Select exactly one FCU rule.
-SUBSYSTEM=="tty", KERNEL=="ttyTHS1", MODE="0660", GROUP="dialout", SYMLINK+="usv-fcu"
-
-# USB-serial alternative: disable the UART rule above and replace the placeholders.
-# For identical adapters, add ATTRS{serial}=="SERIAL" using the FCU adapter's serial.
-# SUBSYSTEM=="tty", KERNEL=="ttyUSB[0-9]*|ttyACM[0-9]*", ATTRS{idVendor}=="vvvv", ATTRS{idProduct}=="pppp", MODE="0660", GROUP="dialout", SYMLINK+="usv-fcu"

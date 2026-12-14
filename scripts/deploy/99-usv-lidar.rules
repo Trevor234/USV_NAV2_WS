@@ -1,5 +1,0 @@
-# Verify the vessel's Unitree L1 USB-serial adapter before enabling this rule:
-# udevadm info --attribute-walk --name=/dev/ttyUSB0
-# Use VID, PID and serial from the same USB parent. Enable only the matching line.
-# Match the adapter by serial to keep it distinct from a USB FCU if tty numbers change.
-# SUBSYSTEM=="tty", KERNEL=="ttyUSB[0-9]*|ttyACM[0-9]*", ATTRS{idVendor}=="vvvv", ATTRS{idProduct}=="pppp", ATTRS{serial}=="SERIAL", MODE="0660", GROUP="dialout", SYMLINK+="usv-lidar"

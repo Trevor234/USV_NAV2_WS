@@ -1,0 +1,137 @@
+(usv-env) jetson@localhost:~/usv$ bash export_engines.sh 960
+>> Exporting DETECT  (detect.pt)  imgsz=960  FP16
+/home/jetson/usv-env/lib/python3.12/site-packages/matplotlib/projections/__init__.py:63: UserWarning: Unable to import Axes3D. This may be due to multiple versions of Matplotlib being installed (e.g. as a system package and as a pip package). As a result, the 3D projection is not available.
+  warnings.warn("Unable to import Axes3D. This may be due to multiple versions of "
+/home/jetson/usv-env/lib/python3.12/site-packages/torch/cuda/__init__.py:384: UserWarning: Found GPU0 Orin which is of compute capability (CC) 8.7.
+The following list shows the CCs this version of PyTorch was built for and the hardware CCs it supports:
+- 8.0 which supports hardware CC >=8.0,<9.0 except {8.7}
+- 9.0 which supports hardware CC >=9.0,<10.0
+- 10.0 which supports hardware CC >=10.0,<11.0 except {10.1}
+- 11.0 which supports hardware CC >=11.0,<12.0
+- 12.0 which supports hardware CC >=12.0,<13.0
+  _warn_unsupported_code(d, device_cc, code_ccs)
+Ultralytics 8.4.67 🚀 Python-3.12.3 torch-2.12.0+cu132 CUDA:0 (Orin, 7546MiB)
+YOLO11s summary (fused): 101 layers, 9,413,187 parameters, 0 gradients, 21.3 GFLOPs
+
+PyTorch: starting from 'detect.pt' with input shape (1, 3, 960, 960) BCHW and output shape(s) (1, 5, 18900) (18.4 MB)
+requirements: Ultralytics requirements ['onnxruntime-gpu', 'onnxslim>=0.1.82'] not found, attempting AutoUpdate...
+WARNING ⚠️ Retry 1/2 failed: Command '"/home/jetson/usv-env/bin/python3" -m pip install --no-cache-dir "onnxruntime-gpu" "onnxslim>=0.1.82" ' returned non-zero exit status 1.
+WARNING ⚠️ Retry 2/2 failed: Command '"/home/jetson/usv-env/bin/python3" -m pip install --no-cache-dir "onnxruntime-gpu" "onnxslim>=0.1.82" ' returned non-zero exit status 1.
+WARNING ⚠️ requirements: ❌ Command '"/home/jetson/usv-env/bin/python3" -m pip install --no-cache-dir "onnxruntime-gpu" "onnxslim>=0.1.82" ' returned non-zero exit status 1.
+WARNING: Skipping /usr/lib/python3.12/dist-packages/pybind11-2.11.1.dist-info due to invalid metadata entry 'name'
+ERROR: Could not find a version that satisfies the requirement onnxruntime-gpu (from versions: none)
+ERROR: No matching distribution found for onnxruntime-gpu
+
+
+ONNX: starting export with onnx 1.21.0 opset 18...
+WARNING ⚠️ ONNX: simplifier failure: No module named 'onnxslim'
+ONNX: export success ✅ 8.2s, saved as 'detect.onnx' (36.3 MB)
+
+TensorRT: starting export with TensorRT 10.16.2.10...
+[06/15/2026-19:51:20] [TRT] [I] [MemUsageChange] Init CUDA: CPU +0, GPU +0, now: CPU 687, GPU 5210 (MiB)
+[06/15/2026-19:51:21] [TRT] [I] ----------------------------------------------------------------
+[06/15/2026-19:51:21] [TRT] [I] Input filename:   detect.onnx
+[06/15/2026-19:51:21] [TRT] [I] ONNX IR version:  0.0.8
+[06/15/2026-19:51:21] [TRT] [I] Opset version:    18
+[06/15/2026-19:51:21] [TRT] [I] Producer name:    pytorch
+[06/15/2026-19:51:21] [TRT] [I] Producer version: 2.12.0
+[06/15/2026-19:51:21] [TRT] [I] Domain:           
+[06/15/2026-19:51:21] [TRT] [I] Model version:    0
+[06/15/2026-19:51:21] [TRT] [I] Doc string:       
+[06/15/2026-19:51:21] [TRT] [I] ----------------------------------------------------------------
+TensorRT: input "images" with shape(1, 3, 960, 960) DataType.FLOAT
+TensorRT: output "output0" with shape(1, 5, 18900) DataType.FLOAT
+TensorRT: building FP16 engine as detect.engine
+[06/15/2026-19:51:22] [TRT] [I] [MemUsageChange] Init builder kernel library: CPU +199, GPU +178, now: CPU 1089, GPU 5539 (MiB)
+[06/15/2026-19:51:22] [TRT] [I] Local timing cache in use. Profiling results in this builder pass will not be stored.
+[06/15/2026-19:55:35] [TRT] [I] Compiler backend is used during engine build.
+[06/15/2026-19:58:54] [TRT] [I] Detected 1 inputs and 3 output network tensors.
+[06/15/2026-19:58:58] [TRT] [I] Total Host Persistent Memory: 547168 bytes
+[06/15/2026-19:58:58] [TRT] [I] Total Device Persistent Memory: 0 bytes
+[06/15/2026-19:58:58] [TRT] [I] Max Scratch Memory: 13421056 bytes
+[06/15/2026-19:58:58] [TRT] [I] [BlockAssignment] Started assigning block shifts. This will take 188 steps to complete.
+[06/15/2026-19:58:58] [TRT] [I] [BlockAssignment] Algorithm ShiftNTopDown took 23.918ms to assign 10 blocks to 188 nodes requiring 42854912 bytes.
+[06/15/2026-19:58:58] [TRT] [I] Total Activation Memory: 42854400 bytes
+[06/15/2026-19:58:58] [TRT] [I] Total Weights Memory: 19085058 bytes
+[06/15/2026-19:58:59] [TRT] [I] Compiler backend is used during engine execution.
+[06/15/2026-19:58:59] [TRT] [I] Engine generation completed in 456.764 seconds.
+[06/15/2026-19:58:59] [TRT] [I] [MemUsageStats] Peak memory usage of TRT CPU/GPU memory allocators: CPU 2 MiB, GPU 260 MiB
+TensorRT: export success ✅ 467.4s, saved as 'detect.engine' (21.0 MB)
+
+Export complete (469.6s)
+Results saved to /home/jetson/usv/detect.engine
+Predict:         yolo predict task=detect model=detect.engine imgsz=960 half
+Validate:        yolo val task=detect model=detect.engine imgsz=960 data=datasets\detect\modd2_detect.yaml half 
+Visualize:       https://netron.app
+💡 Learn more at https://docs.ultralytics.com/modes/export
+>> Exporting SEGMENT (segment.pt)  imgsz=960  FP16
+/home/jetson/usv-env/lib/python3.12/site-packages/matplotlib/projections/__init__.py:63: UserWarning: Unable to import Axes3D. This may be due to multiple versions of Matplotlib being installed (e.g. as a system package and as a pip package). As a result, the 3D projection is not available.
+  warnings.warn("Unable to import Axes3D. This may be due to multiple versions of "
+/home/jetson/usv-env/lib/python3.12/site-packages/torch/cuda/__init__.py:384: UserWarning: Found GPU0 Orin which is of compute capability (CC) 8.7.
+The following list shows the CCs this version of PyTorch was built for and the hardware CCs it supports:
+- 8.0 which supports hardware CC >=8.0,<9.0 except {8.7}
+- 9.0 which supports hardware CC >=9.0,<10.0
+- 10.0 which supports hardware CC >=10.0,<11.0 except {10.1}
+- 11.0 which supports hardware CC >=11.0,<12.0
+- 12.0 which supports hardware CC >=12.0,<13.0
+  _warn_unsupported_code(d, device_cc, code_ccs)
+Ultralytics 8.4.67 🚀 Python-3.12.3 torch-2.12.0+cu132 CUDA:0 (Orin, 7546MiB)
+YOLO11s-seg summary (fused): 114 layers, 10,067,203 parameters, 0 gradients, 32.8 GFLOPs
+
+PyTorch: starting from 'segment.pt' with input shape (1, 3, 960, 960) BCHW and output shape(s) ((1, 37, 18900), (1, 32, 240, 240)) (19.6 MB)
+requirements: Ultralytics requirements ['onnxruntime-gpu', 'onnxslim>=0.1.82'] not found, attempting AutoUpdate...
+WARNING ⚠️ Retry 1/2 failed: Command '"/home/jetson/usv-env/bin/python3" -m pip install --no-cache-dir "onnxruntime-gpu" "onnxslim>=0.1.82" ' returned non-zero exit status 1.
+WARNING ⚠️ Retry 2/2 failed: Command '"/home/jetson/usv-env/bin/python3" -m pip install --no-cache-dir "onnxruntime-gpu" "onnxslim>=0.1.82" ' returned non-zero exit status 1.
+WARNING ⚠️ requirements: ❌ Command '"/home/jetson/usv-env/bin/python3" -m pip install --no-cache-dir "onnxruntime-gpu" "onnxslim>=0.1.82" ' returned non-zero exit status 1.
+WARNING: Skipping /usr/lib/python3.12/dist-packages/pybind11-2.11.1.dist-info due to invalid metadata entry 'name'
+ERROR: Could not find a version that satisfies the requirement onnxruntime-gpu (from versions: none)
+ERROR: No matching distribution found for onnxruntime-gpu
+
+
+ONNX: starting export with onnx 1.21.0 opset 18...
+WARNING ⚠️ ONNX: simplifier failure: No module named 'onnxslim'
+ONNX: export success ✅ 8.7s, saved as 'segment.onnx' (38.8 MB)
+
+TensorRT: starting export with TensorRT 10.16.2.10...
+[06/15/2026-19:59:25] [TRT] [I] [MemUsageChange] Init CUDA: CPU +0, GPU +0, now: CPU 804, GPU 5407 (MiB)
+[06/15/2026-19:59:26] [TRT] [I] ----------------------------------------------------------------
+[06/15/2026-19:59:26] [TRT] [I] Input filename:   segment.onnx
+[06/15/2026-19:59:26] [TRT] [I] ONNX IR version:  0.0.8
+[06/15/2026-19:59:26] [TRT] [I] Opset version:    18
+[06/15/2026-19:59:26] [TRT] [I] Producer name:    pytorch
+[06/15/2026-19:59:26] [TRT] [I] Producer version: 2.12.0
+[06/15/2026-19:59:26] [TRT] [I] Domain:           
+[06/15/2026-19:59:26] [TRT] [I] Model version:    0
+[06/15/2026-19:59:26] [TRT] [I] Doc string:       
+[06/15/2026-19:59:26] [TRT] [I] ----------------------------------------------------------------
+TensorRT: input "images" with shape(1, 3, 960, 960) DataType.FLOAT
+TensorRT: output "output0" with shape(1, 37, 18900) DataType.FLOAT
+TensorRT: output "output1" with shape(1, 32, 240, 240) DataType.FLOAT
+TensorRT: building FP16 engine as segment.engine
+[06/15/2026-19:59:26] [TRT] [I] [MemUsageChange] Init builder kernel library: CPU +198, GPU +145, now: CPU 1200, GPU 5797 (MiB)
+[06/15/2026-19:59:27] [TRT] [I] Local timing cache in use. Profiling results in this builder pass will not be stored.
+[06/15/2026-20:03:38] [TRT] [I] Compiler backend is used during engine build.
+[06/15/2026-20:08:05] [TRT] [I] Detected 1 inputs and 5 output network tensors.
+[06/15/2026-20:08:10] [TRT] [I] Total Host Persistent Memory: 599120 bytes
+[06/15/2026-20:08:10] [TRT] [I] Total Device Persistent Memory: 232448 bytes
+[06/15/2026-20:08:10] [TRT] [I] Max Scratch Memory: 13421056 bytes
+[06/15/2026-20:08:10] [TRT] [I] [BlockAssignment] Started assigning block shifts. This will take 203 steps to complete.
+[06/15/2026-20:08:10] [TRT] [I] [BlockAssignment] Algorithm ShiftNTopDown took 32.9337ms to assign 15 blocks to 203 nodes requiring 44362240 bytes.
+[06/15/2026-20:08:10] [TRT] [I] Total Activation Memory: 44359680 bytes
+[06/15/2026-20:08:10] [TRT] [I] Total Weights Memory: 20397826 bytes
+[06/15/2026-20:08:10] [TRT] [I] Compiler backend is used during engine execution.
+[06/15/2026-20:08:10] [TRT] [I] Engine generation completed in 523.237 seconds.
+[06/15/2026-20:08:10] [TRT] [I] [MemUsageStats] Peak memory usage of TRT CPU/GPU memory allocators: CPU 2 MiB, GPU 260 MiB
+TensorRT: export success ✅ 534.4s, saved as 'segment.engine' (22.4 MB)
+
+Export complete (536.6s)
+Results saved to /home/jetson/usv/segment.engine
+Predict:         yolo predict task=segment model=segment.engine imgsz=960 half
+Validate:        yolo val task=segment model=segment.engine imgsz=960 data=datasets\segment\modd2_segment.yaml half 
+Visualize:       https://netron.app
+💡 Learn more at https://docs.ultralytics.com/modes/export
+>> Done. Engines written next to the .pt files:
+   detect.engine
+   segment.engine
+>> Run inference:  python usv_realtime.py --det detect.engine --seg segment.engine --source 0 --imgsz 960
+
