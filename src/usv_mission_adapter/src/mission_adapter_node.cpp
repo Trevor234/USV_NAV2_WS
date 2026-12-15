@@ -193,7 +193,7 @@ public:
     vc.min_orbit_radius_m = declare_parameter("min_orbit_radius_m", 4.0);
     vc.geofence_center_x = declare_parameter("geofence_center_x", 0.0);
     vc.geofence_center_y = declare_parameter("geofence_center_y", 0.0);
-    vc.geofence_radius = declare_parameter("geofence_radius", 200.0);
+    vc.geofence_radius = declare_parameter("geofence_radius", 250.0);
     if (!std::isfinite(vc.min_speed_mps) || vc.min_speed_mps <= 0.0 ||
       !std::isfinite(vc.max_override_speed_mps) || vc.max_override_speed_mps < vc.min_speed_mps)
     {

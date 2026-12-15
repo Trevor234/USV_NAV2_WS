@@ -16,6 +16,7 @@
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
 #include "usv_mppi_cuda/mppi_solver.hpp"
+#include "usv_mppi_cuda/path_projection.hpp"
 
 namespace usv_mppi_cuda
 {
@@ -144,6 +145,26 @@ public:
       number("dT_max", f.dT_max);
 
       number("prune_distance", prune_distance_);
+      projection_config_.window_back_m =
+        param("projection_window_back_m", projection_config_.window_back_m);
+      projection_config_.window_ahead_m =
+        param("projection_window_ahead_m", projection_config_.window_ahead_m);
+      projection_config_.heading_weight_m =
+        param("projection_heading_weight_m", projection_config_.heading_weight_m);
+      projection_config_.min_heading_cos =
+        param("projection_min_heading_cos", projection_config_.min_heading_cos);
+      projection_config_.relocalize_dist_m =
+        param("projection_relocalize_dist_m", projection_config_.relocalize_dist_m);
+      const auto & pc = projection_config_;
+      if (!std::isfinite(pc.window_back_m) || !std::isfinite(pc.window_ahead_m) ||
+        !std::isfinite(pc.heading_weight_m) || !std::isfinite(pc.min_heading_cos) ||
+        !std::isfinite(pc.relocalize_dist_m) || pc.window_back_m < 0.0 ||
+        pc.window_ahead_m <= 0.0 || pc.heading_weight_m < 0.0 ||
+        pc.min_heading_cos < -1.0 || pc.min_heading_cos > 1.0 ||
+        pc.relocalize_dist_m <= 0.0)
+      {
+        throw std::invalid_argument("Invalid USV MPPI path projection configuration");
+      }
       const auto tolerance = param("transform_tolerance", 0.25);
       if (!std::isfinite(tolerance) || tolerance < 0 || !std::isfinite(prune_distance_) ||
         prune_distance_ <= 0)
@@ -199,6 +220,7 @@ public:
     clock_.reset();
     std::vector<unsigned char>().swap(map_storage_);
     plan_ = Path();
+    projection_tracker_.reset();
     path_transform_ = PathTransform();
     trajectory_msg_ = Path();
     telemetry_ = Telemetry();
@@ -209,6 +231,7 @@ public:
     const std::lock_guard<std::mutex> publication_lock(publication_mutex_);
     const std::lock_guard<std::mutex> lock(mutex_);
     solver_->reset();
+    projection_tracker_.reset();
     last_cycle_ = {};
     telemetry_.pending = false;
     trajectory_pub_->on_activate();
@@ -243,6 +266,10 @@ public:
       const std::lock_guard<std::mutex> lock(mutex_);
       needs_transform = plan.header.frame_id != plan_.header.frame_id || !path_transform_.valid;
       plan_ = plan;
+      projection_tracker_.syncPlan(plan_.poses.size(), [this](std::size_t i) -> ProjectionPoint {
+        const auto & p = plan_.poses[i].pose.position;
+        return {p.x, p.y};
+      });
       if (needs_transform) {path_transform_ = PathTransform();}
     }
     if (needs_transform && !plan.header.frame_id.empty()) {
@@ -402,28 +429,24 @@ private:
     path.goal.y = g.y();
     path.goal.psi = tf2::getYaw(local_from_plan.getRotation() * q);
 
-    // Find the closest projection in plan coordinates. Only transform the
-    // local crop into odom, sampling at roughly 0.25 m with a fixed bound.
-    const auto robot = local_from_plan.inverse() *
+    // Find the closest projection in plan coordinates using the tracked search
+    // window so crossings and self-intersections preserve branch continuity.
+    // Only transform the local crop into odom, sampling at roughly 0.25 m with
+    // a fixed bound.
+    const auto plan_from_local = local_from_plan.inverse();
+    const auto robot = plan_from_local *
       tf2::Vector3(problem_.state.x, problem_.state.y, 0.0);
-    std::size_t start = 0;
-    double best_distance = HUGE_VAL;
-    double fraction = 0.0;
-    for (std::size_t i = 0; i + 1 < plan_.poses.size(); ++i) {
-      const auto & a = plan_.poses[i].pose.position;
-      const auto & b = plan_.poses[i + 1].pose.position;
-      const double dx = b.x - a.x, dy = b.y - a.y;
-      const double px = robot.x() - a.x, py = robot.y() - a.y;
-      const double length = dx * dx + dy * dy;
-      const double t = length > 0 ? std::clamp((px * dx + py * dy) / length, 0.0, 1.0) : 0.0;
-      const double x = px - t * dx, y = py - t * dy;
-      const double score = x * x + y * y;
-      if (score < best_distance) {
-        start = i;
-        best_distance = score;
-        fraction = t;
-      }
-    }
+    const double robot_yaw = static_cast<double>(problem_.state.psi) +
+      tf2::getYaw(plan_from_local.getRotation());
+    const auto proj = projection_tracker_.project(
+      plan_.poses.size(),
+      [this](std::size_t i) -> ProjectionPoint {
+        const auto & p = plan_.poses[i].pose.position;
+        return {p.x, p.y};
+      },
+      robot.x(), robot.y(), robot_yaw, projection_config_);
+    const std::size_t start = proj.segment_index;
+    const double fraction = proj.segment_fraction;
     auto last = position(plan_.poses[start]);
     if (start + 1 < plan_.poses.size()) {
       last = last.lerp(position(plan_.poses[start + 1]), fraction);
@@ -543,6 +566,8 @@ private:
   std::vector<unsigned char> map_storage_;
   Problem problem_;
   Path plan_, trajectory_msg_;
+  ProjectionConfig projection_config_{};
+  PathProjectionTracker projection_tracker_{};
   PathTransform path_transform_;
   Thrust thrust_msg_;
   Telemetry telemetry_;

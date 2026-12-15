@@ -80,7 +80,7 @@ EXPECTED = {
     },
     # safety_params.yaml (7S LiPo thresholds: 25.2 V low / 24.5 V critical)
     "safety": {
-        "geofence_radius": 200.0, "geofence_center_x": 0.0, "geofence_center_y": 0.0,
+        "geofence_radius": 250.0, "geofence_center_x": 0.0, "geofence_center_y": 0.0,
         "low_battery_v": 25.2, "critical_battery_v": 24.5, "max_solver_failures": 5,
         "state_timeout_s": 3.0, "cmd_timeout_s": 0.5, "odom_timeout_s": 1.0,
         "battery_timeout_s": 3.0, "require_battery": False,

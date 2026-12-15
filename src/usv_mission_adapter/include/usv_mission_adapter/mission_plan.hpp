@@ -67,7 +67,7 @@ struct ValidationConfig
   double max_orbit_radius_m{100.0};
   double geofence_center_x{0.0};
   double geofence_center_y{0.0};
-  double geofence_radius{200.0};
+  double geofence_radius{250.0};
   int max_repeat_count{1000};
 };
 

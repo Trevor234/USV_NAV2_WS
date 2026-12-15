@@ -9,11 +9,93 @@
 
 #include "usv_mppi_cuda/mppi_math.hpp"
 #include "usv_mppi_cuda/mppi_solver.hpp"
+#include "usv_mppi_cuda/path_projection.hpp"
 
 namespace usv_mppi_cuda
 {
 namespace
 {
+std::vector<ProjectionPoint> sampleFigureEight(double radius, double spacing)
+{
+  constexpr int dense_count = 40000;
+  constexpr double two_pi = 6.28318530717958647692;
+  const auto curve = [radius](double t) -> ProjectionPoint {
+      const double s = std::sin(t);
+      const double c = std::cos(t);
+      const double denom = 1.0 + s * s;
+      return {radius * c / denom, radius * s * c / denom};
+    };
+  std::vector<ProjectionPoint> dense;
+  dense.reserve(dense_count + 1);
+  for (int i = 0; i <= dense_count; ++i) {
+    dense.push_back(curve(two_pi * i / dense_count));
+  }
+  std::vector<double> cumulative(dense.size(), 0.0);
+  for (std::size_t i = 1; i < dense.size(); ++i) {
+    cumulative[i] = cumulative[i - 1] + std::hypot(
+      dense[i].x - dense[i - 1].x, dense[i].y - dense[i - 1].y);
+  }
+  const double total = cumulative.back();
+  const auto count = static_cast<int>((total - 1e-6) / spacing) + 1;
+  std::vector<ProjectionPoint> out;
+  out.reserve(static_cast<std::size_t>(count));
+  std::size_t cursor = 0;
+  for (int k = 0; k < count; ++k) {
+    const double target = k * spacing;
+    while (cursor + 1 < cumulative.size() && cumulative[cursor + 1] < target) {++cursor;}
+    if (cursor + 1 >= cumulative.size()) {
+      out.push_back(dense.back());
+      continue;
+    }
+    const double seg = cumulative[cursor + 1] - cumulative[cursor];
+    const double t = seg > 1e-12 ? (target - cumulative[cursor]) / seg : 0.0;
+    const auto & a = dense[cursor];
+    const auto & b = dense[cursor + 1];
+    out.push_back({a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)});
+  }
+  return out;
+}
+
+std::pair<std::size_t, std::size_t> figureEightCrossings(
+  const std::vector<ProjectionPoint> & path)
+{
+  const std::size_t half = path.size() / 2;
+  std::size_t first = 0, second = half;
+  double first_d = 1e30, second_d = 1e30;
+  for (std::size_t i = 0; i < half; ++i) {
+    const double d = std::hypot(path[i].x, path[i].y);
+    if (d < first_d) {first_d = d; first = i;}
+  }
+  for (std::size_t i = half; i < path.size(); ++i) {
+    const double d = std::hypot(path[i].x, path[i].y);
+    if (d < second_d) {second_d = d; second = i;}
+  }
+  return {first, second};
+}
+
+double tangentYaw(const std::vector<ProjectionPoint> & path, std::size_t i)
+{
+  if (i + 1 < path.size()) {
+    return std::atan2(path[i + 1].y - path[i].y, path[i + 1].x - path[i].x);
+  }
+  return std::atan2(path[i].y - path[i - 1].y, path[i].x - path[i - 1].x);
+}
+
+ProjectionPoint offsetPoint(
+  const std::vector<ProjectionPoint> & path, std::size_t i, double lateral)
+{
+  double dx, dy;
+  if (i + 1 < path.size()) {
+    dx = path[i + 1].x - path[i].x;
+    dy = path[i + 1].y - path[i].y;
+  } else {
+    dx = path[i].x - path[i - 1].x;
+    dy = path[i].y - path[i - 1].y;
+  }
+  const double len = std::hypot(dx, dy);
+  return {path[i].x - (dy / len) * lateral, path[i].y + (dx / len) * lateral};
+}
+
 class SolverTest : public testing::TestWithParam<MotionModel>
 {
 protected:
@@ -275,6 +357,114 @@ TEST_F(PluginTest, LoadsAndRunsLifecycle)
   EXPECT_LE(result.twist.linear.x, 0.8 * 0.2);
   controller->deactivate();
   controller->cleanup();
+}
+
+TEST(PathProjection, Figure8CrossingNoJump)
+{
+  const auto path = sampleFigureEight(10.0, 0.25);
+  ASSERT_GT(path.size(), 100u);
+  ASSERT_LT(std::hypot(path[0].x - 10.0, path[0].y), 0.01);
+  const auto crossings = figureEightCrossings(path);
+  const std::size_t first_cross = crossings.first;
+  const std::size_t second_cross = crossings.second;
+  ASSERT_GT(first_cross, 0u);
+  ASSERT_GT(second_cross, first_cross + 10u);
+  ASSERT_LT(std::hypot(path[first_cross].x, path[first_cross].y), 0.2);
+  ASSERT_LT(std::hypot(path[second_cross].x, path[second_cross].y), 0.2);
+  const std::size_t midpoint = (first_cross + second_cross) / 2;
+  const ProjectionConfig cfg;
+  for (const double lateral : {0.8, -0.8}) {
+    PathProjectionTracker tracker;
+    const auto fn = [&path](std::size_t i) -> ProjectionPoint {return path[i];};
+    tracker.syncPlan(path.size(), fn);
+    std::size_t previous = 0;
+    std::size_t max_step = 0;
+    for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+      const auto robot = offsetPoint(path, i, lateral);
+      const double yaw = tangentYaw(path, i);
+      const auto result = tracker.project(path.size(), fn, robot.x, robot.y, yaw, cfg);
+      ASSERT_GE(result.segment_index, previous) << "step " << i << " lateral " << lateral;
+      max_step = std::max(max_step, result.segment_index - previous);
+      previous = result.segment_index;
+      if (i + 2 >= first_cross && i <= first_cross + 2) {
+        EXPECT_LT(result.segment_index, midpoint) << "jumped to branch 2 at " << i;
+      }
+      if (i + 2 >= second_cross && i <= second_cross + 2) {
+        EXPECT_GT(result.segment_index, midpoint) << "jumped to branch 1 at " << i;
+        EXPECT_GE(result.segment_index, second_cross > 4 ? second_cross - 4 : 0u)
+          << "left branch 2 at " << i;
+      }
+    }
+    EXPECT_LE(max_step, 8u) << "branch jump detected with lateral " << lateral;
+    EXPECT_GE(tracker.cursorIndex(), path.size() - 4) << "did not finish path";
+    EXPECT_TRUE(tracker.initialized());
+  }
+}
+
+TEST(PathProjection, SameFingerprintPreservesCursor)
+{
+  const auto path = sampleFigureEight(10.0, 0.25);
+  const auto crossings = figureEightCrossings(path);
+  const std::size_t target = (crossings.first + crossings.second) / 2;
+  const ProjectionConfig cfg;
+  PathProjectionTracker tracker;
+  const auto fn = [&path](std::size_t i) -> ProjectionPoint {return path[i];};
+  tracker.syncPlan(path.size(), fn);
+  for (std::size_t i = 0; i <= target; ++i) {
+    const double yaw = tangentYaw(path, i);
+    tracker.project(path.size(), fn, path[i].x, path[i].y, yaw, cfg);
+  }
+  const std::size_t before = tracker.cursorIndex();
+  ASSERT_TRUE(tracker.initialized());
+  ASSERT_GT(before, crossings.first);
+  const auto copy = path;
+  tracker.syncPlan(copy.size(), [&copy](std::size_t i) -> ProjectionPoint {
+    return copy[i];
+  });
+  EXPECT_TRUE(tracker.initialized());
+  EXPECT_EQ(tracker.cursorIndex(), before);
+}
+
+TEST(PathProjection, ReplanAtCrossingSelectsAlignedBranch)
+{
+  const auto path = sampleFigureEight(10.0, 0.25);
+  const auto crossings = figureEightCrossings(path);
+  const std::size_t first_cross = crossings.first;
+  const std::size_t second_cross = crossings.second;
+  const double branch2_yaw = tangentYaw(path, second_cross);
+  const ProjectionConfig cfg;
+  PathProjectionTracker tracker;
+  tracker.reset();
+  const auto fn = [&path](std::size_t i) -> ProjectionPoint {return path[i];};
+  const auto result = tracker.project(path.size(), fn, 0.0, 0.0, branch2_yaw, cfg);
+  EXPECT_TRUE(tracker.initialized());
+  EXPECT_TRUE(result.relocalized);
+  EXPECT_GT(result.segment_index, (first_cross + second_cross) / 2);
+  EXPECT_NEAR(static_cast<double>(result.segment_index),
+    static_cast<double>(second_cross), 3.0);
+}
+
+TEST(PathProjection, OffTrackRelocalizesSafely)
+{
+  std::vector<ProjectionPoint> path;
+  path.reserve(201);
+  for (int i = 0; i <= 200; ++i) {path.push_back({i * 0.25, 0.0});}
+  const ProjectionConfig cfg;
+  PathProjectionTracker tracker;
+  const auto fn = [&path](std::size_t i) -> ProjectionPoint {return path[i];};
+  tracker.syncPlan(path.size(), fn);
+  const auto initial = tracker.project(path.size(), fn, 0.0, 0.0, 0.0, cfg);
+  ASSERT_TRUE(tracker.initialized());
+  ASSERT_EQ(initial.segment_index, 0u);
+  const std::size_t far_index = 120;
+  const double far_x = path[far_index].x;
+  ASSERT_GT(far_x, cfg.relocalize_dist_m);
+  const auto jumped = tracker.project(path.size(), fn, far_x, 0.0, 0.0, cfg);
+  EXPECT_TRUE(jumped.relocalized);
+  const std::size_t diff = jumped.segment_index >= far_index ?
+    jumped.segment_index - far_index : far_index - jumped.segment_index;
+  EXPECT_LE(diff, 1u);
+  EXPECT_EQ(tracker.cursorIndex(), jumped.segment_index);
 }
 
 TEST_F(PluginTest, SpeedLimitOverrideAllowsAboveDefaultAndRestoresOnZero)

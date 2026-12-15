@@ -129,7 +129,7 @@ footprint:
 # 电源系统：7S LiPo/三元锂（实测满电 ~29.0 V，亏电 ~24.8 V），取消外置 WeAct 电流计，
 # 统一由飞控电源电流板通过 /mavros/battery 监测整船电压与整船电流。
 safety:
-  geofence_radius: 200.0     # m
+  geofence_radius: 250.0     # m
   geofence_center_x: 0.0     # m，map ENU
   geofence_center_y: 0.0     # m，map ENU
   low_battery_v: 25.2        # V，7S 电池低电告警（3.60 V/节，在 24.8 V 亏电前预警）

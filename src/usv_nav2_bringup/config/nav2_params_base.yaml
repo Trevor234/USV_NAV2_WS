@@ -42,7 +42,7 @@ smoother_server:
     costmap_topic: global_costmap/costmap_raw
     footprint_topic: global_costmap/published_footprint
     transform_timeout: 0.25
-    smoother_plugins: [ConstrainedSmoother]
+    smoother_plugins: [ConstrainedSmoother, SimpleSmoother]
     ConstrainedSmoother:
       plugin: nav2_constrained_smoother/ConstrainedSmoother
       minimum_turning_radius: 7.0
@@ -53,6 +53,11 @@ smoother_server:
       w_dist: 1.0
       w_smooth: 2000000.0
       w_cost: 0.015
+    SimpleSmoother:
+      plugin: nav2_smoother::SimpleSmoother
+      tolerance: 1.0e-10
+      max_its: 200
+      do_refinement: true
 
 controller_server:
   ros__parameters:

@@ -20,7 +20,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 
 
@@ -28,6 +28,8 @@ def generate_launch_description():
     share = Path(get_package_share_directory('usv_nav2_bringup'))
     real_orin_launch = share / 'launch' / 'real_orin.launch.py'
     default_rviz_config = share / 'config' / 'real_usv.rviz'
+    real_safe_params = share / 'config' / 'nav2_params_real_safe.yaml'
+    lake_trials_params = share / 'config' / 'nav2_params_lake_trials.yaml'
     rosbag_arguments = [
         DeclareLaunchArgument('enable_rosbag', default_value='false', choices=['false', 'true']),
         DeclareLaunchArgument('rosbag_dir', default_value=''),
@@ -86,6 +88,19 @@ def generate_launch_description():
             'lidar_port',
             default_value='/dev/ttyUSB0',
             description='Unitree L1 serial device (e.g. /dev/ttyUSB0 or /dev/usv-lidar)',
+        ),
+
+        # Nav2 trial profile & parameter overlay
+        DeclareLaunchArgument(
+            'trial_profile',
+            default_value='real_safe',
+            choices=['real_safe', 'lake_trials'],
+            description='Nav2 parameter overlay profile: real_safe or lake_trials',
+        ),
+        DeclareLaunchArgument(
+            'params_file',
+            default_value='',
+            description='Nav2 parameter overlay file; empty resolves from trial_profile',
         ),
 
         # Nav2 & Orin CUDA compute backends
@@ -192,6 +207,11 @@ def generate_launch_description():
                 'planner_id': LaunchConfiguration('planner_id'),
                 'mppi_backend': LaunchConfiguration('mppi_backend'),
                 'perception_backend': LaunchConfiguration('perception_backend'),
+                'params_file': PythonExpression([
+                    "'", LaunchConfiguration('params_file'), "' or ('",
+                    LaunchConfiguration('trial_profile'), "' == 'lake_trials' and '",
+                    str(lake_trials_params), "' or '", str(real_safe_params), "')",
+                ]),
                 'mission_source': LaunchConfiguration('mission_source'),
                 'enable_ws_gateway': 'true',
                 'ws_bind_address': LaunchConfiguration('ws_bind_address'),
