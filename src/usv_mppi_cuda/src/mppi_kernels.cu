@@ -242,7 +242,7 @@ __device__ WeightedControl warpSum(WeightedControl value, int lane)
 
 
 //MPPI 的核心更新步骤，负责按每个采样轨迹的 Softmax 权重，对所有采样控制序列做加权平均，得到每个时间步 
-𝑡
+// 𝑡
 __global__ void softmaxUpdateKernel(
   Settings c, const Problem * p, Control previous, const Control * nominal, const Control * guide,
   const Control * noise, const double * weights, Control * result)
