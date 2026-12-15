@@ -11,7 +11,12 @@ import socket
 import struct
 import sys
 import time
+import unicodedata
+from pathlib import Path
 from urllib.parse import urlparse
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent
 
 
 class SimpleWsClient:
@@ -146,11 +151,132 @@ class SimpleWsClient:
         self.sock.close()
 
 
+def _missions_dir_candidates():
+    yield REPO_ROOT / 'src' / 'usv_nav2_bringup' / 'missions' / 'lake_trials'
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        yield Path(get_package_share_directory('usv_nav2_bringup')) / 'missions' / 'lake_trials'
+    except Exception:
+        pass
+    yield (
+        SCRIPT_DIR.parent / 'install' / 'usv_nav2_bringup' / 'share' /
+        'usv_nav2_bringup' / 'missions' / 'lake_trials'
+    )
+
+
+def resolve_missions_dir(explicit: str | None) -> Path:
+    if explicit:
+        path = Path(explicit).expanduser()
+        if not path.is_dir():
+            raise ValueError(f'Missions directory not found: {path}')
+        return path
+    for candidate in _missions_dir_candidates():
+        if candidate.is_dir():
+            return candidate
+    raise ValueError(
+        'Unable to locate lake_trials missions directory; pass --missions-dir explicitly'
+    )
+
+
+def load_route_manifest(missions_dir: Path) -> list[dict]:
+    manifest_path = missions_dir / 'nav2_routes_manifest.json'
+    if not manifest_path.is_file():
+        raise ValueError(f'Route manifest not found: {manifest_path}')
+    with manifest_path.open(encoding='utf-8') as f:
+        document = json.load(f)
+    routes = document.get('routes') if isinstance(document, dict) else None
+    if not isinstance(routes, list) or not routes:
+        raise ValueError(f'No routes found in manifest: {manifest_path}')
+    return routes
+
+
+def _display_width(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1 for ch in text)
+
+
+def _pad(text: str, width: int) -> str:
+    return text + ' ' * max(0, width - _display_width(text))
+
+
+def print_route_table(routes: list[dict]) -> None:
+    headers = ['route_id', 'lake', 'direction', 'anchors', 'len_m', 'v_mps', 'desc']
+    rows = []
+    for route in routes:
+        length = route.get('total_length_m')
+        speed = route.get('default_speed_mps')
+        rows.append([
+            str(route.get('route_id', '')),
+            str(route.get('lake', '')),
+            str(route.get('direction', '')),
+            str(route.get('anchor_count', route.get('anchors', ''))),
+            '' if length is None else f'{float(length):.2f}',
+            '' if speed is None else f'{float(speed):.2f}',
+            str(route.get('desc', '')),
+        ])
+    widths = [
+        max(_display_width(row[i]) for row in [headers, *rows])
+        for i in range(len(headers))
+    ]
+    print('  '.join(_pad(headers[i], widths[i]) for i in range(len(headers))).rstrip())
+    print('  '.join('-' * widths[i] for i in range(len(headers))))
+    for row in rows:
+        print('  '.join(_pad(row[i], widths[i]) for i in range(len(headers))).rstrip())
+
+
+def resolve_route_json(missions_dir: Path, route_id: str) -> Path:
+    wanted = route_id.strip().lower()
+    if not wanted:
+        raise ValueError('Route ID cannot be empty')
+    manifest_path = missions_dir / 'nav2_routes_manifest.json'
+    if manifest_path.is_file():
+        for route in load_route_manifest(missions_dir):
+            entry_id = str(route.get('route_id', ''))
+            if entry_id.lower() == wanted:
+                json_rel = route.get('json_file') or f'json/{entry_id}.json'
+                json_path = missions_dir / str(json_rel)
+                if not json_path.is_file():
+                    raise ValueError(f'Route {entry_id} JSON file not found: {json_path}')
+                return json_path
+    json_dir = missions_dir / 'json'
+    if json_dir.is_dir():
+        for candidate in sorted(json_dir.glob('*.json')):
+            if candidate.stem.lower() == wanted:
+                return candidate
+    raise ValueError(
+        f"Unknown route '{route_id}'; run with --list-routes to see available routes"
+    )
+
+
+def load_route_payload(missions_dir: Path, route_id: str) -> dict:
+    json_path = resolve_route_json(missions_dir, route_id)
+    with json_path.open(encoding='utf-8') as f:
+        payload = json.load(f)
+    if not isinstance(payload, dict):
+        raise ValueError(f'Mission payload must be a JSON object: {json_path}')
+    return payload
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='Send JSON mission/commands over 5G WebSocket')
     parser.add_argument('--url', default='ws://127.0.0.1:8765/ws/mission')
     parser.add_argument('--token-env', default='USV_MISSION_WS_TOKEN')
     parser.add_argument('--mission-file', help='Path to JSON mission file')
+    parser.add_argument('--route', help='Lake-trial route ID (e.g. B8, s1); case-insensitive')
+    parser.add_argument(
+        '--missions-dir',
+        help='Directory containing nav2_routes_manifest.json and json/*.json '
+             '(auto-discovered from repo, ROS share, or install tree when omitted)',
+    )
+    parser.add_argument(
+        '--list-routes',
+        action='store_true',
+        help='List the 15 lake-trial routes from nav2_routes_manifest.json and exit',
+    )
+    parser.add_argument(
+        '--auto-start',
+        action='store_true',
+        help='Set auto_start=true when sending --mission-file or --route',
+    )
     parser.add_argument('--command', help='Runtime command (pause, resume, skip, rtl_home, abort, estop, ...)')
     parser.add_argument('--rtl-lat', type=float, default=None)
     parser.add_argument('--rtl-lon', type=float, default=None)
@@ -165,15 +291,54 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    if args.list_routes:
+        try:
+            missions_dir = resolve_missions_dir(args.missions_dir)
+            routes = load_route_manifest(missions_dir)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f'Error: {exc}', file=sys.stderr)
+            return 2
+        print_route_table(routes)
+        return 0
+
+    if args.route and args.mission_file:
+        parser.error('--route and --mission-file are mutually exclusive')
+    if args.route and args.command:
+        parser.error('--route and --command are mutually exclusive')
+    if args.auto_start and not (args.route or args.mission_file):
+        parser.error('--auto-start requires --route or --mission-file')
+
+    mission_payload = None
+    if args.route:
+        try:
+            missions_dir = resolve_missions_dir(args.missions_dir)
+            mission_payload = load_route_payload(missions_dir, args.route)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f'Error: {exc}', file=sys.stderr)
+            return 2
+    elif args.mission_file:
+        try:
+            with open(args.mission_file, encoding='utf-8') as f:
+                mission_payload = json.load(f)
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f'Error: failed to read mission file: {exc}', file=sys.stderr)
+            return 2
+        if not isinstance(mission_payload, dict):
+            print('Error: mission payload must be a JSON object', file=sys.stderr)
+            return 2
+    if mission_payload is not None:
+        if args.speed is not None:
+            mission_payload['default_speed_mps'] = args.speed
+        if args.auto_start:
+            mission_payload['auto_start'] = True
+
     token = os.environ.get(args.token_env, '')
     client = SimpleWsClient(args.url, token=token)
     try:
-        if args.mission_file:
-            with open(args.mission_file, encoding='utf-8') as f:
-                payload = json.load(f)
-            seq = int(payload.get('seq', args.seq))
-            payload['seq'] = seq
-            client.send_json(payload)
+        if mission_payload is not None:
+            seq = int(mission_payload.get('seq', args.seq))
+            mission_payload['seq'] = seq
+            client.send_json(mission_payload)
             print(json.dumps(client.recv_ack(seq), ensure_ascii=False, indent=2))
         elif args.command:
             payload = {
@@ -188,7 +353,7 @@ def main() -> int:
                 payload['speed_mps'] = args.speed
             client.send_json(payload)
             print(json.dumps(client.recv_ack(args.seq), ensure_ascii=False, indent=2))
-        if args.watch or (not args.mission_file and not args.command):
+        if args.watch or (mission_payload is None and not args.command):
             while True:
                 raw = client.recv_text(timeout=10.0)
                 if args.watch_filter != 'all':

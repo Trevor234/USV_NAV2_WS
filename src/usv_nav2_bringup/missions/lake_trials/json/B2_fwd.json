@@ -1,0 +1,97 @@
+{
+  "type": "mission",
+  "version": 1,
+  "mission_id": "lake-20261215-B2_fwd",
+  "seq": 3,
+  "auto_start": false,
+  "default_speed_mps": 0.7,
+  "default_hold_type": "station_keep",
+  "default_hold_radius_m": 2.5,
+  "default_nav_profile": "standard",
+  "repeat_count": 1,
+  "loop_mode": "none",
+  "on_complete": "hold",
+  "rtl_target": {
+    "lat": 30.88765170565003,
+    "lon": 121.89441797878798
+  },
+  "waypoints": [
+    {
+      "id": 1,
+      "lat": 30.88742892,
+      "lon": 121.89371729,
+      "mode": "normal",
+      "heading_deg": 85.0
+    },
+    {
+      "id": 2,
+      "lat": 30.88743558,
+      "lon": 121.89380593,
+      "mode": "normal",
+      "heading_deg": 85.0
+    },
+    {
+      "id": 3,
+      "lat": 30.88744193,
+      "lon": 121.89389039,
+      "mode": "normal",
+      "heading_deg": 84.286
+    },
+    {
+      "id": 4,
+      "lat": 30.88745508,
+      "lon": 121.89393094,
+      "mode": "normal",
+      "heading_deg": 54.286
+    },
+    {
+      "id": 5,
+      "lat": 30.88748388,
+      "lon": 121.89395838,
+      "mode": "normal",
+      "heading_deg": 24.286
+    },
+    {
+      "id": 6,
+      "lat": 30.88752059,
+      "lon": 121.89396539,
+      "mode": "normal",
+      "heading_deg": 355.714
+    },
+    {
+      "id": 7,
+      "lat": 30.88755714,
+      "lon": 121.89397345,
+      "mode": "normal",
+      "heading_deg": 25.714
+    },
+    {
+      "id": 8,
+      "lat": 30.88758534,
+      "lon": 121.89400172,
+      "mode": "normal",
+      "heading_deg": 55.714
+    },
+    {
+      "id": 9,
+      "lat": 30.88759763,
+      "lon": 121.89404264,
+      "mode": "normal",
+      "heading_deg": 85.0
+    },
+    {
+      "id": 10,
+      "lat": 30.88760382,
+      "lon": 121.89412502,
+      "mode": "normal",
+      "heading_deg": 85.0
+    },
+    {
+      "id": 11,
+      "lat": 30.88761047,
+      "lon": 121.89421366,
+      "mode": "normal",
+      "heading_deg": 85.0
+    }
+  ]
+}

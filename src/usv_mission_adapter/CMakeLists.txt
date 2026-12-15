@@ -66,6 +66,8 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_mission_plan test/test_mission_plan.cpp)
   target_link_libraries(test_mission_plan mission nlohmann_json::nlohmann_json)
+  target_compile_definitions(test_mission_plan PRIVATE
+    LAKE_MISSIONS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../usv_nav2_bringup/missions/lake_trials/json")
 
   ament_add_gtest(test_mission_executor test/test_mission_executor.cpp)
   target_link_libraries(test_mission_executor mission)

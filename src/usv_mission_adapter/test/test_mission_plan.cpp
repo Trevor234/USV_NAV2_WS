@@ -1,9 +1,14 @@
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "gtest/gtest.h"
+#include "usv_mission_adapter/mission_executor.hpp"
 #include "usv_mission_adapter/mission_plan.hpp"
 
 using namespace usv_mission_adapter;
@@ -229,4 +234,68 @@ TEST(MissionPlan, ParsesCommandsAndPing)
     "type":"command","version":1,"seq":44,"command":"rtl_point"
   })", cfg, origin);
   EXPECT_FALSE(bad_rtl.ok);
+}
+
+TEST(MissionPlan, LakeTrialMissionsParseValidateAndOrient)
+{
+  const std::filesystem::path dir{LAKE_MISSIONS_DIR};
+  const std::vector<std::string> files = {
+    "B1_fwd.json", "B1_rev.json", "B2_fwd.json", "B2_rev.json",
+    "B3_fwd.json", "B3_rev.json", "B4.json", "B5.json", "B6.json",
+    "B7.json", "B8.json", "S1.json", "S2.json", "S3.json", "S4.json",
+  };
+  const std::vector<GeoPoint> homes = {
+    {30.88765170565003, 121.89441797878798},
+    {30.888118829597772, 121.89523446596007},
+  };
+
+  ValidationConfig cfg;
+  cfg.geofence_radius = 250.0;
+
+  for (const auto & name : files) {
+    const auto path = dir / name;
+    ASSERT_TRUE(std::filesystem::exists(path)) << path;
+    std::ifstream stream(path, std::ios::binary);
+    ASSERT_TRUE(stream.is_open()) << path;
+    const std::string raw(
+      (std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+
+    const auto res = parseMissionJson(raw, cfg);
+    ASSERT_TRUE(res.ok) << name;
+    EXPECT_TRUE(res.errors.empty()) << name;
+    EXPECT_TRUE(res.warnings.empty()) << name;
+    ASSERT_TRUE(res.plan.has_value()) << name;
+    const auto & plan = *res.plan;
+
+    for (const auto & home : homes) {
+      const auto errs = validatePlanGeofence(plan, home, cfg);
+      EXPECT_TRUE(errs.empty()) << name;
+    }
+
+    MissionExecutor executor;
+    executor.setOrigin(homes[0], 0.0);
+    const auto submitted = executor.submitPlan(plan, 0.0);
+    ASSERT_TRUE(submitted.ok) << name;
+    EXPECT_TRUE(submitted.errors.empty()) << name;
+
+    MissionCommand start;
+    start.command = CommandType::Start;
+    const auto started = executor.handleCommand(start, 0.0);
+    ASSERT_TRUE(started.ok) << name;
+
+    const auto directive = executor.nextDirective();
+    ASSERT_EQ(directive.poses.size(), plan.waypoints.size()) << name;
+    EXPECT_EQ(executor.publishedPath().size(), plan.waypoints.size()) << name;
+    for (size_t i = 0; i < plan.waypoints.size(); ++i) {
+      ASSERT_TRUE(plan.waypoints[i].heading_deg.has_value()) << name << " wp " << i;
+      EXPECT_NEAR(
+        directive.poses[i].yaw,
+        compassDegToEnuYawRad(*plan.waypoints[i].heading_deg),
+        1e-6) << name << " wp " << i;
+      EXPECT_NEAR(
+        executor.publishedPath()[i].yaw,
+        compassDegToEnuYawRad(*plan.waypoints[i].heading_deg),
+        1e-6) << name << " wp " << i;
+    }
+  }
 }

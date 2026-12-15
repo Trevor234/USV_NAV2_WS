@@ -1,0 +1,125 @@
+{
+  "type": "mission",
+  "version": 1,
+  "mission_id": "lake-20261215-B7",
+  "seq": 10,
+  "auto_start": false,
+  "default_speed_mps": 0.8,
+  "default_hold_type": "station_keep",
+  "default_hold_radius_m": 2.5,
+  "default_nav_profile": "standard",
+  "repeat_count": 1,
+  "loop_mode": "none",
+  "on_complete": "hold",
+  "rtl_target": {
+    "lat": 30.88765170565003,
+    "lon": 121.89441797878798
+  },
+  "waypoints": [
+    {
+      "id": 1,
+      "lat": 30.8874037,
+      "lon": 121.89371613,
+      "mode": "normal",
+      "heading_deg": 77.3
+    },
+    {
+      "id": 2,
+      "lat": 30.8874195,
+      "lon": 121.89379783,
+      "mode": "normal",
+      "heading_deg": 77.3
+    },
+    {
+      "id": 3,
+      "lat": 30.88743929,
+      "lon": 121.8938392,
+      "mode": "normal",
+      "heading_deg": 44.443
+    },
+    {
+      "id": 4,
+      "lat": 30.88747517,
+      "lon": 121.89386146,
+      "mode": "normal",
+      "heading_deg": 13.014
+    },
+    {
+      "id": 5,
+      "lat": 30.88750994,
+      "lon": 121.893884,
+      "mode": "normal",
+      "heading_deg": 45.157
+    },
+    {
+      "id": 6,
+      "lat": 30.88752929,
+      "lon": 121.89392566,
+      "mode": "normal",
+      "heading_deg": 78.014
+    },
+    {
+      "id": 7,
+      "lat": 30.88752645,
+      "lon": 121.89397191,
+      "mode": "normal",
+      "heading_deg": 110.157
+    },
+    {
+      "id": 8,
+      "lat": 30.88750223,
+      "lon": 121.89400996,
+      "mode": "normal",
+      "heading_deg": 141.586
+    },
+    {
+      "id": 9,
+      "lat": 30.88747882,
+      "lon": 121.89404868,
+      "mode": "normal",
+      "heading_deg": 108.729
+    },
+    {
+      "id": 10,
+      "lat": 30.88747698,
+      "lon": 121.894095,
+      "mode": "normal",
+      "heading_deg": 76.586
+    },
+    {
+      "id": 11,
+      "lat": 30.88749721,
+      "lon": 121.89413609,
+      "mode": "normal",
+      "heading_deg": 43.729
+    },
+    {
+      "id": 12,
+      "lat": 30.88753245,
+      "lon": 121.89415762,
+      "mode": "normal",
+      "heading_deg": 13.014
+    },
+    {
+      "id": 13,
+      "lat": 30.88756722,
+      "lon": 121.89418016,
+      "mode": "normal",
+      "heading_deg": 45.157
+    },
+    {
+      "id": 14,
+      "lat": 30.88758637,
+      "lon": 121.8942208,
+      "mode": "normal",
+      "heading_deg": 77.3
+    },
+    {
+      "id": 15,
+      "lat": 30.88760217,
+      "lon": 121.8943025,
+      "mode": "normal",
+      "heading_deg": 77.3
+    }
+  ]
+}

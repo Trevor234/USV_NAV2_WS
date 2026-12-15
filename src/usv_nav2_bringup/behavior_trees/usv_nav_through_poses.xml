@@ -10,21 +10,28 @@
                              default_goal_checker="general_goal_checker"
                              topic_name="/goal_checker_selector"/>
         <RateController hz="2.0">
-          <Fallback>
-            <ReactiveSequence>
-              <Inverter><PathExpiringTimer seconds="45.0" path="{path}"/></Inverter>
-              <Inverter><GlobalUpdatedGoal/></Inverter>
-              <IsPathValid path="{path}"/>
-            </ReactiveSequence>
-            <Sequence>
-              <RemovePassedGoals input_goals="{goals}" output_goals="{goals}" radius="1.0"/>
-              <ComputePathThroughPoses goals="{goals}" path="{raw_path}" planner_id="{planner_id}"
-                                       error_code_id="{compute_path_error_code}"/>
-              <SmoothPath unsmoothed_path="{raw_path}" smoothed_path="{path}"
-                          smoother_id="ConstrainedSmoother" max_smoothing_duration="0.6"
-                          check_for_collisions="true" error_code_id="{smoother_error_code}"/>
-            </Sequence>
-          </Fallback>
+          <Sequence>
+            <RemovePassedGoals input_goals="{goals}" output_goals="{goals}" radius="2.5"/>
+            <Fallback>
+              <ReactiveSequence>
+                <Inverter><PathExpiringTimer seconds="45.0" path="{path}"/></Inverter>
+                <Inverter><GlobalUpdatedGoal/></Inverter>
+                <IsPathValid path="{path}"/>
+              </ReactiveSequence>
+              <Sequence>
+                <ComputePathThroughPoses goals="{goals}" path="{raw_path}" planner_id="{planner_id}"
+                                         error_code_id="{compute_path_error_code}"/>
+                <Fallback>
+                  <SmoothPath unsmoothed_path="{raw_path}" smoothed_path="{path}"
+                              smoother_id="ConstrainedSmoother" max_smoothing_duration="0.6"
+                              check_for_collisions="true" error_code_id="{smoother_error_code}"/>
+                  <SmoothPath unsmoothed_path="{raw_path}" smoothed_path="{path}"
+                              smoother_id="SimpleSmoother" max_smoothing_duration="0.3"
+                              check_for_collisions="true" error_code_id="{smoother_error_code}"/>
+                </Fallback>
+              </Sequence>
+            </Fallback>
+          </Sequence>
         </RateController>
         <FollowPath path="{path}" controller_id="{controller_id}"
                     goal_checker_id="{goal_checker_id}" progress_checker_id="progress_checker"

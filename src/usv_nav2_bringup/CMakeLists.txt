@@ -21,7 +21,7 @@ ament_target_dependencies(
   stamped_velocity_smoother rclcpp rclcpp_lifecycle nav2_msgs nav2_velocity_smoother)
 install(TARGETS stamped_velocity_smoother DESTINATION lib/${PROJECT_NAME})
 
-install(DIRECTORY config launch behavior_trees
+install(DIRECTORY config launch behavior_trees missions
   DESTINATION share/${PROJECT_NAME}
   PATTERN ".gitkeep" EXCLUDE
 )
@@ -31,6 +31,7 @@ if(BUILD_TESTING)
   ament_add_pytest_test(vehicle_params test/test_vehicle_params.py)
   ament_add_pytest_test(lidar_integration test/test_lidar_integration.py)
   ament_add_pytest_test(rosbag_recording test/test_rosbag_recording.py)
+  ament_add_pytest_test(lake_trial_missions test/test_lake_trial_missions.py)
 endif()
 
 ament_package()

@@ -1,0 +1,55 @@
+{
+  "type": "mission",
+  "version": 1,
+  "mission_id": "lake-20261215-S1",
+  "seq": 12,
+  "auto_start": false,
+  "default_speed_mps": 0.7,
+  "default_hold_type": "station_keep",
+  "default_hold_radius_m": 2.5,
+  "default_nav_profile": "standard",
+  "repeat_count": 1,
+  "loop_mode": "none",
+  "on_complete": "hold",
+  "rtl_target": {
+    "lat": 30.888118829597772,
+    "lon": 121.89523446596007
+  },
+  "waypoints": [
+    {
+      "id": 1,
+      "lat": 30.88828471,
+      "lon": 121.89514367,
+      "mode": "normal",
+      "heading_deg": 141.6
+    },
+    {
+      "id": 2,
+      "lat": 30.88824951,
+      "lon": 121.89517618,
+      "mode": "normal",
+      "heading_deg": 141.6
+    },
+    {
+      "id": 3,
+      "lat": 30.88816151,
+      "lon": 121.89525745,
+      "mode": "normal",
+      "heading_deg": 141.6
+    },
+    {
+      "id": 4,
+      "lat": 30.88807351,
+      "lon": 121.89533873,
+      "mode": "normal",
+      "heading_deg": 141.6
+    },
+    {
+      "id": 5,
+      "lat": 30.88803831,
+      "lon": 121.89537124,
+      "mode": "normal",
+      "heading_deg": 141.6
+    }
+  ]
+}
