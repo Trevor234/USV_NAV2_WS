@@ -15,6 +15,7 @@ topic_groups:
   localization_tf:
     - '^/(tf|tf_static|odom|robot_description)$'
     - '^/usv/localization_status$'
+    - '^/usv/ntrip_status$'
   lidar_raw:
     - '^/lidar/.*'
     - '^/usv/lidar_status$'

@@ -1,7 +1,36 @@
-# Deployment template for the NTRIP client. Supply connection values from the deployment environment.
-ntrip:
-  host: caster.example.invalid
-  port: 2101
-  mountpoint: "<NTRIP_MOUNTPOINT>"
-  username: "<NTRIP_USERNAME>"
-  password: "<NTRIP_PASSWORD>"
+# Deployment template for the FCU RTK NTRIP client (usv_fcu_bridge/ntrip_rtcm_node).
+# NEVER commit real credentials into git. Copy this file outside the repo (e.g.
+# /etc/usv_nav2/ntrip_params.yaml with mode 640) or provide values via environment
+# variables (USV_NTRIP_HOST, USV_NTRIP_PORT, USV_NTRIP_MOUNTPOINT,
+# USV_NTRIP_USERNAME, USV_NTRIP_PASSWORD in /etc/default/usv-nav2).
+#
+# Both standard ROS 2 YAML (`ntrip_rtcm_node: { ros__parameters: ... }`) and the
+# legacy flat `ntrip:` layout are accepted by real_orin.launch.py / real_usv.launch.py.
+ntrip_rtcm_node:
+  ros__parameters:
+    host: "caster.example.invalid"
+    port: 2101
+    mountpoint: "<NTRIP_MOUNTPOINT>"
+    # Prefer leaving username/password empty here and supplying them through
+    # USV_NTRIP_USERNAME and USV_NTRIP_PASSWORD in /etc/default/usv-nav2.
+    username: ""
+    password: ""
+    host_env: "USV_NTRIP_HOST"
+    port_env: "USV_NTRIP_PORT"
+    mountpoint_env: "USV_NTRIP_MOUNTPOINT"
+    username_env: "USV_NTRIP_USERNAME"
+    password_env: "USV_NTRIP_PASSWORD"
+    ntrip_version: 2
+    send_gga: true
+    gga_interval_s: 5.0
+    gga_timeout_s: 10.0
+    connect_timeout_s: 5.0
+    rtcm_timeout_s: 15.0
+    reconnect_initial_s: 2.0
+    reconnect_max_s: 30.0
+    max_rtcm_chunk_bytes: 720
+    rtcm_topic: "/mavros/gps_rtk/send_rtcm"
+    navsat_fix_topic: "/mavros/global_position/global"
+    gps_raw_topic: "/mavros/gpsstatus/gps1/raw"
+    status_topic: "/usv/ntrip_status"
+    rtcm_frame_id: "gnss_link"

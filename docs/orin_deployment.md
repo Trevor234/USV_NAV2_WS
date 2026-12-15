@@ -52,7 +52,7 @@ uname -m
   packages=(build-essential cmake git file binutils python3-colcon-common-extensions
             python3-numpy python3-yaml nlohmann-json3-dev libboost-dev geographiclib-tools
             ros-jazzy-ros-base ros-jazzy-ament-cmake-gtest ros-jazzy-ament-cmake-pytest
-            ros-jazzy-mavros ros-jazzy-mavros-msgs ros-jazzy-robot-state-publisher ros-jazzy-xacro)
+            ros-jazzy-mavros ros-jazzy-mavros-extras ros-jazzy-mavros-msgs ros-jazzy-robot-state-publisher ros-jazzy-xacro)
   for component in "${nav2[@]}"; do
     package=ros-jazzy-nav2-"$component"
     version=$(apt-cache madison "$package" | awk '$3 ~ /^1\.3\.14-/ && !found++ {print $3}')
@@ -302,3 +302,37 @@ bag=~/usv_nav2_bags/real_orin_20261210_120000
 ros2 bag info "$bag"
 ROS_DOMAIN_ID=91 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ros2 bag play "$bag" --clock
 ~~~
+
+## 7. 飞控 RTK 差分（NTRIP）接入
+
+RTK 接收机接入飞控（ArduRover 4.7.3）时，Orin 端由 `usv_fcu_bridge/ntrip_rtcm_node` 连接 NTRIP Caster（支持 NTRIP 1.0/2.0 与 HTTP chunked），校验 RTCM3 CRC-24Q 后按 MAVLink 720 字节上限切片发布到 `/mavros/gps_rtk/send_rtcm`，同时从 `/mavros/gpsstatus/gps1/raw`（兜底 `/mavros/global_position/global`）周期生成 `$GPGGA` 回传 VRS 基站。
+
+1. **凭据隔离配置**（二选一，严禁写入 Git 仓库）：
+   - **方式 A（推荐，写入板端 `/etc/default/usv-nav2`，权限 `640`）**：
+     ~~~bash
+     USV_NTRIP_HOST=<caster_host>
+     USV_NTRIP_PORT=<caster_port>
+     USV_NTRIP_MOUNTPOINT=<mountpoint>
+     USV_NTRIP_USERNAME=<username>
+     USV_NTRIP_PASSWORD=<password>
+     ~~~
+   - **方式 B（板端外部 YAML 文件）**：复制 [ntrip_params.yaml.example](../src/usv_nav2_bringup/config/ntrip_params.yaml.example) 到 `/etc/usv_nav2/ntrip_params.yaml`（权限 `640`），填写站点信息（账号密码仍推荐留空由环境变量注入）。
+
+2. **飞控侧参数确认**（ArduRover）：
+   - `GPS1_TYPE` 按实际 RTK 模块设置（例如 u-blox 设为 `2`、NMEA/UM982 按接线协议设置），确保飞控串口可接收 RTCM 注入；
+   - `GPS_INJECT_TO = 127`（默认广播给所有支持 RTK 的 GPS，或指定为 `0` 注入 GPS1）；
+   - `SRx_EXT_STAT` / `MAVn_EXT_STAT` ≥ 2 Hz，确保 `/mavros/gpsstatus/gps1/raw` 正常上报定位用于生成 `$GPGGA`。
+
+3. **启动与验收**：
+   ~~~bash
+   # 方式 A：使用 /etc/default/usv-nav2 或当前 shell 环境变量
+   ros2 launch usv_nav2_bringup real_usv.launch.py enable_ntrip:=true
+
+   # 方式 B：指定外部 YAML 文件（可选 ntrip_version:=1 或 2）
+   ros2 launch usv_nav2_bringup real_usv.launch.py enable_ntrip:=true ntrip_params_file:=/etc/usv_nav2/ntrip_params.yaml
+
+   # 验收：确认连接状态、RTCM 帧计数、飞控 RTK 收敛（fix_type: 5=Float, 6=Fixed）
+   ros2 topic echo --once /usv/ntrip_status
+   ros2 topic hz /mavros/gps_rtk/send_rtcm
+   ros2 topic echo --once /mavros/gpsstatus/gps1/raw --qos-profile sensor_data
+   ~~~

@@ -8,6 +8,8 @@ Hardware profile (Jetson Orin Nano Super, Ubuntu 24.04, ROS 2 Jazzy, Nav2 1.3.14
   no-LiDAR bench/water trials; pass enable_lidar:=true to enable Unitree L1 + water filter +
   Nav2 collision_monitor.
 - Visualization (optional): pass enable_rviz:=true to open RViz2 with config/real_usv.rviz.
+- RTK NTRIP (optional): pass enable_ntrip:=true (with USV_NTRIP_* env vars or ntrip_params_file:=...)
+  to inject RTCM3 corrections into the FCU via /mavros/gps_rtk/send_rtcm.
 - Recording (optional): pass enable_rosbag:=true to record to ~/usv_nav2_bags by default.
 """
 
@@ -141,6 +143,25 @@ def generate_launch_description():
             description='WebSocket telemetry push rate in Hz',
         ),
 
+        # Optional NTRIP RTK differential injection into FCU (/mavros/gps_rtk/send_rtcm)
+        DeclareLaunchArgument(
+            'enable_ntrip',
+            default_value='false',
+            choices=['false', 'true'],
+            description='Enable NTRIP RTCM3 client injecting corrections into FCU via MAVROS gps_rtk',
+        ),
+        DeclareLaunchArgument(
+            'ntrip_params_file',
+            default_value='',
+            description='External deployment NTRIP YAML file; leave empty to use USV_NTRIP_* env vars',
+        ),
+        DeclareLaunchArgument(
+            'ntrip_version',
+            default_value='',
+            choices=['', '1', '2'],
+            description='Optional NTRIP protocol version override (1 or 2)',
+        ),
+
         # Optional on-screen RViz2 visualization
         DeclareLaunchArgument(
             'enable_rviz',
@@ -177,6 +198,9 @@ def generate_launch_description():
                 'ws_port': LaunchConfiguration('ws_port'),
                 'enable_telemetry': LaunchConfiguration('enable_telemetry'),
                 'telemetry_rate_hz': LaunchConfiguration('telemetry_rate_hz'),
+                'enable_ntrip': LaunchConfiguration('enable_ntrip'),
+                'ntrip_params_file': LaunchConfiguration('ntrip_params_file'),
+                'ntrip_version': LaunchConfiguration('ntrip_version'),
                 **{argument.name: LaunchConfiguration(argument.name) for argument in rosbag_arguments},
             }.items(),
         ),

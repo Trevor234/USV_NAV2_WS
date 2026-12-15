@@ -26,6 +26,29 @@ def load(path):
     return yaml.safe_load(Path(path).read_text(encoding='utf-8'))
 
 
+def load_ntrip_parameters(ntrip_params_file, ntrip_version):
+    overrides = {}
+    if ntrip_version:
+        overrides['ntrip_version'] = int(ntrip_version)
+    if not ntrip_params_file:
+        return [overrides] if overrides else []
+    path = Path(ntrip_params_file).expanduser()
+    if not path.is_file():
+        raise ValueError(f'ntrip_params_file does not exist: {path}')
+    raw = load(path)
+    if not isinstance(raw, dict):
+        raise ValueError(f'ntrip_params_file must contain a YAML mapping: {path}')
+    if 'ntrip_rtcm_node' in raw or '/**' in raw:
+        return [str(path), overrides] if overrides else [str(path)]
+    if isinstance(raw.get('ntrip'), dict):
+        params = dict(raw['ntrip'])
+        params.update(overrides)
+        return [params]
+    raise ValueError(
+        f'ntrip_params_file must define ntrip_rtcm_node.ros__parameters or ntrip mapping: {path}'
+    )
+
+
 def configure(context):
     share = Path(get_package_share_directory('usv_nav2_bringup'))
     config = share / 'config'
@@ -179,6 +202,15 @@ def configure(context):
             name='water_cloud_filter_node', output='screen',
             parameters=[lidar_params_file, {'backend': arg('perception_backend')}],
         ))
+    if arg('enable_ntrip') == 'true':
+        ntrip_parameters = load_ntrip_parameters(
+            arg('ntrip_params_file'), arg('ntrip_version'),
+        )
+        actions.append(Node(
+            package='usv_fcu_bridge', executable='ntrip_rtcm_node',
+            name='ntrip_rtcm_node', output='screen',
+            parameters=ntrip_parameters,
+        ))
     if arg('enable_rosbag') == 'true':
         metadata = {
             'launch_profile': arg('rosbag_prefix'),
@@ -186,6 +218,7 @@ def configure(context):
             'thrust_input_mode': input_mode,
             'enable_lidar': arg('enable_lidar'),
             'lidar_source': arg('lidar_source'),
+            'enable_ntrip': arg('enable_ntrip'),
             'controller_id': controller,
             'planner_id': arg('planner_id'),
             'mppi_backend': arg('mppi_backend'),
@@ -245,6 +278,11 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_telemetry', default_value='true',
                               choices=['true', 'false']),
         DeclareLaunchArgument('telemetry_rate_hz', default_value='5.0'),
+        DeclareLaunchArgument('enable_ntrip', default_value='false', choices=['false', 'true']),
+        DeclareLaunchArgument('ntrip_params_file', default_value='',
+                              description='External NTRIP YAML path; empty uses USV_NTRIP_* env vars'),
+        DeclareLaunchArgument('ntrip_version', default_value='', choices=['', '1', '2'],
+                              description='Optional NTRIP protocol version override (1 or 2)'),
         DeclareLaunchArgument('enable_rosbag', default_value='false', choices=['false', 'true']),
         DeclareLaunchArgument('rosbag_dir', default_value=''),
         DeclareLaunchArgument('rosbag_prefix', default_value='real_orin'),

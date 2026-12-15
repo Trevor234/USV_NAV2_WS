@@ -27,7 +27,8 @@ MAVROS_TOPICS = {
     '/mavros/state', '/mavros/local_position/odom', '/mavros/imu/data', '/mavros/rc/in',
     '/mavros/rc/out', '/mavros/rc/override', '/mavros/setpoint_velocity/cmd_vel',
     '/mavros/battery', '/mavros/global_position/global', '/mavros/global_position/gp_origin',
-    '/mavros/gpsstatus/gps1/raw', '/mavros/statustext/recv', '/mavros/esc_telemetry',
+    '/mavros/gpsstatus/gps1/raw', '/mavros/gps_rtk/send_rtcm',
+    '/mavros/statustext/recv', '/mavros/esc_telemetry',
 }
 LIGHT_EXCLUDE = {
     '/lidar/points', '/local_costmap/costmap', '/local_costmap/costmap_updates',
@@ -35,6 +36,7 @@ LIGHT_EXCLUDE = {
 }
 LIGHT_TOPICS = MAVROS_TOPICS | {
     '/tf', '/tf_static', '/odom', '/robot_description', '/usv/localization_status',
+    '/usv/ntrip_status',
     '/lidar/imu', '/usv/lidar_status', '/perception/obstacles_cloud', '/perception/scan',
     '/cmd_vel_nav', '/cmd_vel_smoothed', '/cmd_vel', '/speed_limit', '/usv/mppi_thrust',
     '/usv/thrust/status', '/usv/fcu_bridge/status', '/mppi/optimal_trajectory', '/mppi/status',
@@ -190,6 +192,7 @@ def test_recording_defaults(entry, launch_path, inspect_launch, launch_log, monk
             output_mode='mavros_guided_vel', thrust_input_mode='inverse_dynamics',
             enable_lidar='true' if entry == 'real_orin' else 'false',
             lidar_source='external' if entry == 'sitl_nav2' else 'unitree_l1',
+            enable_ntrip='false',
             mppi_backend='cuda' if entry == 'real_usv' else 'auto',
             perception_backend='cuda' if entry == 'real_usv' else 'auto',
         )

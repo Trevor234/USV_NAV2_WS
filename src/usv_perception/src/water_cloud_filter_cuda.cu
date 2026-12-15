@@ -6,6 +6,8 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <type_traits>
 
 #include "usv_perception/virtual_scan.hpp"
 #include "usv_perception/water_filter_math.hpp"
@@ -16,43 +18,143 @@ namespace
 {
 constexpr int block_size = 256;
 
-void check(cudaError_t result)
+void check(cudaError_t result, const char * context = nullptr)
 {
-  if (result != cudaSuccess) {throw std::runtime_error(cudaGetErrorString(result));}
+  if (result != cudaSuccess) {
+    std::string message = context ? std::string(context) + ": " : std::string();
+    message += cudaGetErrorName(result);
+    message += " (";
+    message += cudaGetErrorString(result);
+    message += ')';
+    throw std::runtime_error(message);
+  }
 }
 
 template<typename T>
 struct Buffer
 {
+  static_assert(std::is_trivially_copyable_v<T>, "CUDA Buffer<T> requires trivially copyable T");
+
   T * device{};
   T * host{};
-  ~Buffer()
+  std::size_t capacity{};
+
+  Buffer() = default;
+  ~Buffer() noexcept {reset();}
+
+  Buffer(const Buffer &) = delete;
+  Buffer & operator=(const Buffer &) = delete;
+  Buffer(Buffer &&) = delete;
+  Buffer & operator=(Buffer &&) = delete;
+
+  void reset() noexcept
   {
-    if (device) {cudaFree(device);}
-    if (host) {cudaFreeHost(host);}
+    if (device) {
+      (void)cudaFree(device);
+      device = nullptr;
+    }
+    if (host) {
+      (void)cudaFreeHost(host);
+      host = nullptr;
+    }
+    capacity = 0;
   }
 
   void allocate(std::size_t size, bool pinned = false)
   {
-    check(cudaMalloc(&device, size * sizeof(T)));
-    if (pinned) {check(cudaMallocHost(&host, size * sizeof(T)));}
+    if (size == 0) {
+      throw std::invalid_argument("CUDA buffer allocation size must be positive");
+    }
+    if (size > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
+      throw std::overflow_error("CUDA buffer allocation byte size overflow");
+    }
+    reset();
+    const std::size_t bytes = size * sizeof(T);
+    T * new_device = nullptr;
+    T * new_host = nullptr;
+    check(cudaMalloc(&new_device, bytes), "cudaMalloc");
+    if (pinned) {
+      const cudaError_t host_status = cudaMallocHost(&new_host, bytes);
+      if (host_status != cudaSuccess) {
+        (void)cudaFree(new_device);
+        check(host_status, "cudaMallocHost");
+      }
+    }
+    device = new_device;
+    host = new_host;
+    capacity = size;
   }
 
-  void download(std::size_t size, cudaStream_t stream)
+  void uploadFrom(const T * src, std::size_t size, cudaStream_t stream)
   {
-    check(cudaMemcpyAsync(host, device, size * sizeof(T), cudaMemcpyDeviceToHost, stream));
+    if (size == 0) {return;}
+    if (!src || !device || !host || size > capacity) {
+      throw std::out_of_range("CUDA buffer upload exceeds allocated pinned capacity");
+    }
+    std::copy_n(src, size, host);
+    check(cudaMemcpyAsync(device, host, size * sizeof(T), cudaMemcpyHostToDevice, stream),
+      "cudaMemcpyAsync(H2D)");
+  }
+
+  void download(std::size_t size, cudaStream_t stream) const
+  {
+    if (size == 0) {return;}
+    if (!device || !host || size > capacity) {
+      throw std::out_of_range("CUDA buffer download exceeds allocated pinned capacity");
+    }
+    check(cudaMemcpyAsync(host, device, size * sizeof(T), cudaMemcpyDeviceToHost, stream),
+      "cudaMemcpyAsync(D2H)");
+  }
+
+  void zero(std::size_t size, cudaStream_t stream) const
+  {
+    if (size == 0) {return;}
+    if (!device || size > capacity) {
+      throw std::out_of_range("CUDA buffer zero exceeds allocated capacity");
+    }
+    check(cudaMemsetAsync(device, 0, size * sizeof(T), stream), "cudaMemsetAsync");
   }
 };
 
 struct Stream
 {
   cudaStream_t handle{};
-  Stream() {check(cudaStreamCreateWithFlags(&handle, cudaStreamNonBlocking));}
-  ~Stream() {cudaStreamDestroy(handle);}
+
+  Stream()
+  {
+    check(cudaStreamCreateWithFlags(&handle, cudaStreamNonBlocking), "cudaStreamCreateWithFlags");
+  }
+
+  ~Stream() noexcept {reset();}
+
+  Stream(const Stream &) = delete;
+  Stream & operator=(const Stream &) = delete;
+  Stream(Stream &&) = delete;
+  Stream & operator=(Stream &&) = delete;
+
+  void synchronize() const
+  {
+    if (!handle) {
+      throw std::logic_error("Cannot synchronize an invalid CUDA stream");
+    }
+    check(cudaStreamSynchronize(handle), "cudaStreamSynchronize");
+  }
+
+  void reset() noexcept
+  {
+    if (handle) {
+      (void)cudaStreamSynchronize(handle);
+      (void)cudaStreamDestroy(handle);
+      handle = nullptr;
+    }
+  }
 };
 
 int tableCapacity(int points)
 {
+  if (points <= 0 || points > (1 << 29)) {
+    throw std::invalid_argument("Water filter CUDA point capacity out of range");
+  }
   int capacity = 2;
   while (capacity / 2 < points) {capacity *= 2;}
   return capacity;
@@ -134,8 +236,8 @@ public:
     ranges_.allocate(bins, true);
     count_.allocate(1, true);
     check(cub::DeviceSelect::Flagged(nullptr, cub_bytes_, input_.device, flags_.device,
-      output_.device, count_.device, max_points, stream_.handle));
-    cub_.allocate(cub_bytes_);
+      output_.device, count_.device, max_points, stream_.handle), "cub::DeviceSelect::Flagged(query)");
+    cub_.allocate(std::max<std::size_t>(1, cub_bytes_));
   }
 
   const char * backend() const override {return "cuda";}
@@ -176,11 +278,9 @@ private:
     const auto stream = stream_.handle;
     const int n = static_cast<int>(points.size());
     const int table_size = tableCapacity(n);
-    std::copy(points.begin(), points.end(), input_.host);
-    check(cudaMemcpyAsync(input_.device, input_.host, n * sizeof(Point3),
-      cudaMemcpyHostToDevice, stream));
-    check(cudaMemsetAsync(entries_.device, 0, table_size * sizeof(int), stream));
-    check(cudaMemsetAsync(counts_.device, 0, table_size * sizeof(int), stream));
+    input_.uploadFrom(points.data(), points.size(), stream);
+    entries_.zero(table_size, stream);
+    counts_.zero(table_size, stream);
     if (scan) {
       clearScan<<<(bins_ + block_size - 1) / block_size, block_size, 0, stream>>>(
         bins_, ranges_.device);
@@ -196,16 +296,20 @@ private:
       input_.device, n, slots_.device, counts_.device, config_.min_points_per_voxel,
       bins_, scanStep(bins_), config_.min_range, config_.max_range, flags_.device,
       scan ? ranges_.device : nullptr);
-    check(cudaGetLastError());
+    check(cudaGetLastError(), "water cloud filter kernel launch");
     check(cub::DeviceSelect::Flagged(cub_.device, cub_bytes_, input_.device, flags_.device,
-      output_.device, count_.device, n, stream));
+      output_.device, count_.device, n, stream), "cub::DeviceSelect::Flagged");
     // Transfer the bounded input count in one batch to avoid a second
     // synchronization just to read the selected count.
     output_.download(n, stream);
     count_.download(1, stream);
     if (scan) {ranges_.download(bins_, stream);}
-    check(cudaStreamSynchronize(stream));
-    output.assign(output_.host, output_.host + *count_.host);
+    stream_.synchronize();
+    const int selected = *count_.host;
+    if (selected < 0 || selected > n) {
+      throw std::runtime_error("CUDA water cloud filter returned out-of-range obstacle count");
+    }
+    output.assign(output_.host, output_.host + selected);
     if (scan) {
       static_assert(sizeof(float) == sizeof(unsigned int));
       std::memcpy(scan->ranges.data(), ranges_.host, bins_ * sizeof(float));
@@ -214,25 +318,37 @@ private:
 
   WaterFilterConfig config_;
   int capacity_, bins_;
-  Stream stream_;
   Buffer<Point3> input_, output_;
   Buffer<Voxel> keys_;
   Buffer<int> entries_, counts_, slots_, count_;
   Buffer<unsigned int> ranges_;
   Buffer<unsigned char> flags_, cub_;
   std::size_t cub_bytes_{};
+  // Declared last so stream_ is synchronized and destroyed before any buffer is freed.
+  Stream stream_;
 };
 }  // namespace
 
 bool cudaWaterDevicePresent()
 {
   int count{};
-  return cudaGetDeviceCount(&count) == cudaSuccess && count > 0;
+  const cudaError_t status = cudaGetDeviceCount(&count);
+  if (status != cudaSuccess) {
+    (void)cudaGetLastError();
+    return false;
+  }
+  return count > 0;
 }
 
 std::unique_ptr<WaterCloudFilterBackend> makeCudaWaterCloudFilter(
   WaterFilterConfig config, std::size_t max_points, std::size_t bins)
 {
-  return std::make_unique<CudaWaterCloudFilter>(config, max_points, bins);
+  if (max_points == 0 || max_points > (1u << 29) ||
+    bins > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+  {
+    throw std::invalid_argument("Water filter CUDA dimensions out of range");
+  }
+  return std::make_unique<CudaWaterCloudFilter>(
+    config, static_cast<int>(max_points), static_cast<int>(bins));
 }
 }  // namespace usv_perception
