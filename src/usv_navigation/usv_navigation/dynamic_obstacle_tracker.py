@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Detect and predict moving obstacles for the WAM-V local costmap.
+"""Detect and predict moving obstacles for the boat's costmaps.
 
 This node deliberately keeps the first dynamic-obstacle implementation small
 and auditable:
@@ -15,7 +15,7 @@ newly appearing cluster is retained briefly even before a velocity estimate is
 available; this is conservative and prevents a stationary target vessel from
 being ignored on its first observations.
 
-The published prediction cloud is in ``wamv/wamv/base_link``.  Nav2 can then
+The published prediction cloud is in the configured boat frame. Nav2 can then
 use it as a local observation whose range is measured from the boat rather
 than from the map origin.  The topic is published every cycle, including an
 empty cloud, so expired tracks disappear deterministically.
@@ -23,15 +23,17 @@ empty cloud, so expired tracks disappear deterministically.
 
 from dataclasses import dataclass
 import math
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Sequence, Set, Tuple
 
 from geometry_msgs.msg import Pose, PoseArray
+import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.time import Time
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
-from std_msgs.msg import Float32MultiArray
+from std_msgs.msg import Float32MultiArray, Header
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -39,27 +41,31 @@ from visualization_msgs.msg import Marker, MarkerArray
 XY = Tuple[float, float]
 
 
-def _stamp_seconds(msg: PointCloud2, fallback: float) -> float:
-    value = float(msg.header.stamp.sec) + float(msg.header.stamp.nanosec) * 1e-9
-    return value if value > 0.0 else fallback
+def _finite_xyz(msg: PointCloud2):
+    """Keep finite XYZ coordinates even when the input is incorrectly marked dense."""
+    raw = point_cloud2.read_points(msg, field_names=('x', 'y', 'z'))
+    x, y, z = (raw[axis].astype(np.float64, copy=False) for axis in 'xyz')
+    finite = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
+    if finite.all():
+        return x, y, z
+    return x[finite], y[finite], z[finite]
 
 
-def _transform_xy(point: XY, transform) -> XY:
-    """Apply a geometry_msgs TransformStamped to an XY point."""
+def _transform_xy(point, transform, z=0.0):
+    """Project a point or whole scan into XY after applying its 3D transform."""
     q = transform.transform.rotation
     tx = float(transform.transform.translation.x)
     ty = float(transform.transform.translation.y)
-    # Rotation matrix for yaw only is sufficient for a horizontal costmap;
-    # retain the full quaternion terms so roll/pitch from boat motion do not
-    # silently corrupt the x/y transform for elevated point returns.
-    x, y = float(point[0]), float(point[1])
+    x, y = point
     qx, qy, qz, qw = float(q.x), float(q.y), float(q.z), float(q.w)
     xx = 1.0 - 2.0 * (qy * qy + qz * qz)
     xy = 2.0 * (qx * qy - qz * qw)
     yx = 2.0 * (qx * qy + qz * qw)
     yy = 1.0 - 2.0 * (qx * qx + qz * qz)
-    return (tx + xx * x + xy * y,
-            ty + yx * x + yy * y)
+    xz = 2.0 * (qx * qz + qy * qw)
+    yz = 2.0 * (qy * qz - qx * qw)
+    return (tx + xx * x + xy * y + xz * z,
+            ty + yx * x + yy * y + yz * z)
 
 
 def _inverse_transform_xy(point: XY, transform) -> XY:
@@ -232,10 +238,6 @@ class DynamicObstacleTracker(Node):
         self._static_cells: Set[Tuple[int, int]] = set()
         self._tracks: Dict[int, Track] = {}
         self._next_id = 1
-        self._last_scan: Optional[PointCloud2] = None
-        # Use the node clock for association. Sensor timestamps in the VRX
-        # bridge can repeat or arrive out of order; dividing by those tiny
-        # deltas produced the 5 m/s speed spikes seen in the first A/B run.
         self._last_measurement_stamp = self._started_at
         self.create_timer(self.period, self._publish)
         self.get_logger().info(
@@ -243,49 +245,24 @@ class DynamicObstacleTracker(Node):
             f'horizon={self.horizon:.1f}s, static_match={self.static_match:.1f}m')
 
     def _on_static_map(self, msg: PointCloud2):
-        cells: Set[Tuple[int, int]] = set()
+        if msg.header.frame_id != self.world_frame:
+            self.get_logger().warn(
+                f'ignore static map in {msg.header.frame_id}, expected {self.world_frame}',
+                throttle_duration_sec=5.0)
+            return
         try:
-            for x, y, _z in point_cloud2.read_points(
-                    msg, field_names=('x', 'y', 'z'), skip_nans=True):
-                cells.add((math.floor(float(x) / self.static_voxel),
-                           math.floor(float(y) / self.static_voxel)))
+            # The background can contain 200k points. Avoid iterating over
+            # NumPy records in the same executor that receives TF and scans.
+            x, y, _ = _finite_xyz(msg)
+            ix = np.floor(x / self.static_voxel).astype(np.int64)
+            iy = np.floor(y / self.static_voxel).astype(np.int64)
+            cells = set(zip(ix.tolist(), iy.tolist()))
         except Exception as exc:
             self.get_logger().warn(
                 f'cannot read static map cloud: {exc}',
                 throttle_duration_sec=5.0)
             return
         self._static_cells = cells
-
-    def _lookup(self, target: str, source: str):
-        if target == source:
-            return None
-        return self._tf_buffer.lookup_transform(
-            target, source, rclpy.time.Time(),
-            timeout=rclpy.duration.Duration(seconds=0.2))
-
-    def _to_world(self, points: Sequence[XY], source: str) -> List[XY]:
-        if source == self.world_frame:
-            return list(points)
-        try:
-            transform = self._lookup(self.world_frame, source)
-        except TransformException as exc:
-            self.get_logger().warn(
-                f'skip scan: TF {source}->{self.world_frame} unavailable: {exc}',
-                throttle_duration_sec=3.0)
-            return []
-        return [_transform_xy(pt, transform) for pt in points]
-
-    def _to_base(self, points: Sequence[XY], source: str) -> List[XY]:
-        if source == self.base_frame:
-            return list(points)
-        try:
-            transform = self._lookup(self.base_frame, source)
-        except TransformException as exc:
-            self.get_logger().warn(
-                f'cannot publish predictions: TF {source}->{self.base_frame} unavailable: {exc}',
-                throttle_duration_sec=3.0)
-            return []
-        return [_transform_xy(pt, transform) for pt in points]
 
     def _is_static(self, point: XY) -> bool:
         if not self._static_cells:
@@ -312,36 +289,38 @@ class DynamicObstacleTracker(Node):
             # The structure-map accumulator is still learning fixed shore and
             # buoy returns. Publishing no tracks during this interval avoids
             # turning the bootstrap scan into a false dynamic target.
-            self._last_scan = msg
             return
-        # The scan timestamp is useful for diagnostics but is not safe for
-        # velocity estimation when a bridge republishes a cloud with a stale
-        # or repeated header. Associate measurements on a strictly monotonic
-        # simulation-clock timeline instead.
-        stamp = max(now, self._last_measurement_stamp + 1.0e-3)
-        self._last_measurement_stamp = stamp
-        raw: List[XY] = []
+        # Use one acquisition time for both TF and velocity estimation. Legacy
+        # zero-stamped scans request the latest pose and use receipt time.
+        if msg.header.stamp.sec < 0 or msg.header.stamp.nanosec >= 1_000_000_000:
+            return
+        scan_time = Time.from_msg(msg.header.stamp)
+        stamp = scan_time.nanoseconds * 1e-9 if scan_time.nanoseconds else now
+        if stamp <= self._last_measurement_stamp or not -0.1 <= now - stamp <= self.timeout:
+            return
         try:
-            for x, y, _z in point_cloud2.read_points(
-                    msg, field_names=('x', 'y', 'z'), skip_nans=True):
-                x, y = float(x), float(y)
-                if math.isfinite(x) and math.isfinite(y):
-                    raw.append((x, y))
+            x, y, z = _finite_xyz(msg)
+            if x.size and msg.header.frame_id != self.world_frame:
+                # The upstream filter already gates stamped scans on this TF.
+                # Never block the executor that also services the TF listener.
+                transform = self._tf_buffer.lookup_transform(
+                    self.world_frame, msg.header.frame_id, scan_time)
+                x, y = _transform_xy((x, y), transform, z)
+        except TransformException as exc:
+            self.get_logger().warn(f'skip scan: no matching TF: {exc}',
+                                   throttle_duration_sec=3.0)
+            return
         except Exception as exc:
             self.get_logger().warn(f'cannot read raw cloud: {exc}',
                                    throttle_duration_sec=3.0)
             return
-        world = self._to_world(raw, msg.header.frame_id)
-        if not world:
-            self._last_scan = msg
-            return
-        residual = [pt for pt in world if not self._is_static(pt)]
+        self._last_measurement_stamp = stamp
+        residual = [pt for pt in zip(x.tolist(), y.tolist()) if not self._is_static(pt)]
         clusters = _grid_clusters(
             residual, self.cluster_cell, self.cluster_min,
             self.cluster_extent, self.cluster_max)
         measurements = [_centroid(cluster) for cluster in clusters]
         self._update_tracks(measurements, stamp)
-        self._last_scan = msg
 
     @staticmethod
     def _pair_dt(track: 'Track', stamp: float) -> float:
@@ -357,6 +336,11 @@ class DynamicObstacleTracker(Node):
         return max(0.05, min(1.0, stamp - track.last_update))
 
     def _update_tracks(self, measurements: Sequence[XY], stamp: float):
+        # Drop stale tracks before association. The first scan after a gap
+        # must not resurrect an expired velocity estimate.
+        for track_id, track in list(self._tracks.items()):
+            if stamp - track.last_seen > self.timeout:
+                del self._tracks[track_id]
         matched: Set[int] = set()
         matched_measurements: Set[int] = set()
         pairs: List[Tuple[float, int, int, XY]] = []
@@ -395,12 +379,7 @@ class DynamicObstacleTracker(Node):
         for track_id, track in list(self._tracks.items()):
             if track_id not in matched:
                 track.missed += 1
-            # Two independent bounds: an absolute age (so a track that keeps
-            # flickering in and out cannot live forever) and, when enabled, a
-            # consecutive-miss count (so a target that simply vanished stops
-            # being coasted on stale velocity).
-            if (stamp - track.last_seen > self.timeout or
-                    (self.max_missed > 0 and track.missed > self.max_missed)):
+            if self.max_missed > 0 and track.missed > self.max_missed:
                 del self._tracks[track_id]
 
         for measurement_index, measurement in enumerate(measurements):
@@ -416,7 +395,9 @@ class DynamicObstacleTracker(Node):
         active = []
         for track in self._tracks.values():
             age = max(0.0, now - track.last_seen)
-            if age > self.timeout or track.hits < self.min_hits:
+            if age > self.timeout:
+                continue
+            if track.hits < self.min_hits:
                 # Keep a just-created track for the configured conservative
                 # hold, but do not publish arbitrary one-frame spray forever.
                 if not (track.hits == 1 and age <= self.new_hold):
@@ -425,7 +406,7 @@ class DynamicObstacleTracker(Node):
                 active.append(track)
         return active
 
-    def _prediction_world(self, track: Track, now: float) -> List[XY]:
+    def _prediction_world(self, track: Track, now: float, boat: XY) -> List[XY]:
         age = max(0.0, now - track.last_update)
         x0 = track.x + track.vx * age
         y0 = track.y + track.vy * age
@@ -434,16 +415,33 @@ class DynamicObstacleTracker(Node):
         for i in range(steps + 1):
             t = min(self.horizon, i * self.pred_step)
             x, y = x0 + track.vx * t, y0 + track.vy * t
-            if math.hypot(x, y) <= self.publish_range:
+            if math.hypot(x - boat[0], y - boat[1]) <= self.publish_range:
                 points.append((x, y))
         return points
 
-    def _publish(self):
-        now = self.get_clock().now().nanoseconds * 1e-9
-        tracks = self._active_tracks(now)
+    def _project_predictions(self, tracks: Sequence[Track], stamp: Time):
+        # One planar boat pose defines the prediction epoch, range origin and
+        # inverse projection. Nav2 can transform the result back at that stamp.
+        if not tracks:
+            return stamp, [], []
+        try:
+            pose_tf = self._tf_buffer.lookup_transform(
+                self.world_frame, self.base_frame, Time())
+        except TransformException as exc:
+            self.get_logger().warn(f'cannot project predictions: {exc}',
+                                   throttle_duration_sec=3.0)
+            return stamp, [], []
+        origin = pose_tf.transform.translation
+        pose_time = Time.from_msg(pose_tf.header.stamp)
+        if pose_time.nanoseconds:
+            age = (stamp.nanoseconds - pose_time.nanoseconds) * 1e-9
+            if not -0.1 <= age <= self.timeout:
+                return stamp, [], []
+            stamp = pose_time
+        epoch = stamp.nanoseconds * 1e-9
         world_points: List[XY] = []
         for track in tracks:
-            prediction = self._prediction_world(track, now)
+            prediction = self._prediction_world(track, epoch, (origin.x, origin.y))
             for x, y in prediction:
                 world_points.append((x, y))
                 # Put a small cross around each predicted centre. Nav2's
@@ -453,25 +451,25 @@ class DynamicObstacleTracker(Node):
                 world_points.append((x - self.pred_radius, y))
                 world_points.append((x, y + self.pred_radius))
                 world_points.append((x, y - self.pred_radius))
-        base_points = self._to_base(world_points, self.world_frame)
-        header = PointCloud2().header
-        header.frame_id = self.base_frame
-        # Nav2's obstacle layer uses the observation stamp for freshness. A
-        # zero stamp makes predictions look permanently stale and prevents a
-        # clean empty cloud from clearing the dynamic source.
-        header.stamp = self.get_clock().now().to_msg()
+        base_points = [_inverse_transform_xy(point, pose_tf) for point in world_points]
+        return stamp, world_points, base_points
+
+    def _publish(self):
+        clock_time = self.get_clock().now()
+        now = clock_time.nanoseconds * 1e-9
+        tracks = self._active_tracks(now)
+        stamp, world_points, base_points = self._project_predictions(tracks, clock_time)
+        header = Header(frame_id=self.base_frame, stamp=stamp.to_msg())
         cloud = point_cloud2.create_cloud_xyz32(
             header, [(x, y, 0.8) for x, y in base_points])
         self._cloud_pub.publish(cloud)
 
-        pose_array = PoseArray()
-        pose_array.header = header
+        pose_array = PoseArray(header=Header(frame_id=self.world_frame, stamp=stamp.to_msg()))
         for x, y in world_points:
             pose = Pose()
             pose.position.x, pose.position.y, pose.position.z = x, y, 0.8
             pose.orientation.w = 1.0
             pose_array.poses.append(pose)
-        pose_array.header.frame_id = self.world_frame
         self._pose_pub.publish(pose_array)
         self._publish_markers(tracks, now)
         max_speed = max((track.speed for track in tracks), default=0.0)

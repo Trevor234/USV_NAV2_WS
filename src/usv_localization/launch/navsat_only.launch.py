@@ -1,8 +1,7 @@
-"""Anchor Point-LIO's local world frame with the real RTK fix.
+"""Anchor a local odometry frame to geographic coordinates.
 
-This launch intentionally does not start an EKF or any actuator node. It keeps
-the existing RTK interface (/gps/fix and /gps/vel) and publishes the
-navsat_transform output for later global-frame fusion.
+The real MAVROS launch supplies boat-centred FCU odometry and its yaw.
+Standalone and bench callers can still provide LIO and a separate heading.
 """
 
 import os
@@ -31,7 +30,7 @@ def generate_launch_description():
         description='Unitree L1 IMU topic')
     odometry_topic = DeclareLaunchArgument(
         'odometry_topic', default_value='/aft_mapped_to_init',
-        description='Point-LIO odometry topic')
+        description='Local odometry topic used to establish the geographic transform')
     navsat_imu_topic = DeclareLaunchArgument(
         'navsat_imu_topic', default_value='/gps/heading_imu',
         description='IMU topic consumed by navsat_transform; '
@@ -53,9 +52,7 @@ def generate_launch_description():
         description='RTK yaw describes this boat frame; empty retains IMU yaw semantics')
     use_odometry_yaw = DeclareLaunchArgument(
         'use_odometry_yaw', default_value='false',
-        description='Use Point-LIO odometry yaw instead of IMU yaw when true; '
-                    'keep false so navsat anchors utm->camera_init with the '
-                    'RTK yaw carried by /gps/heading_imu')
+        description='Use earth-referenced odometry yaw for the geographic transform')
 
     heading_imu = Node(
         package='usv_navigation',
@@ -76,8 +73,7 @@ def generate_launch_description():
         }],
     )
 
-    # With RTK heading enabled, navsat_transform consumes heading_imu_topic;
-    # otherwise it keeps the historical raw IMU path.
+    # navsat_transform ignores this remap when using the FCU odometry yaw.
     navsat_imu = LaunchConfiguration('navsat_imu_topic')
     navsat = Node(
         package='robot_localization',

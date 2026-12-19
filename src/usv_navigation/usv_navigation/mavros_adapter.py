@@ -9,13 +9,13 @@ and hands us the same information, but in different message types.  Rather than
 teach every downstream node about MAVROS types, this node re-publishes the three
 interfaces the rest of the stack already speaks:
 
-  /gps/fix          sensor_msgs/NavSatFix   <- /mavros/gpsstatus/gps1/raw
+  /gps/antenna_fix  sensor_msgs/NavSatFix   <- /mavros/gpsstatus/gps1/raw
   /gps/heading      std_msgs/Float64        <- GPSRAW.yaw (dual-antenna RTK)
   /target/geopath   geographic_msgs/GeoPath <- /mavros/mission/waypoints
 
-Because the output topics are unchanged, ``target_to_goal``,
-``target_waypoints_to_goals``, ``geodetic_path_publisher`` and
-``navsat_transform`` need no modification at all.
+The standalone default fix topic is /gps/fix. Real launches override it
+to /gps/antenna_fix. Only fcu_localization publishes the boat-centre
+/gps/fix used for navigation and geodetic conversion.
 
 Two conversions are easy to get wrong and are deliberate here
 -------------------------------------------------------------
@@ -131,8 +131,14 @@ class MavrosAdapter(Node):
         self._pull_future = None
         self._pull_sent_at = 0.0
         if self._publish_mission_route:
+            # Observe short bursts in order: clearing then uploading the same
+            # points constitutes a new mission. A depth-one reader can drop
+            # the clear before the executor runs. Only the latest resulting
+            # GeoPath is retained for late-joining converters.
+            mission_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
+                                     durability=DurabilityPolicy.TRANSIENT_LOCAL)
             self.create_subscription(
-                WaypointList, self._mission_topic, self._on_mission, route_qos)
+                WaypointList, self._mission_topic, self._on_mission, mission_qos)
             self._pull_client = self.create_client(
                 WaypointPull, str(self.get_parameter('mission_pull_service').value))
             self.create_timer(max(0.2, float(
@@ -146,6 +152,10 @@ class MavrosAdapter(Node):
         self._mission_stamp_ns = 0
         self._last_route = None
         self._mission_update = 'none'
+        self._mission_observation = 'none' if self._publish_mission_route else 'disabled'
+        self._mission_revision = 0
+        self._mission_list_time = None
+        self._mission_error = None
         self._last_fix_data = None
         self._last_heading_deg = None
 
@@ -239,6 +249,9 @@ class MavrosAdapter(Node):
         ``skip_home`` drops the first item (ArduPilot stores the home/launch
         point as item 0 when the mission is uploaded by a GCS).
         """
+        self._mission_list_time = time.monotonic()
+        self._mission_observation = 'unchanged'
+        error = None
         poses = []
         skipped = 0
         for index, waypoint in enumerate(msg.waypoints):
@@ -251,22 +264,22 @@ class MavrosAdapter(Node):
             # Local NED/ENU mission coordinates cannot be read as latitude and
             # longitude even if their numeric values happen to be in range.
             if int(waypoint.frame) not in (0, 3, 5, 6, 10, 11):
-                self.get_logger().error('non-global FC navigation waypoint; clearing route')
-                poses = []
+                error = f'FC waypoint {index} uses a non-global frame'
                 break
             latitude = float(waypoint.x_lat)
             longitude = float(waypoint.y_long)
+            yaw_deg = float(waypoint.param4)
             if not (math.isfinite(latitude) and math.isfinite(longitude) and
                     -90.0 <= latitude <= 90.0 and
                     -180.0 <= longitude <= 180.0 and
-                    math.isfinite(float(waypoint.z_alt))):
-                self.get_logger().error('invalid FC navigation waypoint; clearing route')
-                poses = []
+                    math.isfinite(float(waypoint.z_alt)) and not math.isinf(yaw_deg)):
+                error = f'FC waypoint {index} has invalid coordinates or heading'
                 break
-            # Guard against a command item that slipped through with (0, 0).
+            # Non-navigation commands and Home were already filtered. Skipping
+            # an unresolved NAV point here could connect two unintended legs.
             if abs(latitude) < 1e-6 and abs(longitude) < 1e-6:
-                skipped += 1
-                continue
+                error = f'FC waypoint {index} has an unresolved zero position'
+                break
             pose = GeoPoseStamped()
             pose.pose.position.latitude = latitude
             pose.pose.position.longitude = longitude
@@ -274,7 +287,6 @@ class MavrosAdapter(Node):
             # param4 carries the operator's heading for NAV_WAYPOINT.  A NaN
             # means "no constraint"; leave frame_id empty so downstream falls
             # back to "reuse the previous segment's heading".
-            yaw_deg = float(waypoint.param4)
             if math.isfinite(yaw_deg):
                 yaw_enu = math.pi / 2.0 - math.radians(yaw_deg % 360.0)
                 yaw_enu = (yaw_enu + math.pi) % (2.0 * math.pi) - math.pi
@@ -286,19 +298,34 @@ class MavrosAdapter(Node):
                 pose.header.frame_id = ''
             poses.append(pose)
 
-        if not poses:
-            if self._last_route_signature is not None or not self._mission_seen:
+        was_rejected = self._mission_error is not None
+        if error and error != self._mission_error:
+            self.get_logger().error(f'{error}; rejecting the entire route')
+        self._mission_error = error
+        if error or not poses:
+            if error:
+                self._mission_observation = 'rejected'
+            if not self._mission_seen or (
+                    self._last_route is not None and (not error or not was_rejected)):
                 self._mission_seen = True
-                self._last_route_signature = None
-                self._last_route = None
                 self._mission_update = 'cleared'
+                self._mission_revision += 1
+                if not error:
+                    self._mission_observation = 'cleared'
                 empty = GeoPath()
-                empty.header.stamp = self.get_clock().now().to_msg()
                 empty.header.frame_id = 'wgs84'
+                # Reject the update immediately, but keep the last validated
+                # identity for a correction. Otherwise a bad append followed by
+                # the original list silently restarts a cancelled mission.
+                if error and self._last_route is not None:
+                    empty.header.stamp = copy.deepcopy(self._last_route.header.stamp)
+                else:
+                    # Explicit clear has no mission ID. A later upload is new.
+                    self._last_route_signature = None
+                    self._last_route = None
                 self._route_pub.publish(empty)
                 self.get_logger().warn(
-                    f'FC mission has no navigation waypoints '
-                    f'({skipped} skipped); cleared target route')
+                    f'cleared target route: {error or "no navigation waypoints"}')
             return
 
         signature = tuple(
@@ -312,7 +339,8 @@ class MavrosAdapter(Node):
         # point or the FC's current_seq. Identical uploads/pulls are unchanged;
         # a strictly longer sequence with the complete old prefix is an append;
         # all other changes replace the mission and reset its local progress.
-        if signature == self._last_route_signature:
+        restored = signature == self._last_route_signature
+        if restored and not was_rejected:
             return
         previous = self._last_route_signature
         self._mission_seen = True
@@ -321,13 +349,15 @@ class MavrosAdapter(Node):
         self._last_route_signature = signature
 
         path = GeoPath()
-        if appended:
+        if appended or restored:
             # Stable mission identity lets the metric planner retain progress.
             path.header.stamp = copy.deepcopy(self._last_route.header.stamp)
-            self._mission_update = 'appended'
+            self._mission_update = 'appended' if appended else 'restored'
         else:
             path.header.stamp = self._new_mission_stamp()
             self._mission_update = 'replaced'
+        self._mission_observation = self._mission_update
+        self._mission_revision += 1
         path.header.frame_id = 'wgs84'
         for pose in poses:
             pose.header.stamp = path.header.stamp
@@ -384,8 +414,15 @@ class MavrosAdapter(Node):
             'min_fix_type': self._min_fix_type,
             'route_signature_count': (
                 len(self._last_route_signature)
-                if self._last_route_signature else 0),
+                if self._last_route_signature and not self._mission_error else 0),
+            # Last actual route change survives repeated polls. The latest
+            # list observation independently shows unchanged or rejected input.
             'mission_update': self._mission_update,
+            'mission_revision': self._mission_revision,
+            'mission_observation': self._mission_observation,
+            'mission_error': self._mission_error,
+            'mission_list_age_s': (None if self._mission_list_time is None else
+                                   now - self._mission_list_time),
             'mission_id_ns': self._mission_stamp_ns,
             'fix': self._last_fix_data,
         }

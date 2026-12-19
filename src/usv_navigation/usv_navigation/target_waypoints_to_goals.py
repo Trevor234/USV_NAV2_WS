@@ -93,7 +93,13 @@ class TargetWaypointsToGoals(Node):
     def _on_boat(self, msg):
         if msg.status.status >= NavSatStatus.STATUS_FIX and validate_lat_lon(
                 msg.latitude, msg.longitude):
+            waiting = self._waiting_for_fix()
             self._boat = msg
+            if waiting and self._last_waypoints is not None:
+                self._rebuild_goals()
+
+    def _waiting_for_fix(self):
+        return self._boat is None and (self._reject_zone or self._max_waypoint_dist > 0.0)
 
     def _reject_route(self, reason: str):
         """Reject the whole route and clear it downstream.
@@ -113,12 +119,12 @@ class TargetWaypointsToGoals(Node):
 
     def _on_waypoints(self, msg: GeoPath):
         if not msg.poses:
-            # An empty route is an explicit clear command. Propagate it to the
-            # planner rather than silently leaving the previous route active.
+            # Every empty route stops execution. Preserve the adapter's
+            # mission ID on a rejected edit so a correction keeps progress.
             self._last_waypoints = None
             self._last_goal_key = None
             empty = PoseArray()
-            empty.header.stamp = self.get_clock().now().to_msg()
+            empty.header.stamp = copy.deepcopy(msg.header.stamp)
             empty.header.frame_id = self._global_frame
             self._goals_pub.publish(empty)
             self.get_logger().warn('cleared /goal_poses from empty /target/geopath')
@@ -135,7 +141,9 @@ class TargetWaypointsToGoals(Node):
         # A replacement must invalidate the old execution reference even when
         # its new UTM transform is not available yet. Appends keep the mission
         # stamp and progress; a failed validation still clears them below.
-        if old is not None and msg.header.stamp != old.header.stamp:
+        # A restarted converter may receive a retained mission and static TF
+        # before its first fix while the planner still has an older route.
+        if self._waiting_for_fix() or (old is not None and msg.header.stamp != old.header.stamp):
             empty = PoseArray()
             empty.header.frame_id = self._global_frame
             empty.header.stamp = self.get_clock().now().to_msg()
@@ -157,6 +165,12 @@ class TargetWaypointsToGoals(Node):
         """Validate and transform the latest geodetic route if possible."""
         msg = self._last_waypoints
         if msg is None:
+            return
+        if self._waiting_for_fix():
+            # A TF alone cannot establish the boat's UTM zone or distance.
+            # Leave the input pending and do not mark it validated.
+            self.get_logger().warn('waiting for boat fix to validate waypoints',
+                                   throttle_duration_sec=5.0)
             return
 
         # ---- pass 1: validate every point and convert to UTM as one unit ----

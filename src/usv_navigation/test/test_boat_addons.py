@@ -12,7 +12,8 @@ from usv_navigation.geodesy import lat_lon_to_utm
 from usv_navigation.heading_to_imu import _multiply, _quaternion_from_rpy
 from usv_navigation.mission_actions import MissionActions, project, unproject
 from usv_navigation.real_boat_runner import build_commands, parse_args, preflight, recorder_name
-from usv_navigation.rolling_mppi import RollingMppi, level_rotation
+from usv_navigation.fcu_localization import hull_rotation
+from usv_navigation.rolling_mppi import RollingMppi
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -115,9 +116,9 @@ def test_mission_projection_accounts_for_rotated_local_map():
 
 def test_stabilized_frame_preserves_bow_heading():
     q = _quaternion_from_rpy(0.16, -0.07, 1.25)
-    level = _multiply(q, level_rotation(q))
-    assert [level.x, level.y, level.z, level.w] == pytest.approx(
-        [0, 0, math.sin(1.25 / 2), math.cos(1.25 / 2)])
+    level = _quaternion_from_rpy(0.0, 0.0, 1.25)
+    deck = _multiply(level, hull_rotation(q))
+    assert [deck.x, deck.y, deck.z, deck.w] == pytest.approx([q.x, q.y, q.z, q.w])
 
 
 def test_mppi_clamps_speed_and_stops_on_invalid_tracking():

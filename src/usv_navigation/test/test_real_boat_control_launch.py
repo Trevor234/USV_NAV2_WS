@@ -7,7 +7,6 @@ import subprocess
 import time
 
 from geometry_msgs.msg import PoseStamped
-from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from mavros_msgs.msg import OverrideRCIn, State
 from mavros_msgs.srv import CommandBool, SetMode
 from nav_msgs.msg import Odometry, Path as NavPath
@@ -16,7 +15,7 @@ from rclpy.context import Context
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter_client import AsyncParameterClient
-from rclpy.qos import qos_profile_sensor_data, QoSProfile, DurabilityPolicy
+from rclpy.qos import qos_profile_sensor_data
 from std_msgs.msg import Float64MultiArray, MultiArrayDimension, String
 
 
@@ -38,8 +37,6 @@ def test_real_control_waits_for_manual_arming_with_valid_path(tmp_path):
     node.create_service(CommandBool, '/mavros/cmd/arming', service)
     node.create_service(SetMode, '/mavros/set_mode', service)
     state_pub = node.create_publisher(State, '/mavros/state', 10)
-    tracking_pub = node.create_publisher(DiagnosticArray, '/point_lio/tracking_status',
-        QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
     odom_pub = node.create_publisher(Odometry, '/odometry/filtered', qos_profile_sensor_data)
     path_pub = node.create_publisher(NavPath, '/path/reference', 10)
     profile_pub = node.create_publisher(Float64MultiArray, '/path/reference_profile', 10)
@@ -75,12 +72,6 @@ def test_real_control_waits_for_manual_arming_with_valid_path(tmp_path):
         while time.monotonic() < deadline:
             assert process.poll() is None, log_path.read_text()[-4000:]
             state_pub.publish(state)
-            tracking = DiagnosticArray()
-            tracking.header.stamp = node.get_clock().now().to_msg()
-            tracking.status = [DiagnosticStatus(name='point_lio/tracking', level=bytes([0]), values=[
-                KeyValue(key='state', value='TRACKING'), KeyValue(key='pose_valid', value='true'),
-                KeyValue(key='map_update_allowed', value='true')])]
-            tracking_pub.publish(tracking)
             odom.header.stamp = node.get_clock().now().to_msg()
             odom_pub.publish(odom)
             path.header.stamp = odom.header.stamp
@@ -105,6 +96,7 @@ def test_real_control_waits_for_manual_arming_with_valid_path(tmp_path):
         assert all(s['state'] == 'STANDBY' for s in statuses)
         assert all(all(c in (0, 65535) for c in m.channels) for m in overrides)
         assert node.count_publishers('/mavros/state') == 1
+        assert node.count_subscribers('/point_lio/tracking_status') == 0
     finally:
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGINT)

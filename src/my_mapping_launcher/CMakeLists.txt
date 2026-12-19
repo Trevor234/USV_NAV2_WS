@@ -7,9 +7,16 @@ endif()
 
 # find dependencies
 find_package(ament_cmake REQUIRED)
-# uncomment the following section in order to fill in
-# further dependencies manually.
-# find_package(<dependency> REQUIRED)
+set(mapping_dependencies
+  rclcpp diagnostic_msgs geometry_msgs nav_msgs sensor_msgs std_msgs std_srvs
+  tf2 tf2_geometry_msgs tf2_ros)
+foreach(dependency IN LISTS mapping_dependencies)
+  find_package(${dependency} REQUIRED)
+endforeach()
+add_executable(boat_mapper src/boat_mapper.cpp)
+target_compile_features(boat_mapper PRIVATE cxx_std_17)
+ament_target_dependencies(boat_mapper ${mapping_dependencies})
+install(TARGETS boat_mapper DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)

@@ -3,16 +3,21 @@ Real-boat launch for Unitree L1 + RTK + Point-LIO + Nav2.
 
 The real-boat supervisor starts MAVROS, selects MPPI here, and enables the
 GUIDED velocity bridge only after checking sensor and navigation readiness.
-Direct launches retain legacy defaults for standalone and bench deployments.
+MAVROS provides the navigation state. Non-MAVROS bench deployments retain
+their independent Jetson EKF and original Point-LIO world.
 """
 
 import math
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
+from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction,
+                            RegisterEventHandler, SetLaunchConfiguration, TimerAction)
 from launch.conditions import IfCondition, UnlessCondition
+from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import (LaunchConfiguration, PathJoinSubstitution,
                                   PythonExpression)
@@ -22,6 +27,29 @@ from launch_ros.substitutions import FindPackageShare
 import numpy as np
 from usv_localization.rigid_body import quaternion_from_rpy, rotation_matrix
 import yaml
+
+
+def _configure_shore(context):
+    """Give both Nav2 backends one session-local copy of the chart configuration."""
+    chart = LaunchConfiguration('shore_map').perform(context)
+    if not chart:
+        return []
+    if LaunchConfiguration('gps_protocol').perform(context) != 'mavros':
+        raise ValueError('shore_map requires the real-boat MAVROS coordinate system')
+    from usv_navigation.shore_config import enable_shore_layer
+    from usv_navigation.shore_geometry import load_chart
+    load_chart(chart)  # Reject malformed charts before opening any sensor ports.
+    source = Path(LaunchConfiguration('nav2_params_file').perform(context))
+    params = yaml.safe_load(source.read_text(encoding='utf-8'))
+    enable_shore_layer(params)
+    temp = TemporaryDirectory(prefix='usv_shore_')
+    configured = Path(temp.name) / 'nav2_shore.yaml'
+    configured.write_text(yaml.safe_dump(params), encoding='utf-8')
+    return [
+        RegisterEventHandler(OnShutdown(on_shutdown=[
+            OpaqueFunction(function=lambda _: temp.cleanup())])),
+        SetLaunchConfiguration('nav2_params_file', str(configured)),
+    ]
 
 
 def _static_tf(name, parent, child, x, y, z, roll, pitch, yaw, condition=None):
@@ -65,6 +93,12 @@ def generate_launch_description():
     gps_port = LaunchConfiguration('gps_port')
     gps_baud = LaunchConfiguration('gps_baud')
     gps_protocol = LaunchConfiguration('gps_protocol')
+    mavros_enabled = PythonExpression(["'", gps_protocol, "' == 'mavros'"])
+
+    def select_source(fcu, legacy):
+        return PythonExpression([
+            "'", fcu, "' if '", gps_protocol, "' == 'mavros' else '", legacy, "'"])
+
     request_stream = LaunchConfiguration('request_stream')
     heading_offset_deg = LaunchConfiguration('heading_offset_deg')
     heading_fallback_timeout_s = LaunchConfiguration(
@@ -89,33 +123,39 @@ def generate_launch_description():
     imu_frame = LaunchConfiguration('imu_frame')
     gps_frame = LaunchConfiguration('gps_frame')
     base_frame = 'base_link'
+    # The planar navigation pose and the deck share an origin. Only the
+    # deck tilts. The non-MAVROS bench has no FCU tilt broadcaster.
+    mount_frame = select_source('base_hull', base_frame)
+    stabilized_tf = _static_tf(
+        'base_to_stabilized', base_frame, 'base_stabilized',
+        '0', '0', '0', '0', '0', '0', condition=IfCondition(mavros_enabled))
 
     # Boat-centred XY, X forward/Y left/Z up. Z=0 remains at L1 IMU height
     # for the planar LIO/EKF chain. The separate boat_bottom frame records the
     # operator's 0.86 m LiDAR height without claiming a waterline measurement.
     lidar_tf = [_static_tf(
-        'base_to_unilidar_lidar', base_frame, lidar_frame,
+        'base_to_unilidar_lidar', mount_frame, lidar_frame,
         LaunchConfiguration('lidar_x'), LaunchConfiguration('lidar_y'),
         LaunchConfiguration('lidar_z'), LaunchConfiguration('lidar_roll'),
         LaunchConfiguration('lidar_pitch'), LaunchConfiguration('lidar_yaw'))]
     imu_tf = [_static_tf(
-        'base_to_unilidar_imu', base_frame, imu_frame,
+        'base_to_unilidar_imu', mount_frame, imu_frame,
         LaunchConfiguration('imu_x'), LaunchConfiguration('imu_y'),
         LaunchConfiguration('imu_z'), LaunchConfiguration('imu_roll'),
         LaunchConfiguration('imu_pitch'), LaunchConfiguration('imu_yaw'))]
     gps_tf = [_static_tf(
-        'base_to_gps', base_frame, gps_frame,
+        'base_to_gps', mount_frame, gps_frame,
         LaunchConfiguration('gps_x'), LaunchConfiguration('gps_y'),
         LaunchConfiguration('gps_z'), LaunchConfiguration('gps_roll'),
         LaunchConfiguration('gps_pitch'), LaunchConfiguration('gps_yaw'))]
     camera_xyz = np.asarray(mounting['camera']['xyz_m']) - base_origin
     camera_tf = _static_tf(
-        'base_to_camera', base_frame, mounting['camera']['frame'],
+        'base_to_camera', mount_frame, mounting['camera']['frame'],
         *[str(float(v)) for v in camera_xyz],
         *[str(math.radians(v)) for v in mounting['camera']['rpy_deg']],
         condition=IfCondition(LaunchConfiguration('publish_mount_reference_tf')))
     bottom_tf = _static_tf(
-        'base_to_boat_bottom', base_frame, 'boat_bottom',
+        'base_to_boat_bottom', mount_frame, 'boat_bottom',
         '0.0', '0.0', str(-base_height), '0.0', '0.0', '0.0',
         condition=IfCondition(LaunchConfiguration('publish_mount_reference_tf')))
 
@@ -143,24 +183,36 @@ def generate_launch_description():
     )
 
     mapping_share = get_package_share_directory('point_lio')
+    # Point-LIO publishes /cloud_registered_body in its IMU axes (frame "body").
+    # Never interpret the drifting /cloud_registered world as FCU coordinates.
+    body_tf = _static_tf(
+        'base_to_lio_body_alias', imu_frame, 'body',
+        '0', '0', '0', '0', '0', '0', condition=IfCondition(mavros_enabled))
     mapping = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(
             mapping_share, 'launch', 'mapping_unilidar_l1.launch.py')),
         launch_arguments={
             'rviz': 'false',
+            'lio_world_frame': select_source('lio_init', 'camera_init'),
+            'publish_body_cloud': select_source('true', 'false'),
             'tracking_guard_enabled': LaunchConfiguration('tracking_guard_enabled'),
         }.items(),
     )
 
+    boat_mapper = Node(
+        package='my_mapping_launcher', executable='boat_mapper', name='boat_mapper',
+        output='screen', condition=IfCondition(mavros_enabled),
+        parameters=[os.path.join(get_package_share_directory('my_mapping_launcher'),
+                                 'config', 'boat_mapper.yaml'),
+                    {'lidar_frame': lidar_frame}])
     gps_share = get_package_share_directory('my_gps_driver')
 
     # ── GPS source select ────────────────────────────────────────────────
-    # gps_protocol=mavros (default): MAVROS owns the FC UART and this node only
-    #   re-publishes the three interfaces the geodetic chain speaks.  The boat
-    #   no longer opens the serial port itself.
+    # gps_protocol=mavros (default): MAVROS owns the FC UART. fcu_localization
+    #   publishes the boat-centred /gps/fix. The adapter handles missions,
+    #   GPS1 status, /gps/antenna_fix and the diagnostic /gps/heading.
     # gps_protocol=mavlink: the legacy hand-rolled MAVLink bridge, kept as a
     #   fallback for bench work when MAVROS is not running.
-    mavros_enabled = PythonExpression(["'", gps_protocol, "' == 'mavros'"])
     mavlink_enabled = PythonExpression(["'", gps_protocol, "' == 'mavlink'"])
     gps = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(
@@ -183,7 +235,7 @@ def generate_launch_description():
         parameters=[{
             'gps_raw_topic': '/mavros/gpsstatus/gps1/raw',
             'mission_topic': '/mavros/mission/waypoints',
-            'fix_topic': '/gps/fix',
+            'fix_topic': '/gps/antenna_fix',
             'heading_topic': '/gps/heading',
             'heading_source_topic': '/gps/heading_source',
             'gps_status_topic': '/gps/status',
@@ -245,17 +297,21 @@ def generate_launch_description():
             cloud_filter_share, 'launch', 'cloud_filter.launch.py')),
         launch_arguments={
             'params_file': LaunchConfiguration('cloud_filter_params_file'),
+            'body_cloud': select_source('true', 'false'),
+            'independent_scans': select_source('true', 'false'),
         }.items(),
     )
 
     localization_share = get_package_share_directory('usv_localization')
 
-    # Point-LIO's raw covariance is all zeros, which the EKF reads as
-    # "infinitely certain" and stalls on.  This relay injects finite variances
-    # and throttles the ~2.7 kHz LIO stream to a sane rate.  The GPS side is
-    # disabled (empty topic): mavros_adapter already publishes /gps/fix with a
-    # real covariance derived from the GPSRAW h_acc/v_acc fields.
+    fcu_localization = Node(
+        package='usv_navigation', executable='fcu_localization',
+        name='fcu_localization', output='screen', condition=IfCondition(mavros_enabled))
+
+    # Only the legacy EKF needs finite variances and throttling for LIO.
+    # GPS fixes retain the covariance supplied by their own driver.
     covariance_injector = Node(
+        condition=UnlessCondition(mavros_enabled),
         package='usv_localization',
         executable='covariance_injector',
         name='covariance_injector',
@@ -285,22 +341,23 @@ def generate_launch_description():
         launch_arguments={
             'use_sim_time': 'false',
             'gps_topic': '/gps/fix',
-            'imu_topic': '/unilidar/imu',
-            'navsat_imu_topic': '/gps/heading_imu',
-            'use_rtk_heading': 'true',
+            'imu_topic': select_source('/mavros/imu/data', '/unilidar/imu'),
+            'navsat_imu_topic': select_source('/mavros/imu/data', '/gps/heading_imu'),
+            'use_rtk_heading': select_source('false', 'true'),
             'heading_topic': '/gps/heading',
             'heading_timeout_s': '2.5',
             'heading_body_frame': base_frame,
-            'use_odometry_yaw': 'false',
-            'odometry_topic': '/aft_mapped_to_init/cov',
+            'use_odometry_yaw': select_source('true', 'false'),
+            'odometry_topic': select_source('/odometry/filtered', '/aft_mapped_to_init/cov'),
         }.items(),
     )
 
-    # The EKF initially uses LIO motion, then adds GPS and local-frame RTK yaw
+    # The legacy EKF initially uses LIO motion, then adds GPS and local-frame RTK yaw
     # after navsat establishes the UTM datum.
     ekf_fusion = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(
             localization_share, 'launch', 'ekf_fusion.launch.py')),
+        condition=UnlessCondition(mavros_enabled),
         launch_arguments={
             'use_sim_time': 'false',
             'publish_tf': 'true',
@@ -335,6 +392,9 @@ def generate_launch_description():
         launch_arguments={
             'params_file': LaunchConfiguration('nav2_params_file'),
             'filter_config': LaunchConfiguration('cloud_filter_params_file'),
+            'dynamic_tracker_params_file': os.path.join(
+                navigation_share, 'config', 'dynamic_obstacle_tracker_real.yaml'),
+            'require_lio_tracking': select_source('false', 'true'),
             'json_missions': LaunchConfiguration('json_missions'),
             'enable_dynamic_tracker': enable_dynamic_tracker,
         }.items(),
@@ -350,6 +410,7 @@ def generate_launch_description():
             'publish_profile': PythonExpression([
                 "'false' if '", LaunchConfiguration('use_mppi'), "' == 'true' else 'true'"]),
             'cruise_speed_mps': '1.0',
+            'require_obstacle_cloud': select_source('true', 'false'),
             'json_missions': LaunchConfiguration('json_missions'),
         }.items(),
     )
@@ -364,9 +425,9 @@ def generate_launch_description():
             LaunchConfiguration('use_mppi'), "' == 'false'"])),
         launch_arguments={
             'external_planner': 'true',
-            'require_lio_tracking': LaunchConfiguration('tracking_guard_enabled'),
+            'require_lio_tracking': 'false',
             'mavros_odom_topic': '/odometry/filtered',
-            'mavros_imu_topic': '/unilidar/imu',
+            'mavros_imu_topic': '/mavros/imu/data',
             'path_frame': 'camera_init',
             'fcu_url': LaunchConfiguration('fcu_url'),
             'use_ntrip': LaunchConfiguration('use_ntrip'),
@@ -405,9 +466,12 @@ def generate_launch_description():
             'path_output_port': path_output_port,
             'path_output_baud': path_output_baud,
             'geo_path_topic': mission_path_topic,
+            'shore_map': LaunchConfiguration('shore_map'),
+            'goal_source': LaunchConfiguration('goal_source'),
             'json_missions': LaunchConfiguration('json_missions'),
             'execution_status_topic': LaunchConfiguration('execution_status_topic'),
-            'require_lio_tracking': LaunchConfiguration('tracking_guard_enabled'),
+            'require_lio_tracking': select_source(
+                'false', LaunchConfiguration('tracking_guard_enabled')),
         }.items(),
     )
 
@@ -441,6 +505,7 @@ def generate_launch_description():
     )
 
     args = [
+        DeclareLaunchArgument('goal_source', default_value='combined'),
         DeclareLaunchArgument('json_missions', default_value='false'),
         DeclareLaunchArgument('use_mppi', default_value='false'),
         DeclareLaunchArgument('execution_status_topic', default_value='/mpc/status'),
@@ -462,8 +527,8 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'gps_protocol', default_value='mavros',
             description=(
-                'GPS transport: mavros (MAVROS owns the FC UART and this chain '
-                're-publishes /gps/fix + /gps/heading), mavlink (legacy '
+                'GPS transport: mavros (FCU odometry, attitude and global fix '
+                'with GPS1 quality checks), mavlink (legacy '
                 'hand-rolled bridge, bench use), or nmea (NMEA driver)')),
         DeclareLaunchArgument(
             'start_mpc', default_value='true',
@@ -485,7 +550,7 @@ def generate_launch_description():
             description='Request GPS/heading MAVLink message intervals'),
         DeclareLaunchArgument(
             'heading_offset_deg', default_value='0.0',
-            description='Compass heading correction; use 180 for reversed baseline'),
+            description='GPS baseline correction in degrees, diagnostic only in MAVROS mode'),
         DeclareLaunchArgument(
             'heading_fallback_timeout_s', default_value='2.0',
             description='Allow fallback heading only after RTK yaw is stale'),
@@ -559,8 +624,11 @@ def generate_launch_description():
     ]
 
     args.append(DeclareLaunchArgument(
+        'shore_map', default_value='',
+        description='Optional WGS84 GeoJSON shorelines and exclusion polygons'))
+    args.append(DeclareLaunchArgument(
         'tracking_guard_enabled', default_value='true',
-        description='Require valid Point-LIO scan quality on the real boat'))
+        description='Use Point-LIO scan quality to select the mapping source'))
     args.append(DeclareLaunchArgument(
         'publish_mount_reference_tf', default_value='true',
         description='Publish measured boat_bottom and camera_link mounting TFs'))
@@ -593,9 +661,12 @@ def generate_launch_description():
 
     return LaunchDescription([
         *args,
+        OpaqueFunction(function=_configure_shore),
         lidar_node,
+        stabilized_tf,
         *lidar_tf,
         *imu_tf,
+        body_tf,
         *gps_tf,
         camera_tf,
         bottom_tf,
@@ -604,13 +675,10 @@ def generate_launch_description():
         mavlink_rtk,
         gps,
         TimerAction(period=2.0, actions=[mapping]),
-        # The covariance relay sits between Point-LIO and everything that
-        # consumes its odometry, so it must be up before navsat and the EKF.
-        TimerAction(period=2.5, actions=[covariance_injector]),
+        TimerAction(period=2.5, actions=[fcu_localization, covariance_injector, boat_mapper]),
         TimerAction(period=3.0, actions=[cloud_filter]),
         TimerAction(period=4.0, actions=[navsat]),
-        # 4.5s: the EKF consumes /odometry/gps, which navsat only starts
-        # producing once it has a datum, hence the half-second gap.
+        # The non-MAVROS bench EKF still needs the navsat datum.
         TimerAction(period=4.5, actions=[ekf_fusion]),
         TimerAction(period=5.0, actions=[navigation, mppi_navigation]),
         # 5.2s: /plan -> /path/reference.  Started after Nav2 (needs /plan) and

@@ -1,11 +1,8 @@
 bt_navigator:
   ros__parameters:
     use_sim_time: false
-    # The pose comes from the fused EKF (Point-LIO motion + RTK position/heading)
-    # rather than raw Point-LIO: MPC reads the same estimate, so the path Nav2
-    # plans and the pose MPC tracks are the same quantity.  camera_init is the
-    # EKF's world_frame and remains Nav2's global frame, so obstacle filtering
-    # in base_link and the map are unaffected by this swap.
+    # The FCU relay publishes boat-centre odometry and camera_init -> base_link.
+    # The registered Point-LIO world is separate from this ENU navigation frame.
     global_frame: camera_init
     robot_base_frame: base_link
     odom_topic: /odometry/filtered
@@ -192,13 +189,16 @@ local_costmap:
       # accumulated LIO map and feeding it to a rolling costmap repaints old
       # returns around the boat.  The plain obstacle layer is intentional:
       # unlike STVL it does not retain a voxel after the current scan clears it.
-      plugins: ["obstacle_layer", "inflation_layer"]
+      plugins: ["obstacle_layer", "forecast_layer", "inflation_layer"]
 
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
         combination_method: 1
-        observation_sources: lidar_cloud dynamic_cloud
+        # ObstacleLayer applies its own limits after each source's filter.
+        min_obstacle_height: -0.10
+        max_obstacle_height: 4.0
+        observation_sources: lidar_cloud
         transform_tolerance: 0.3
 
         lidar_cloud:
@@ -218,32 +218,33 @@ local_costmap:
           inf_is_valid: false
           clear_after_reading: true
 
-        # The tracker publishes short-horizon predicted returns in the boat
-        # frame.  Keep the raw scan as the authoritative source for static
-        # structure and emergency clearing; this second source adds the
-        # dynamic prediction without replacing ordinary LiDAR avoidance.
+      forecast_layer:
+        plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
+        enabled: true
+        voxel_decay: 1.5
+        decay_model: 0
+        voxel_size: 0.3
+        track_unknown_space: true
+        mark_threshold: 0
+        update_footprint_enabled: true
+        combination_method: 1
+        origin_z: -0.10
+        publish_voxel_map: false
+        transform_tolerance: 0.3
+        mapping_mode: false
+        observation_sources: dynamic_cloud
         dynamic_cloud:
-          data_type: "PointCloud2"
-          topic: /usv/dynamic_obstacle_cloud
+          data_type: PointCloud2
+          topic: /usv/dynamic_obstacle_cloud_fresh
           marking: true
-          clearing: true
-          obstacle_max_range: 35.0
-          raytrace_max_range: 35.0
-          # Global camera_init Z stays near the initial IMU height. These
-          # existing bounds are not water-relative; actual waterline is unknown.
-          # The upstream raw-cloud crop is in boat-aligned base_link.
+          clearing: false
+          obstacle_range: 35.0
           min_obstacle_height: -0.10
           max_obstacle_height: 4.0
-          # The tracker is intentionally disabled in the static trial.  A
-          # nonzero expected_update_rate would make Nav2 mark the whole
-          # costmap stale when this optional source has no publisher, causing
-          # planner calls to time out.  The raw LiDAR source above retains the
-          # freshness watchdog; enabled tracker runs still consume this cloud.
-          # Optional source: see the local costmap note above.  Do not let
-          # tracker-disabled static runs make the global map non-current.
           expected_update_rate: 0.0
           observation_persistence: 0.0
-          inf_is_valid: false
+          filter: passthrough
+          voxel_min_points: 0
           clear_after_reading: true
 
       inflation_layer:
@@ -279,13 +280,16 @@ global_costmap:
       # Use the same live body-frame scan for both maps.  This prevents a
       # startup snapshot or persistent LIO map from becoming a large global
       # ring.  A rolling global map is refreshed and ray-cleared on every scan.
-      plugins: ["obstacle_layer", "inflation_layer"]
+      plugins: ["obstacle_layer", "forecast_layer", "inflation_layer"]
 
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
         combination_method: 1
-        observation_sources: lidar_cloud dynamic_cloud
+        # ObstacleLayer applies its own limits after each source's filter.
+        min_obstacle_height: -0.10
+        max_obstacle_height: 4.0
+        observation_sources: lidar_cloud
         transform_tolerance: 0.3
 
         lidar_cloud:
@@ -293,8 +297,10 @@ global_costmap:
           topic: /usv/raw_obstacle_cloud
           marking: true
           clearing: true
-          obstacle_max_range: 25.0
-          raytrace_max_range: 30.0
+          # Use the filtered range beyond the 25 m rolling planning goal.
+          # Never infer a clear ray farther than the accepted live returns.
+          obstacle_max_range: 35.0
+          raytrace_max_range: 35.0
           # Global camera_init Z stays near the initial IMU height. These
           # existing bounds are not water-relative; actual waterline is unknown.
           # The upstream raw-cloud crop is in boat-aligned base_link.
@@ -305,21 +311,33 @@ global_costmap:
           inf_is_valid: false
           clear_after_reading: true
 
+      forecast_layer:
+        plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
+        enabled: true
+        voxel_decay: 1.5
+        decay_model: 0
+        voxel_size: 0.5
+        track_unknown_space: true
+        mark_threshold: 0
+        update_footprint_enabled: true
+        combination_method: 1
+        origin_z: -0.10
+        publish_voxel_map: false
+        transform_tolerance: 0.3
+        mapping_mode: false
+        observation_sources: dynamic_cloud
         dynamic_cloud:
-          data_type: "PointCloud2"
-          topic: /usv/dynamic_obstacle_cloud
+          data_type: PointCloud2
+          topic: /usv/dynamic_obstacle_cloud_fresh
           marking: true
-          clearing: true
-          obstacle_max_range: 35.0
-          raytrace_max_range: 35.0
-          # Global camera_init Z stays near the initial IMU height. These
-          # existing bounds are not water-relative; actual waterline is unknown.
-          # The upstream raw-cloud crop is in boat-aligned base_link.
+          clearing: false
+          obstacle_range: 35.0
           min_obstacle_height: -0.10
           max_obstacle_height: 4.0
           expected_update_rate: 0.0
           observation_persistence: 0.0
-          inf_is_valid: false
+          filter: passthrough
+          voxel_min_points: 0
           clear_after_reading: true
 
       inflation_layer:
@@ -469,7 +487,7 @@ waypoint_follower:
 # NOTE: collision_monitor was removed from the launch + lifecycle list: under
 # use_sim_time its pointcloud source stayed permanently stale (>5s timestamp
 # skew) so it never forwarded cmd_vel and the boat froze. Shore avoidance is
-# handled by the costmaps (min_obstacle_height now 0.20) + the independent
+# handled by the costmaps (min_obstacle_height -0.10) + the independent
 # base_link LiDAR safety gate; RPP collision prediction is disabled for the
 # nonholonomic USV detour timing described above.
 

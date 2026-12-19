@@ -1,8 +1,8 @@
 # 实船测试一键启动
 
 入口：`/home/jetson/lidar_project/start_real_boat.sh`。
-使用现有实船参数文件 `nav2_params_real.yaml`、`cloud_filter_params_real.yaml`、
-`ekf_real.yaml` 和 MPC 方案 B 参数。台架的 5 cm 切片、1 m 膨胀和虚拟定位不会加载。
+默认使用飞控定位、Nav2 和 MPPI。实船入口不加载 Jetson 的 `ekf_real.yaml` 或台架虚拟定位。
+完整技术路线和核对方法见 [实船启动说明](../start.md)。
 
 ## 接线与首次准备
 
@@ -35,23 +35,22 @@ cd /home/jetson/lidar_project
 ```
 
 脚本自动加载 ROS 2 和实船工作空间，固定使用 **ROS_DOMAIN_ID=0**，不继承台架域。
-依次启动 MAVROS、雷达、Point-LIO、RTK 适配、融合定位、Nav2 和 RViz。
-收到新鲜的 RTK 固定解（`fix_type=6`）、双天线航向、点云、IMU、GPS 里程计，
-且 TF 和规划器就绪、雷达初始化至少 20 秒后，才启动 MPC 与已有安全监控节点。
+启动 MAVROS、雷达、Point-LIO、飞控定位中继、Nav2 和 RViz。
+启动器检查飞控局部里程计、姿态、经纬度、GPS1 固定解（`fix_type=6`）和双天线航向，
+同时检查点云、Point-LIO 跟踪状态、TF、规划器和控制链路。
 全部输入持续正常后显示 `READY`，进程留在后台运行。
 
 默认等待最长 180 秒。缺少数据时终端列出具体项目；超时或关键进程退出会关闭本次
 启动的进程。串口被其他程序占用时直接报出 PID，不会擅自关闭其他程序。
 
 启动不会自动解锁或切换飞控模式。确认姿态、位置、障碍物和路径符合现场后，
-由操作员通过遥控器/地面站选择 MPC 所需的 GUIDED 模式并解锁。
-实际控制链路为 Nav2 路径 → MPC → `/mavros/rc/override` → 飞控。
+由操作员通过遥控器或地面站选择 GUIDED 模式并解锁。
+默认控制链路为 Nav2 路径 → MPPI → 速度平滑与碰撞监测 → 飞控桥 → `/mavros/setpoint_velocity/cmd_vel`。
 
 ## 目标与可选参数
 
 默认使用 RViz 顶部 **2D Goal Pose**：在空闲位置按住鼠标、拖出朝向并松开。
-绿色为 `/path/reference`，蓝色为 `/mpc/predicted_trajectory`。
-尚未选择目标或飞控未解锁时，MPC 显示等待属于正常现象。
+绿色为 `/path/reference`，紫色为 `/mppi/optimal_trajectory`。
 
 读取地面站已写入飞控的任务航点：
 
@@ -71,10 +70,9 @@ cd /home/jetson/lidar_project
 ./start_real_boat.sh start --fcu-port /dev/ttyTHS1 --baud 921600
 ```
 
-RTK 天线偏移默认沿用现有 `[0, 0, 0]` 配置，**这不是已完成的外参标定**。
-请按天线相对 `base_link`（L1 IMU 原点）的实测位置传入 `--gps-offset X Y Z`，
-单位米，X 前、Y 左、Z 上；双天线安装方向修正用 `--heading-offset-deg`。
-这些启动覆盖值不回写实船 YAML。每次重新启动需传入相同的实测值。
+飞控应已将位置与速度补偿到船中心并校正船头方向。
+`--gps-offset X Y Z` 只标记天线 TF，`--heading-offset-deg` 只调整 GPS1 诊断航向。
+两项均不改变飞控导航里程计。
 
 ## 状态、日志、取消与停止
 
@@ -82,7 +80,7 @@ RTK 天线偏移默认沿用现有 `[0, 0, 0]` 配置，**这不是已完成的�
 ./start_real_boat.sh status
 ./start_real_boat.sh logs
 ./start_real_boat.sh ros2 topic echo /gps/status --once
-./start_real_boat.sh ros2 topic echo /mpc/status --once
+./start_real_boat.sh ros2 topic echo /usv/fcu_bridge/status --once
 ./start_real_boat.sh ros2 topic pub --once /cancel_navigation std_msgs/msg/Empty '{}'
 ./start_real_boat.sh stop
 ```
@@ -91,7 +89,7 @@ RTK 天线偏移默认沿用现有 `[0, 0, 0]` 配置，**这不是已完成的�
 重复运行启动命令只显示当前状态。需要重新初始化时使用 `restart` 并附带本轮启动参数。
 启动检查期间按 Ctrl+C 会取消本次启动；显示 READY 后关闭终端不会停止后台进程。
 
-`stop` 取消路径，先结束 MPC，再结束传感器和 MAVROS；MPC 退出会释放 RC 覆盖。
+`stop` 取消路径并结束本次启动的控制、导航、传感器和 MAVROS 进程。
 水上结束试验时先通过遥控器切 HOLD/解除解锁，软件停止命令不替代飞控急停。
 
 若需要同时清理手动启动的 ROS 节点、旧台架进程、RViz 和所有终端，使用

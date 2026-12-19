@@ -24,6 +24,8 @@ def generate_launch_description():
     geo_path_topic = LaunchConfiguration('geo_path_topic')
 
     return LaunchDescription([
+        DeclareLaunchArgument('goal_source', default_value='combined'),
+        DeclareLaunchArgument('shore_map', default_value=''),
         DeclareLaunchArgument('json_missions', default_value='false'),
         DeclareLaunchArgument('execution_status_topic', default_value='/mpc/status'),
         DeclareLaunchArgument('require_lio_tracking', default_value='true'),
@@ -87,6 +89,8 @@ def generate_launch_description():
             name='geodetic_goal_planner',
             output='screen',
             parameters=[params, {
+                'goal_source': LaunchConfiguration('goal_source'),
+                'shore_map': ParameterValue(LaunchConfiguration('shore_map'), value_type=str),
                 'json_missions': ParameterValue(LaunchConfiguration('json_missions'), value_type=bool),
                 'execution_status_topic': LaunchConfiguration('execution_status_topic'),
                 'require_lio_tracking': ParameterValue(

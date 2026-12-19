@@ -18,6 +18,9 @@ from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py.point_cloud2 import create_cloud_xyz32
 from std_msgs.msg import Empty, Header
 from tf2_ros import StaticTransformBroadcaster
+import yaml
+
+from usv_navigation.boat_addons import mppi_parameters
 
 from usv_navigation.geodetic_goal_planner import GeodeticGoalPlanner
 from usv_navigation.path_to_mpc_bridge import PathToMpcBridge
@@ -48,6 +51,14 @@ def test_real_nav2_obstacle_plan_is_forwarded_and_cancelled(tmp_path, far_route)
     paths = []
     io.create_subscription(NavPath, '/path/reference', paths.append, 10)
     params = Path(__file__).resolve().parents[1] / 'config/nav2_params_real.yaml'
+    if far_route:
+        root = Path(__file__).resolve().parents[3]
+        real, _ = mppi_parameters(
+            params, root / 'src/usv_cloud_filter/config/cloud_filter_params_real.yaml',
+            root / 'mppi_ws/src/usv_nav2_bringup/config')
+        params = tmp_path / 'nav2_hybrid.yaml'
+        params.write_text(yaml.safe_dump(real))
+        bridge._profile_pub = None
     commands = [
         [str(Path(get_package_prefix('nav2_planner')) / 'lib/nav2_planner/planner_server'),
          '--ros-args', '--params-file', str(params), '-r', 'plan:=/nav2/planner_plan'],
@@ -65,6 +76,11 @@ def test_real_nav2_obstacle_plan_is_forwarded_and_cancelled(tmp_path, far_route)
             command, env=env, stdout=log, stderr=subprocess.STDOUT))
     points = [(10.0 + dx * 0.2, dy * 0.2, 0.5)
               for dx in range(-5, 6) for dy in range(-5, 6)]
+
+    if far_route:
+        # Beyond the planning horizon. Test both height limits and distinguish
+        # an unobserved distant shore from a ray-confirmed clear cell.
+        points.extend([(30.2, 3.2, -0.05), (32.2, -4.2, 3.1), (40.2, 9.2, 1.0)])
 
     def spin_sensors():
         now = io.get_clock().now().to_msg()
@@ -115,6 +131,22 @@ def test_real_nav2_obstacle_plan_is_forwarded_and_cancelled(tmp_path, far_route)
             assert len(planner._route) == 3
             assert planner._route[-1].pose.position.x == 300.0
             assert max(p.pose.position.x for p in route.poses) < 50.0
+            grid = planner._costmap
+
+            def cost(x, y):
+                info = grid.info
+                cx = int((x - info.origin.position.x) / info.resolution)
+                cy = int((y - info.origin.position.y) / info.resolution)
+                return grid.data[cy * info.width + cx]
+
+            assert cost(30.2, 3.2) == 100
+            assert cost(32.2, -4.2) == 100
+            assert cost(40.2, 9.2) == -1
+            # The same mission keeps its progress while a new path is sent.
+            deadline = time.monotonic() + 5.0
+            while planner._plan_sequence < 2 and time.monotonic() < deadline:
+                spin_sensors()
+            assert planner._plan_sequence >= 2 and planner._next_waypoint == 0
         assert max(abs(p.pose.position.y) for p in route.poses) > 1.0
         assert io.count_publishers('/path/reference') == 1
         paths.clear()

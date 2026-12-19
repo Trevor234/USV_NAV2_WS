@@ -1,61 +1,40 @@
 // Copyright 2026 jkjkzhang
+//
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
 // SPDX-License-Identifier: MIT
 //
-// Water-surface obstacle filter (M3).
-//
-// Consumes Point-LIO's registered cloud (frame camera_init, the LIO world
-// frame) and produces TWO clean obstacle clouds for the Nav2 costmaps:
-//
-//   /usv/structure_cloud   strict band [z_min, z_max]   (default 0.55..3.0)
-//                          -> the structure the boat must avoid. Dropping the
-//                          z<0.55 slice removes water-surface reflections /
-//                          spray that the wide band lets through and that made
-//                          the costmap noisy. Shore / buoys have vertical
-//                          extent above z=0.55, so their 2D footprint survives.
-//   /usv/costmap_cloud     wide band [z_min, z_max]     (default 0.05..3.0)
-//                          kept for comparison/rollback.
-//
-// Height rejection is done after conversion to base_link, where water is z ~= 0.
-//
-// Pipeline (all PCL, offline, no downloads):
-//   1. finite-point removal        (Gazebo emits inf for no-return rays)
-//   2. transform camera_init -> output_frame (default wamv/wamv/base_link)
-//   3. height-band crop in the BOAT frame (drops water despite LIO z drift)
-//   4. distance crop in output frame (local to the moving boat)
-//   5. voxel-grid downsample       (eases the costmap + outlier step)
-//   6. radius outlier removal      (drops isolated spray / wave-crest specks)
-//
-// The final transform is the KEY part for Nav2: the obstacle layer treats the
-// observation's frame origin as the sensor origin for range filtering and
-// raytrace-clearing. If we published in camera_init (== costmap global frame)
-// that origin would be the MAP origin, so obstacle_max_range and clearing
-// would be relative to where the boat STARTED, not where it IS. Publishing in
-// the boat's base_link makes the sensor origin the boat -> correct local
-// avoidance regardless of distance from the map origin.
-//
-//   in : /cloud_registered      (sensor_msgs/PointCloud2, frame camera_init)
+// The real boat projects individual L1 returns into the level base_link
+// at acquisition time. One compensated raw scan supplies Nav2 obstacles,
+// safety returns and the static background for the dynamic tracker.
+// The bench and VRX retain their original TF conventions.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <memory>
-#include <unordered_map>
+#include <stdexcept>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
-#include <pcl/common/transforms.h>
-#include <pcl/filters/passthrough.h>
-#include <pcl/filters/radius_outlier_removal.h>
-#include <pcl/filters/voxel_grid.h>
-#include <pcl/point_cloud.h>
-#include <pcl/point_types.h>
-#include <pcl_conversions/pcl_conversions.h>
-#include <rclcpp/rclcpp.hpp>
-#include <rcl_interfaces/msg/set_parameters_result.hpp>
-#include <sensor_msgs/msg/point_cloud2.hpp>
-#include <tf2/time.h>
-#include <tf2_eigen/tf2_eigen.hpp>
-#include <tf2_ros/buffer.h>
-#include <tf2_ros/transform_listener.h>
+#include "pcl/common/transforms.h"
+#include "pcl/filters/passthrough.h"
+#include "pcl/filters/radius_outlier_removal.h"
+#include "pcl/filters/voxel_grid.h"
+#include "pcl/point_cloud.h"
+#include "pcl/point_types.h"
+#include "pcl_conversions/pcl_conversions.h"
+#include "rclcpp/rclcpp.hpp"
+#include "rcl_interfaces/msg/set_parameters_result.hpp"
+#include "sensor_msgs/msg/point_cloud2.hpp"
+#include "tf2/time.h"
+#include "tf2_eigen/tf2_eigen.hpp"
+#include "tf2_ros/buffer.h"
+#include "tf2_ros/transform_listener.h"
 
 using PointT = pcl::PointXYZ;
 using CloudT = pcl::PointCloud<PointT>;
@@ -92,7 +71,7 @@ public:
   {
     input_topic_ = declare_parameter<std::string>(
       "input_topic", "/cloud_registered");
-    // Direct sensor cloud used only by the independent emergency stop. It is
+    // Direct sensor cloud for the live costmaps and safety output. It is
     // intentionally not derived from Point-LIO's accumulated map: if mapping
     // lags or its frame drifts, the boat must still stop for a nearby shore.
     raw_input_topic_ = declare_parameter<std::string>(
@@ -109,12 +88,17 @@ public:
     output_frame_ = declare_parameter<std::string>(
       "output_frame", "wamv/wamv/base_link");
 
+    independent_scans_ = declare_parameter<bool>("independent_scans", false);
+    compensate_ = declare_parameter<bool>("motion_compensation", independent_scans_) ||
+      independent_scans_;
+    hull_frame_ = declare_parameter<std::string>("hull_frame", "base_hull");
+
     // Wide band (legacy): keeps the original behavior on /usv/costmap_cloud.
     z_min_ = declare_parameter<double>("z_min", 0.05);
     z_max_ = declare_parameter<double>("z_max", 3.0);
 
     // Strict band: structure the boat must avoid.  The crop is applied after
-    // conversion to base_link, where z ~= 0 is the water surface.  This avoids
+    // conversion to base_link, where z=0 is the real L1 IMU height. This avoids
     // depending on Point-LIO's arbitrary/drifting camera_init height.
     structure_output_topic_ = declare_parameter<std::string>(
       "structure_output_topic", "/usv/structure_cloud");
@@ -151,8 +135,8 @@ public:
     raw_z_min_ = declare_parameter<double>("raw_z_min", 0.55);
     raw_z_max_ = declare_parameter<double>("raw_z_max", 4.0);
     // The self mask can be selected as either the legacy WAM-V geometry or a
-    // measured rectangular real-boat envelope.  The rectangle is evaluated
-    // after transforming each cloud into output_frame (normally base_link).
+    // measured rectangular real-boat envelope. The compensated path masks
+    // returns in physical hull axes before applying the tilt correction.
     self_mask_mode_ = declare_parameter<std::string>(
       "self_mask_mode", "wamv_geometry");
     self_x_min_ = declare_parameter<double>("self_x_min", -2.8);
@@ -188,9 +172,11 @@ public:
       safety_output_topic_, qos);
     pub_raw_obstacle_ = create_publisher<sensor_msgs::msg::PointCloud2>(
       raw_obstacle_output_topic_, qos);
-    sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-      input_topic_, qos,
-      std::bind(&ObstacleFilter::cb, this, std::placeholders::_1));
+    if (!independent_scans_) {
+      sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
+        input_topic_, qos,
+        std::bind(&ObstacleFilter::cb, this, std::placeholders::_1));
+    }
     raw_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
       raw_input_topic_, qos,
       std::bind(&ObstacleFilter::raw_cb, this, std::placeholders::_1));
@@ -199,7 +185,9 @@ public:
     tf_listener_ = std::make_unique<tf2_ros::TransformListener>(*tf_buffer_);
 
     RCLCPP_INFO(get_logger(), "obstacle_filter up:");
-    RCLCPP_INFO(get_logger(), "  in : %s", input_topic_.c_str());
+    RCLCPP_INFO(
+      get_logger(), "  structure input: %s",
+      independent_scans_ ? raw_input_topic_.c_str() : input_topic_.c_str());
     RCLCPP_INFO(
       get_logger(), "  raw: %s -> %s, %s", raw_input_topic_.c_str(),
       safety_output_topic_.c_str(), raw_obstacle_output_topic_.c_str());
@@ -219,10 +207,6 @@ public:
   }
 
 private:
-  // Return true for points belonging to the vessel itself.  For a real boat,
-  // the configured rectangle is expressed in output_frame (normally
-  // base_link), with x forward and y to port/left.  The raw cloud has already
-  // been transformed into that frame before this function is called.
   rcl_interfaces::msg::SetParametersResult on_set_parameters(
     const std::vector<rclcpp::Parameter> & parameters)
   {
@@ -352,47 +336,184 @@ private:
            in_cpu_case_1 || in_cpu_case_2;
   }
 
-  // Run the shared filter pipeline on one band and publish to `out`.
-  void publish_band(
-    const sensor_msgs::msg::PointCloud2 & msg,
-    double z_min, double z_max,
-    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr out,
-    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr world_out = nullptr)
+  using CloudMsg = sensor_msgs::msg::PointCloud2;
+
+  // The L1 and Point-LIO supply seconds relative to header.stamp. Raw
+  // scans use the start, while IMU-frame scans use the end as their origin.
+  static std::vector<double> point_times(const CloudMsg & msg)
   {
-    auto cloud = std::make_shared<CloudT>();
-    pcl::fromROSMsg(msg, *cloud);
-    const std::size_t n0 = cloud->size();
-
-    // 1. finite-point removal (Gazebo no-return rays are inf; is_dense may lie)
-    std::vector<int> idx;
-    pcl::removeNaNFromPointCloud(*cloud, *cloud, idx);
-
-    // 2. Transform before both height and range cropping.  camera_init is an
-    //    arbitrary LIO frame (its z origin is not guaranteed to be sea level),
-    //    while base_link has a stable water-relative height.  Filtering z in
-    //    camera_init caused the structure cloud to disappear as LIO z drifted.
-    if (output_frame_ != msg.header.frame_id && !cloud->empty()) {
-      try {
-        // cloud_registered is an accumulated map and its header timestamp can
-        // be older than the finite TF cache (this was observed as
-        // 'timestamp ... earlier than all data in the transform cache').
-        // Use the newest available pose, then stamp the transformed cloud now.
-        // This keeps the local obstacle window alive while remaining
-        // conservative: a failed lookup drops the frame rather than inventing
-        // a transform.
-        const auto tf = tf_buffer_->lookupTransform(
-          output_frame_, msg.header.frame_id, tf2::TimePointZero,
-          tf2::durationFromSec(0.5));
-        const Eigen::Affine3d T = tf2::transformToEigen(tf.transform);
-        pcl::transformPointCloud(*cloud, *cloud, T);
-      } catch (const tf2::TransformException & e) {
-        RCLCPP_WARN_THROTTLE(
-          get_logger(), *get_clock(), log_throttle_ms_,
-          "skip frame: %s", e.what());
-        return;
+    std::vector<double> times;
+    const auto field = std::find_if(msg.fields.begin(), msg.fields.end(),
+        [](const auto & f) {return f.name == "time";});
+    if (field == msg.fields.end()) {
+      return times;
+    }
+    const size_t start = field->offset;
+    const size_t end = start + sizeof(float);
+    if (field->datatype != sensor_msgs::msg::PointField::FLOAT32 ||
+      field->count != 1 || end > msg.point_step || msg.is_bigendian ||
+      std::any_of(field + 1, msg.fields.end(), [](const auto & f) {return f.name == "time";}) ||
+      std::any_of(msg.fields.begin(), msg.fields.end(), [start, end](const auto & f) {
+        return (f.name == "x" || f.name == "y" || f.name == "z") &&
+               start < f.offset + sizeof(float) && f.offset < end;
+      }))
+    {
+      throw std::runtime_error("invalid Unitree time field");
+    }
+    times.reserve(static_cast<size_t>(msg.width) * msg.height);
+    for (size_t row = 0; row < msg.height; ++row) {
+      for (size_t col = 0; col < msg.width; ++col) {
+        float offset;
+        std::memcpy(&offset, msg.data.data() + row * msg.row_step +
+          col * msg.point_step + field->offset, sizeof(offset));
+        if (!std::isfinite(offset) || std::abs(offset) > 0.25) {
+          throw std::runtime_error("invalid Unitree point time (expected relative seconds)");
+        }
+        times.push_back(offset);
       }
     }
+    return times;
+  }
 
+  // Return points at one reference time in the level navigation base.
+  // Multiplication order: base(ref) <- world <- hull(t) <- sensor.
+  // Self returns must be removed before applying roll and pitch.
+  CloudT::Ptr prepare_cloud(
+    const CloudMsg & msg, bool raw, Eigen::Isometry3d & world_from_base)
+  {
+    try {
+      if (msg.header.frame_id.empty() || !msg.point_step ||
+        static_cast<size_t>(msg.point_step) * msg.width > msg.row_step ||
+        static_cast<size_t>(msg.row_step) * msg.height > msg.data.size())
+      {
+        throw std::runtime_error("invalid cloud layout");
+      }
+      if (compensate_) {
+        if (msg.is_bigendian || !msg.width || !msg.height ||
+          msg.header.stamp.nanosec >= 1000000000U)
+        {
+          throw std::runtime_error("empty or unsupported L1 scan");
+        }
+        for (const char * name : {"x", "y", "z"}) {
+          const auto field = std::find_if(
+            msg.fields.begin(), msg.fields.end(),
+            [name](const auto & f) {return f.name == name;});
+          if (field == msg.fields.end() ||
+            field->datatype != sensor_msgs::msg::PointField::FLOAT32 ||
+            field->count != 1 || field->offset + sizeof(float) > msg.point_step)
+          {
+            throw std::runtime_error("invalid XYZ field in L1 scan");
+          }
+        }
+      }
+      auto cloud = std::make_shared<CloudT>();
+      pcl::fromROSMsg(msg, *cloud);
+      if (!compensate_) {
+        // Legacy simulation and bench inputs have no FCU tilt transform.
+        if (msg.header.frame_id != output_frame_ && !cloud->empty()) {
+          const auto tf = tf_buffer_->lookupTransform(
+            output_frame_, msg.header.frame_id, tf2::TimePointZero,
+            tf2::durationFromSec(raw ? 0.2 : 0.5));
+          const Eigen::Affine3f matrix = tf2::transformToEigen(tf.transform).cast<float>();
+          pcl::transformPointCloud(*cloud, *cloud, matrix);
+        }
+        return cloud;
+      }
+      const auto stamp = rclcpp::Time(msg.header.stamp);
+      const double age = (now() - stamp).seconds();
+      if (stamp.nanoseconds() <= 0 || age < -0.1 || age > 0.5) {
+        throw std::runtime_error("missing or stale acquisition timestamp");
+      }
+      const auto offsets = point_times(msg);
+      double first = 0.0, last = 0.0;
+      if (!offsets.empty()) {
+        const auto bounds = std::minmax_element(offsets.begin(), offsets.end());
+        first = std::min(first, *bounds.first);
+        last = std::max(last, *bounds.second);
+        if ((stamp + rclcpp::Duration::from_seconds(first)).nanoseconds() <= 0) {
+          throw std::runtime_error("invalid acquisition time for first point");
+        }
+      }
+      const auto timeout = rclcpp::Duration::from_seconds(0.15);
+      const auto end = stamp + rclcpp::Duration::from_seconds(last);
+      // Wait once for the newest required transform. No latest-TF fallback:
+      // stale attitude would silently move the shoreline while pitching.
+      const auto world_from_sensor = tf_buffer_->lookupTransform(
+        world_output_frame_, msg.header.frame_id, end, timeout);
+      if ((now() - stamp).seconds() > 0.5) {
+        throw std::runtime_error("scan expired while waiting for pose");
+      }
+      const auto mount = tf_buffer_->lookupTransform(hull_frame_, msg.header.frame_id, stamp);
+      const Eigen::Isometry3d hull_from_sensor = tf2::transformToEigen(mount.transform);
+      // Reuse this exact pose when placing the filtered scan in the background map.
+      world_from_base = tf2::transformToEigen(
+        tf_buffer_->lookupTransform(world_output_frame_, output_frame_, stamp).transform);
+      const Eigen::Isometry3d base_from_world = world_from_base.inverse();
+      // Sample TF every <=5 ms and interpolate the transformed point between
+      // adjacent samples. This bounds TF lookups independently of point count.
+      const size_t steps = static_cast<size_t>(std::ceil((last - first) / 0.005));
+      std::vector<Eigen::Isometry3d> poses(steps + 1);
+      for (size_t i = 0; i < steps; ++i) {
+        const auto t = stamp + rclcpp::Duration::from_seconds(first + (last - first) * i / steps);
+        poses[i] = base_from_world * tf2::transformToEigen(
+          tf_buffer_->lookupTransform(world_output_frame_, hull_frame_, t).transform);
+      }
+      poses.back() = base_from_world * tf2::transformToEigen(world_from_sensor.transform) *
+        hull_from_sensor.inverse();
+      auto leveled = std::make_shared<CloudT>();
+      leveled->reserve(cloud->size());
+      for (size_t i = 0; i < cloud->size(); ++i) {
+        const auto & p = (*cloud)[i];
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
+          continue;
+        }
+        const Eigen::Vector3d hull = hull_from_sensor * p.getVector3fMap().cast<double>();
+        if (is_self_return(PointT(hull.x(), hull.y(), hull.z()))) {
+          continue;
+        }
+        Eigen::Vector3d xyz;
+        if (steps == 0) {
+          xyz = poses.front() * hull;
+        } else {
+          const double s = (offsets[i] - first) * steps / (last - first);
+          const size_t a = std::min(static_cast<size_t>(s), steps - 1);
+          const double weight = s - a;
+          xyz = (1.0 - weight) * (poses[a] * hull) + weight * (poses[a + 1] * hull);
+        }
+        leveled->emplace_back(xyz.x(), xyz.y(), xyz.z());
+      }
+      return leveled;
+    } catch (const std::exception & e) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), log_throttle_ms_,
+        "skip %s scan: %s", msg.header.frame_id.c_str(), e.what());
+      return nullptr;
+    }
+  }
+
+  enum class Band {Wide, Structure, Both};
+
+  void publish_bands(
+    const CloudMsg & msg, CloudT::Ptr cloud, const Eigen::Isometry3d & world_from_base)
+  {
+    // Filtering mutates the cloud. With identical bands, voxelize and run
+    // the neighbour search only once and share the resulting message.
+    if (z_min_ == structure_z_min_ && z_max_ == structure_z_max_) {
+      publish_band(msg, cloud, Band::Both, world_from_base);
+    } else {
+      publish_band(msg, std::make_shared<CloudT>(*cloud), Band::Wide, world_from_base);
+      publish_band(msg, cloud, Band::Structure, world_from_base);
+    }
+  }
+
+  void publish_band(
+    const CloudMsg & msg, CloudT::Ptr cloud, Band band, const Eigen::Isometry3d & world_from_base)
+  {
+    const double z_min = band == Band::Wide ? z_min_ : structure_z_min_;
+    const double z_max = band == Band::Wide ? z_max_ : structure_z_max_;
+    const std::size_t n0 = cloud->size();
+    std::vector<int> idx;
+    pcl::removeNaNFromPointCloud(*cloud, *cloud, idx);
     // 3. Height crop in the boat/output frame.  Water returns cluster around
     //    z=0; shore, docks, and buoys have returns above the configured band.
     {
@@ -408,7 +529,7 @@ private:
     // 4. Remove the vessel itself from the registered Point-LIO cloud too.
     // Previously only the direct/raw scan had this mask, so startup hull/deck
     // returns could be confirmed into the persistent global structure map.
-    if (!cloud->empty()) {
+    if (!compensate_ && !cloud->empty()) {
       auto no_self = std::make_shared<CloudT>();
       no_self->reserve(cloud->size());
       for (const auto & pt : cloud->points) {
@@ -458,32 +579,34 @@ private:
     sensor_msgs::msg::PointCloud2 msg_out;
     pcl::toROSMsg(*cloud, msg_out);
     msg_out.header = msg.header;
-    // The geometry was transformed with the newest available TF.  VRX can
-    // advance simulated time faster than this PCL callback can process a
-    // registered cloud, so a wall-clock/sensor stamp is already older than
-    // Nav2's short TF cache by the time it arrives.  Zero requests the latest
-    // transform in Nav2's MessageFilter and prevents valid transformed data
-    // from being discarded as "earlier than all data in the transform cache".
-    msg_out.header.stamp.sec = 0;
-    msg_out.header.stamp.nanosec = 0;
+    if (!compensate_) {
+      msg_out.header.stamp = builtin_interfaces::msg::Time();
+    }
     msg_out.header.frame_id = output_frame_;
-    out->publish(msg_out);
+    if (band != Band::Structure) {
+      pub_->publish(msg_out);
+    }
+    if (band != Band::Wide) {
+      pub_struct_->publish(msg_out);
+    }
 
-    // Keep a second copy in the fixed world frame for the global costmap.
-    // The local/base_link copy above must not be reused for this purpose: its
-    // origin moves with the boat and would smear static shore points as the
-    // vessel travels.  We undo the current base-link transform here after
-    // filtering, so the height crop is still water-relative and the published
-    // map points remain world-fixed.
-    if (world_out) {
+    // Pin each background scan to its acquisition pose.
+    if (band != Band::Wide && pub_struct_map_) {
+      if (structure_map_frozen_) {
+        pub_struct_map_->publish(frozen_map_msg_);
+        return;
+      }
       auto world_cloud = std::make_shared<CloudT>(*cloud);
       if (world_output_frame_ != output_frame_ && !world_cloud->empty()) {
         try {
-          const auto tf = tf_buffer_->lookupTransform(
-            world_output_frame_, output_frame_, tf2::TimePointZero,
-            tf2::durationFromSec(0.5));
-          const Eigen::Affine3d T = tf2::transformToEigen(tf.transform);
-          pcl::transformPointCloud(*world_cloud, *world_cloud, T);
+          Eigen::Isometry3d pose = world_from_base;
+          if (!compensate_) {
+            const auto tf = tf_buffer_->lookupTransform(
+              world_output_frame_, output_frame_, rclcpp::Time(msg_out.header.stamp),
+              rclcpp::Duration::from_seconds(0.5));
+            pose = tf2::transformToEigen(tf.transform);
+          }
+          pcl::transformPointCloud(*world_cloud, *world_cloud, pose.matrix());
         } catch (const tf2::TransformException & e) {
           RCLCPP_WARN_THROTTLE(
             get_logger(), *get_clock(), log_throttle_ms_,
@@ -491,7 +614,6 @@ private:
           return;
         }
       }
-      // /cloud_registered is a single registered scan, not a persistent map.
       // Keep a world-fixed voxel map here so the dynamic tracker can subtract
       // shoreline/buoys that were observed on previous scans.  The map is
       // bootstrapped for a short, configurable interval, then frozen; this
@@ -565,10 +687,14 @@ private:
 
       sensor_msgs::msg::PointCloud2 world_msg;
       pcl::toROSMsg(*world_cloud, world_msg);
-      world_msg.header.stamp.sec = 0;
-      world_msg.header.stamp.nanosec = 0;
+      world_msg.header.stamp = independent_scans_ && !structure_map_accumulate_ ?
+        msg.header.stamp : builtin_interfaces::msg::Time();
       world_msg.header.frame_id = world_output_frame_;
-      world_out->publish(world_msg);
+      pub_struct_map_->publish(world_msg);
+      if (structure_map_frozen_) {
+        frozen_map_msg_ = std::move(world_msg);
+        structure_map_.clear();
+      }
     }
 
     RCLCPP_INFO_THROTTLE(
@@ -582,37 +708,15 @@ private:
   // outlier removal is applied because sparse shoreline returns still matter.
   void raw_cb(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg)
   {
-    auto cloud = std::make_shared<CloudT>();
-    pcl::fromROSMsg(*msg, *cloud);
-    std::vector<int> idx;
-    pcl::removeNaNFromPointCloud(*cloud, *cloud, idx);
-    if (cloud->empty()) {
+    if (msg->width == 0 || msg->height == 0) {
       return;
     }
-
-    // Keep the timestamp of the geometry consistent with the transform used
-    // below.  The direct safety cloud is consumed by RViz as well as by the
-    // control watchdog; stamping it with node->now() can put it ahead of the
-    // latest camera_init->aft_mapped TF when Point-LIO is processing a large
-    // registered cloud.  RViz then reports a SafetyCloud "Transform" error
-    // even though the points themselves are valid.  A zero stamp means
-    // "latest available transform" to TF2 message filters and is also safe
-    // for the control watchdog, which measures receipt time independently.
-    if (msg->header.frame_id != output_frame_) {
-      try {
-        const auto tf = tf_buffer_->lookupTransform(
-          output_frame_, msg->header.frame_id, tf2::TimePointZero,
-          tf2::durationFromSec(0.2));
-        const auto eigen_tf = tf2::transformToEigen(tf.transform);
-        const Eigen::Affine3f affine_tf = eigen_tf.cast<float>();
-        pcl::transformPointCloud(*cloud, *cloud, affine_tf);
-      } catch (const tf2::TransformException & e) {
-        RCLCPP_WARN_THROTTLE(
-          get_logger(), *get_clock(), log_throttle_ms_,
-          "skip raw safety frame: %s", e.what());
-        return;
-      }
+    Eigen::Isometry3d world_from_base = Eigen::Isometry3d::Identity();
+    auto cloud = prepare_cloud(*msg, true, world_from_base);
+    if (!cloud) {
+      return;
     }
+    const auto n0 = cloud->size();
 
     // Remove water returns and the vessel's own hull/deck, then retain a local
     // obstacle window. This direct scan is used by both Nav2 and the final
@@ -623,48 +727,50 @@ private:
     near->reserve(cloud->size());
     for (const auto & pt : cloud->points) {
       const float r2 = pt.x * pt.x + pt.y * pt.y + pt.z * pt.z;
-      if (!is_self_return(pt) && pt.z >= raw_z_min_ && pt.z <= raw_z_max_ &&
+      if ((compensate_ || !is_self_return(pt)) && pt.z >= raw_z_min_ && pt.z <= raw_z_max_ &&
         (max_range_ <= 0.0 || r2 <= max_r2))
       {
         near->push_back(pt);
       }
     }
-    cloud = near;
-
     sensor_msgs::msg::PointCloud2 safety_out;
-    pcl::toROSMsg(*cloud, safety_out);
-    safety_out.header.stamp.sec = 0;
-    safety_out.header.stamp.nanosec = 0;
+    pcl::toROSMsg(*near, safety_out);
+    if (compensate_) {
+      safety_out.header.stamp = msg->header.stamp;
+    } else {
+      safety_out.header.stamp = builtin_interfaces::msg::Time();
+    }
     safety_out.header.frame_id = output_frame_;
     pub_safety_->publish(safety_out);
-
-    // Nav2 transforms this already body-frame cloud into camera_init.  As with
-    // the registered structure cloud, request the newest transform so fast
-    // VRX simulated time cannot age the observation out of the TF cache.  The
-    // independent safety output above keeps a real timestamp; its watchdog
-    // measures receipt age and does not depend on this costmap-only stamp.
-    auto costmap_out = safety_out;
-    costmap_out.header.stamp.sec = 0;
-    costmap_out.header.stamp.nanosec = 0;
-    pub_raw_obstacle_->publish(costmap_out);
+    pub_raw_obstacle_->publish(safety_out);
 
     RCLCPP_INFO_THROTTLE(
       get_logger(), *get_clock(), log_throttle_ms_,
       "raw safety cloud: %zu finite -> %zu near points (frame %s)",
-      idx.size(), cloud->size(), output_frame_.c_str());
+      n0, near->size(), output_frame_.c_str());
+
+    // The safety height crop may be narrower than the structure band.
+    // Feed the full leveled scan to the structure filter after safety output.
+    if (independent_scans_) {
+      publish_bands(*msg, cloud, world_from_base);
+    }
   }
 
   void cb(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg)
   {
-    publish_band(*msg, z_min_, z_max_, pub_);
-    publish_band(*msg, structure_z_min_, structure_z_max_, pub_struct_,
-                 pub_struct_map_);
+    Eigen::Isometry3d world_from_base = Eigen::Isometry3d::Identity();
+    auto cloud = prepare_cloud(*msg, false, world_from_base);
+    if (!cloud) {
+      return;
+    }
+    publish_bands(*msg, cloud, world_from_base);
   }
 
   std::string input_topic_, raw_input_topic_, output_topic_,
     structure_output_topic_, structure_map_output_topic_, safety_output_topic_,
     raw_obstacle_output_topic_;
-  std::string output_frame_, world_output_frame_;
+  bool independent_scans_, compensate_;
+  std::string output_frame_, world_output_frame_, hull_frame_;
   double z_min_, z_max_, structure_z_min_, structure_z_max_, voxel_size_;
   double structure_map_voxel_size_, structure_map_warmup_s_;
   double structure_map_freeze_after_s_;
@@ -680,6 +786,7 @@ private:
   int structure_map_max_points_;
   bool structure_map_started_{false};
   bool structure_map_frozen_{false};
+  CloudMsg frozen_map_msg_;
   double structure_map_start_s_{0.0};
   std::unordered_map<MapVoxelKey, PointT, MapVoxelKeyHash> structure_map_;
   std::unordered_map<MapVoxelKey, int, MapVoxelKeyHash> structure_map_candidates_;

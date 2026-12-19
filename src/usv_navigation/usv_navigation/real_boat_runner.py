@@ -129,7 +129,7 @@ def build_commands(root, args):
         f'gps_port:={args.fcu_port}',
         'initialize_lidar_working_mode:=false',
         'gps_protocol:=mavros', 'start_mpc:=false', 'use_ntrip:=false',
-        'mission_upload_enabled:=false',
+        'mission_upload_enabled:=false', f'goal_source:={args.goal_source}',
         f'mission_download_enabled:={str(args.goal_source == "mission").lower()}',
         'target_input_via_mavlink:=true', 'rviz:=false',
         f'nav2_params_file:={nav / "nav2_params_real.yaml"}',
@@ -137,6 +137,8 @@ def build_commands(root, args):
             root / 'src/usv_cloud_filter/config/cloud_filter_params_real.yaml'),
         f'heading_offset_deg:={args.heading_offset_deg}',
     ]
+    if args.shore_map:
+        sensor_args.append(f'shore_map:={args.shore_map}')
     for axis, value in zip('xyz', args.gps_offset):
         sensor_args.append(f'gps_{axis}:={value}')
     commands = {
@@ -195,6 +197,12 @@ def preflight(root, args, hardware=True):
     from ament_index_python.packages import get_package_prefix
 
     errors = []
+    if args.shore_map:
+        try:
+            from usv_navigation.shore_geometry import load_chart
+            load_chart(args.shore_map)
+        except (ValueError, OSError, ImportError) as exc:
+            errors.append(f'岸线或禁航区文件无效 {args.shore_map}，{exc}')
     expected = {
         'unitree_lidar_ros2': root / 'install/real_boat_integration/unitree_lidar_ros2',
         'usv_navigation': root / 'install/real_boat_integration/usv_navigation',
@@ -227,6 +235,8 @@ def preflight(root, args, hardware=True):
         except LookupError:
             errors.append(f'缺少包 {package}，请运行 ./build_real_boat.sh')
     executables = [('unitree_lidar_ros2', 'unitree_lidar_ros2_node'),
+                   ('usv_navigation', 'fcu_localization'),
+                   ('my_mapping_launcher', 'boat_mapper'),
                    ('point_lio', 'pointlio_mapping'),
                    ('usv_cloud_filter', 'obstacle_filter')]
     if args.controller == 'mpc':
@@ -366,11 +376,14 @@ def supervise(root, directory, state_path, args):
         signal.signal(signal.SIGINT, stop_requested)
         signal.signal(signal.SIGTERM, stop_requested)
         probe = ReadinessProbe(controller=args.controller, json_missions=args.goal_source == 'json')
+        if args.shore_map:
+            probe.require_shore()
         discovery_until = time.monotonic() + 2.0
         while not stopping and time.monotonic() < discovery_until:
             probe.spin()
         conflicts = set(probe.node.get_node_names()) & {
-            'bench_inputs', 'laserMapping', 'planner_server', 'ekf_filter_node',
+            'bench_inputs', 'laserMapping', 'boat_mapper', 'planner_server', 'ekf_filter_node',
+            'fcu_localization', 'navsat_transform_node', 'heading_to_imu',
             'mpc_controller_node', 'mavros_adapter', 'unitree_lidar_ros2_node',
             'usv_fcu_bridge', 'mission_adapter', 'rolling_mppi', 'controller_server',
             'geodetic_goal_planner', 'mavros', 'mavros_node', 'water_cloud_filter_node'}
@@ -473,6 +486,8 @@ def show_status(record):
     if options:
         print(f"控制器 {options.get('controller', 'mpc').upper()} | "
               f"任务源 {options.get('goal_source', 'rviz')} | 录包 {options.get('record') or '关闭'}")
+        if options.get('shore_map'):
+            print('静态岸线与禁航区文件 ' + options['shore_map'])
     if record.get('log_dir'):
         print('日志：' + record['log_dir'])
     if record.get('error'):
@@ -485,6 +500,16 @@ def show_status(record):
     if health:
         if 'control_state' in health:
             print('控制状态 ' + health['control_state'])
+        if health.get('shore'):
+            shore = health['shore']
+            print(f"静态图层 {shore['state']} | 图形 {shore.get('features', 0)} | "
+                  f"禁入栅格 {shore.get('occupied', 0)}")
+        if 'mapping' in health:
+            mapping = health['mapping']
+            print(f"建图 {mapping['source']} | {mapping.get('reason', '')} | "
+                  f"已占用体素 {mapping.get('voxels', 0)}")
+            if mapping.get('map_full'):
+                print('建图已到体素上限，请保存当前地图')
         if 'lifecycle' in health:
             print('Nav2 ' + '  '.join(f'{k}={v}' for k, v in health['lifecycle'].items()))
         print('飞控：' + str(health.get('fcu', {})))
@@ -521,6 +546,8 @@ def parse_args(argv=None):
     parser.add_argument('--baud', type=int, default=921600)
     parser.add_argument('--lidar-port', default='/dev/unilidar-l1')
     parser.add_argument('--goal-source', choices=['rviz', 'mission', 'json'], default='rviz')
+    parser.add_argument('--shore-map', type=lambda s: str(Path(s).expanduser().resolve()),
+                        metavar='FILE', help='实船 WGS84 GeoJSON 岸线和禁航区文件')
     parser.add_argument('--controller', choices=['mppi', 'mpc'], default='mppi',
                         help='默认用 MPPI 跟踪滚动路径并输出 GUIDED 速度，mpc 选择原 RC 控制器')
     parser.add_argument('--record', choices=['full', 'light', 'all'])
@@ -530,8 +557,9 @@ def parse_args(argv=None):
     parser.add_argument('--ntrip', action='store_true', help='使用已有 NTRIP 配置注入差分')
     parser.add_argument('--gcs-url', default='', help='可选 MAVLink 地面站转发地址')
     parser.add_argument('--gps-offset', nargs=3, type=float, default=[0., 0., 0.],
-                        metavar=('X', 'Y', 'Z'), help='RTK 天线相对 base_link 的实测偏移（米）')
-    parser.add_argument('--heading-offset-deg', type=float, default=0.)
+                        metavar=('X', 'Y', 'Z'), help='仅标记天线 TF，飞控已输出船中心位置')
+    parser.add_argument('--heading-offset-deg', type=float, default=0.,
+                        help='仅修正 GPS1 基线诊断航向，不修改飞控融合姿态')
     parser.add_argument('--startup-timeout', type=float, default=180.)
     parser.add_argument('--dry-run', action='store_true', help='仅显示命令和构建检查，不打开设备')
     parser.add_argument('--_log-dir', default='', help=argparse.SUPPRESS)
@@ -605,6 +633,8 @@ def main(argv=None):
                '--gps-offset', *map(str, args.gps_offset)]
     if args.record:
         command.extend(['--record', args.record])
+    if args.shore_map:
+        command.extend(['--shore-map', args.shore_map])
     if args.gcs_url:
         command.extend(['--gcs-url', args.gcs_url])
     for name in ['headless', 'ntrip']:

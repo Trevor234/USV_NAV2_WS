@@ -1,9 +1,11 @@
 """Read real sensor health without arming, mode changes or control messages."""
 
+import json
 import math
 import time
 
 from usv_navigation.lio_tracking import TrackingHealth
+from usv_navigation.fcu_localization import fresh, valid_attitude, valid_fix, unit_quaternion
 
 
 class InputHealth:
@@ -21,17 +23,18 @@ class InputHealth:
 
     def evaluate(self, now, initializing=True, warmup=20.0):
         checks = {}
-        if self.tracking.reason(now):
-            checks['lio_tracking'] = self.tracking.reason(now)
-        limits = {'fcu': 3.0, 'rtk': 2.5, 'fix': 2.5, 'heading': 2.0,
-                  'cloud': 1.5, 'imu': 1.0, 'lio': 1.5, 'odom': 1.0,
+        # The mapping source is diagnostic. Navigation needs the FCU IMU,
+        # validated FCU odometry and recent independently levelled returns.
+        limits = {'fcu': 3.0, 'rtk': 2.5, 'fix': 2.5, 'fcu_imu': 0.5, 'fcu_odom': 0.5,
+                  'fcu_global': 2.5,
+                  'cloud': 1.5, 'raw_obstacles': 0.6, 'odom': 1.0,
                   'gps_odom': 2.5, 'global_map': 3.5, 'local_map': 2.0}
         for key, age_limit in limits.items():
             stamp, value = self.samples.get(key, (-math.inf, None))
             if now - stamp > age_limit:
-                checks[key] = 'missing/stale'
+                checks[key] = f'{key} 缺失或超时'
             elif not value:
-                checks[key] = 'invalid'
+                checks[key] = f'{key} 数据无效'
         state = self.samples.get('fcu', (None, {}))[1] or {}
         if not state.get('connected'):
             checks['fcu'] = '飞控未连接'
@@ -70,6 +73,7 @@ class ReadinessProbe:
         self.graph_require_control = None
         self.graph_errors = {}
         self.health = InputHealth()
+        self.shore_required = False
         self.buffer = Buffer()
         self.listener = TransformListener(self.buffer, self.node)
         self.cancel_pub = self.node.create_publisher(Empty, '/cancel_navigation', 10)
@@ -96,36 +100,43 @@ class ReadinessProbe:
                 self.health.update(key, convert(msg), time.monotonic())
             return receive
 
-        def pose_valid(msg):
+        def pose_valid(msg, frame, child):
             p, q = msg.pose.pose.position, msg.pose.pose.orientation
-            values = (p.x, p.y, p.z, q.x, q.y, q.z, q.w)
-            return (msg.header.frame_id == 'camera_init' and
-                    all(math.isfinite(v) for v in values) and
-                    abs(sum(v * v for v in values[3:]) - 1.0) < 0.05)
+            return (msg.header.frame_id == frame and msg.child_frame_id == child
+                    and all(math.isfinite(v) for v in (p.x, p.y, p.z))
+                    and unit_quaternion(q))
+
+        def current(msg, limit):
+            return fresh(msg, self.node.get_clock().now().nanoseconds, limit)
 
         topics = [
+            (String, '/usv/mapping/status', self._mapping_status),
             (State, '/mavros/state', store('fcu', lambda m: {
                 'connected': m.connected, 'armed': m.armed, 'mode': m.mode})),
             (GPSRAW, '/mavros/gpsstatus/gps1/raw', store('rtk', lambda m: {
                 'fix_type': int(m.fix_type), 'yaw': int(m.yaw),
                 'satellites': int(m.satellites_visible)})),
-            (NavSatFix, '/gps/fix', store('fix', lambda m: (
-                m.status.status >= 0 and math.isfinite(m.altitude) and
-                -90 <= m.latitude <= 90 and -180 <= m.longitude <= 180))),
-            (Imu, '/gps/heading_local_imu', store('heading', lambda m: (
-                m.orientation_covariance[0] >= 0 and
-                all(math.isfinite(v) for v in (
-                    m.orientation.x, m.orientation.y,
-                    m.orientation.z, m.orientation.w))))),
+            (NavSatFix, '/gps/fix', store('fix', valid_fix)),
+            (NavSatFix, '/mavros/global_position/global', store('fcu_global', lambda m:
+                valid_fix(m) and current(m, 2.5))),
+            (Imu, '/mavros/imu/data', store('fcu_imu', lambda m:
+                valid_attitude(m) and current(m, 0.5))),
+            (Odometry, '/mavros/local_position/odom', store('fcu_odom', lambda m:
+                pose_valid(m, 'map', 'base_link') and current(m, 0.5))),
             (PointCloud2, '/unilidar/cloud', store('cloud', lambda m: (
                 m.width * m.height > 0 and bool(m.data)))),
+            # Empty water may have no returns after the height and hull filters.
+            (PointCloud2, '/usv/raw_obstacle_cloud', store('raw_obstacles', lambda m: (
+                m.header.frame_id == 'base_link' and current(m, 0.6)))),
             (Imu, '/unilidar/imu', store('imu', lambda m: (
                 all(math.isfinite(v) for v in (
                     m.linear_acceleration.x, m.linear_acceleration.y,
                     m.linear_acceleration.z, m.angular_velocity.x,
                     m.angular_velocity.y, m.angular_velocity.z))))),
-            (Odometry, '/aft_mapped_to_init', store('lio', pose_valid)),
-            (Odometry, '/odometry/filtered', store('odom', pose_valid)),
+            (Odometry, '/aft_mapped_to_init', store('lio', lambda m:
+                pose_valid(m, 'lio_init', 'base_link_lio'))),
+            (Odometry, '/odometry/filtered', store('odom', lambda m:
+                pose_valid(m, 'camera_init', 'base_link') and current(m, 0.5))),
             (Odometry, '/odometry/gps', store('gps_odom', lambda m: (
                 m.header.frame_id == 'camera_init' and all(math.isfinite(v) for v in (
                     m.pose.pose.position.x, m.pose.pose.position.y,
@@ -148,7 +159,7 @@ class ReadinessProbe:
         if controller == 'mppi':
             from sensor_msgs.msg import LaserScan
             topics.append((LaserScan, '/perception/scan', store('scan', lambda m: (
-                m.header.frame_id == 'base_stabilized' and len(m.ranges) > 0))))
+                m.header.frame_id == 'base_stabilized' and m.ranges and current(m, 0.6)))))
         for typ, topic, callback in topics:
             self.subs.append(self.node.create_subscription(
                 typ, topic, callback, qos_profile_sensor_data))
@@ -158,8 +169,31 @@ class ReadinessProbe:
                 msg, self.node.get_clock().now().nanoseconds),
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)))
 
+    def require_shore(self):
+        """Require the planner to confirm that Nav2 actually loaded the requested chart."""
+        from rclpy.qos import qos_profile_sensor_data
+        from std_msgs.msg import String
+        self.shore_required = True
+        self.subs.append(self.node.create_subscription(
+            String, '/usv/shore_status', self._shore_status, qos_profile_sensor_data))
+
+    def _shore_status(self, msg):
+        try:
+            data = json.loads(msg.data)
+        except (ValueError, TypeError):
+            return
+        if isinstance(data, dict) and data.get('state') in ('WAITING', 'READY', 'ERROR'):
+            self.health.update('shore', data, time.monotonic())
+
+    def _mapping_status(self, msg):
+        try:
+            data = json.loads(msg.data)
+        except (ValueError, TypeError):
+            return
+        if isinstance(data, dict) and data.get('source') in ('POINT_LIO', 'FCU', 'PAUSED'):
+            self.health.update('mapping', data, time.monotonic())
+
     def _control_status(self, msg):
-        import json
         try:
             status = json.loads(msg.data)
             if isinstance(status, dict) and isinstance(status.get('state'), str):
@@ -203,6 +237,10 @@ class ReadinessProbe:
         from rclpy.time import Time
         now = time.monotonic()
         missing = self.health.evaluate(now, initializing=initializing)
+        for topic in ('/odometry/filtered', '/gps/fix'):
+            pubs = self.node.get_publishers_info_by_topic(topic)
+            if len(pubs) != 1 or pubs[0].node_name != 'fcu_localization':
+                missing[topic] = f'{topic} 需要由 fcu_localization 独占发布'
         for name, (state, seen) in self.lifecycle.items():
             if state != 'active' or now - seen > 4.0:
                 missing[name] = f'{name}={state}' if now - seen <= 4.0 else f'{name} 状态超时'
@@ -229,7 +267,19 @@ class ReadinessProbe:
                 self.graph_checked = now
                 self.graph_require_control = require_control
             missing.update(self.graph_errors)
+        received, mapping = self.health.samples.get('mapping', (-math.inf, None))
+        if now - received > 2.5:
+            mapping = {'source': 'MISSING', 'reason': 'no_recent_mapper_status'}
+        shore = None
+        if self.shore_required:
+            seen, shore = self.health.samples.get('shore', (-math.inf, None))
+            if now - seen > 2.5:
+                shore = {'state': 'MISSING', 'reason': '等待静态图层状态'}
+            if shore['state'] != 'READY':
+                missing['shore'] = f"岸线与禁航区未就绪 {shore.get('reason', '')}"
         return {
+            'shore': shore,
+            'mapping': mapping,
             'ready': not missing, 'waiting_for': missing,
             'fcu': self.health.samples.get('fcu', (None, {}))[1],
             'rtk': self.health.samples.get('rtk', (None, {}))[1],
@@ -261,6 +311,7 @@ class ReadinessProbe:
     def mppi_connections(self, require_control):
         """Check actual consumers so RViz or a recorder cannot satisfy a missing link."""
         edges = [
+            ('/odometry/filtered', 'fcu_localization', 'rolling_mppi'),
             ('/plan', 'geodetic_goal_planner', 'path_to_mpc_bridge'),
             ('/path/reference', 'path_to_mpc_bridge', 'rolling_mppi'),
             ('/usv/rolling/nav', 'controller_server', 'velocity_smoother'),

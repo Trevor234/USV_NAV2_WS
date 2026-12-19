@@ -23,8 +23,8 @@ def healthy_inputs():
         KeyValue(key='state', value='TRACKING'), KeyValue(key='pose_valid', value='true'),
         KeyValue(key='map_update_allowed', value='true')])]
     health.tracking.receive(status, 100_000_000_000, now=100.)
-    for key in ['fix', 'heading', 'cloud', 'imu', 'lio', 'odom',
-                'gps_odom', 'global_map', 'local_map']:
+    for key in ['fix', 'fcu_imu', 'fcu_odom', 'fcu_global', 'cloud', 'imu', 'lio', 'odom',
+                'gps_odom', 'global_map', 'local_map', 'raw_obstacles']:
         health.update(key, True, 100.)
     health.update('fcu', {'connected': True, 'armed': False}, 100.)
     health.update('rtk', {'fix_type': 6, 'yaw': 36000}, 100.)
@@ -34,6 +34,14 @@ def healthy_inputs():
 
 def test_fresh_fixed_rtk_and_warmed_lio_are_ready():
     assert healthy_inputs().evaluate(100.) == {}
+
+
+def test_active_lidar_and_costmaps_cannot_mask_lost_levelled_scans():
+    health = healthy_inputs()
+    health.update('raw_obstacles', True, 99.3)
+    assert list(health.evaluate(100.)) == ['raw_obstacles']
+    health.update('raw_obstacles', False, 100.)
+    assert list(health.evaluate(100.)) == ['raw_obstacles']
 
 
 def test_recorders_cannot_substitute_for_a_controller_or_mavros():
@@ -63,7 +71,7 @@ def test_bridge_faults_block_but_disarmed_ready_is_allowed():
 
 def test_stale_input_cannot_pass_even_when_its_last_value_was_valid():
     errors = healthy_inputs().evaluate(104.)
-    assert {'fcu', 'rtk', 'fix', 'heading', 'cloud', 'imu', 'lio',
+    assert {'fcu', 'rtk', 'fix', 'fcu_imu', 'fcu_odom', 'fcu_global', 'cloud', 'raw_obstacles',
             'odom', 'gps_odom', 'global_map', 'local_map'}.issubset(errors)
 
 
@@ -97,6 +105,7 @@ def test_commands_use_real_parameters_and_one_owner_per_transport(source):
     assert 'start_mpc:=false' in sensors
     assert 'gps_protocol:=mavros' in sensors
     assert 'mission_upload_enabled:=false' in sensors
+    assert f'goal_source:={source}' in sensors
     assert f'mission_download_enabled:={str(source == "mission").lower()}' in sensors
     assert 'gps_x:=0.2' in sensors
     assert 'gps_y:=-0.1' in sensors
@@ -246,3 +255,13 @@ def test_supervisor_stages_control_after_inputs_only(
         assert 'READY' in phases
     else:
         assert 'READY' not in phases
+
+
+def test_missing_mapper_does_not_substitute_for_lost_fcu_imu():
+    health = healthy_inputs()
+    health.samples.pop('lio')
+    health.samples.pop('imu')
+    health.tracking.lost = True
+    assert health.evaluate(100.) == {}
+    health.update('fcu_imu', False, 100.)
+    assert 'fcu_imu' in health.evaluate(100.)

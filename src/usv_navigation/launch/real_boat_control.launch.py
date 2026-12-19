@@ -24,7 +24,7 @@ def generate_launch_description():
                 os.path.join(bringup, 'config', 'usv_params_B.yaml'),
                 {
                     'odom_topic': '/odometry/filtered',
-                    'imu_topic': '/unilidar/imu',
+                    'imu_topic': '/mavros/imu/data',
                     'state_topic': '/mavros/state',
                     'path_topic': '/path/reference',
                     'profile_topic': '/path/reference_profile',
@@ -33,9 +33,9 @@ def generate_launch_description():
                     'strict_frame_check': True,
                     'require_profile': True,
                     'require_fcu_state': True,
-                    'require_lio_tracking': True,
-                    'lio_tracking_topic': '/point_lio/tracking_status',
-                    'lio_tracking_timeout_s': 1.0,
+                    # FCU odometry and the independent obstacle stream gate
+                    # execution. Mapping quality is not a control input.
+                    'require_lio_tracking': False,
                     'path_timeout_s': 3.0,
                 },
             ]),

@@ -13,10 +13,11 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 def generate_launch_description():
     args = [
+        DeclareLaunchArgument('require_obstacle_cloud', default_value='false'),
         DeclareLaunchArgument('json_missions', default_value='false'),
         DeclareLaunchArgument(
             'expected_frame', default_value='camera_init',
-            description='Frame the EKF and MPC both work in; a /plan in any '
+            description='Frame shared by localization and MPC; a /plan in any '
                         'other frame is refused rather than silently tracked '
                         'as if the numbers meant the same thing'),
         DeclareLaunchArgument(
@@ -43,6 +44,8 @@ def generate_launch_description():
         output='screen',
         parameters=[{
             'input_topic': '/plan',
+            'require_obstacle_cloud': ParameterValue(
+                LaunchConfiguration('require_obstacle_cloud'), value_type=bool),
             'json_missions': ParameterValue(LaunchConfiguration('json_missions'), value_type=bool),
             'output_topic': '/path/reference',
             'profile_topic': '/path/reference_profile',

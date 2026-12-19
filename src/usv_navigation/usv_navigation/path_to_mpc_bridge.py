@@ -14,13 +14,30 @@ from nav_msgs.msg import Path
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import PointCloud2, PointField
 from std_msgs.msg import Float64MultiArray, MultiArrayDimension
 import tf2_geometry_msgs  # noqa: F401  (registers the PoseStamped transform)
+
+from .fcu_localization import stamp_ns
 
 
 def _yaw_from_quaternion(q) -> float:
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y),
                       1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+
+def _valid_cloud_layout(msg):
+    """Allow clear water but never refresh the gate with a truncated XYZ cloud."""
+    if not msg.width:
+        return not msg.data
+    if (not msg.height or msg.row_step < msg.width * msg.point_step or
+            len(msg.data) != msg.height * msg.row_step):
+        return False
+    fields = {f.name: f for f in msg.fields}
+    return all(axis in fields and fields[axis].datatype == PointField.FLOAT32 and
+               fields[axis].count == 1 and fields[axis].offset + 4 <= msg.point_step
+               for axis in 'xyz')
 
 
 class PathToMpcBridge(Node):
@@ -51,10 +68,6 @@ class PathToMpcBridge(Node):
             self.get_parameter('expected_frame').value)
         self._strict_frame = bool(
             self.get_parameter('strict_frame_check').value)
-        # NOTE: the boolean is deliberately stored as _profile_enabled.  An
-        # earlier revision stored it as self._publish_profile, which shadowed
-        # the _publish_profile() method and made the callback raise
-        # "'bool' object is not callable" the moment a plan arrived.
         self._profile_enabled = bool(
             self.get_parameter('publish_profile').value)
         self._cruise = float(self.get_parameter('cruise_speed_mps').value)
@@ -76,11 +89,10 @@ class PathToMpcBridge(Node):
         self._v_end = max(0.0, float(self.get_parameter('end_speed_mps').value))
         self._plan_timeout = max(0.1, float(self.get_parameter('plan_timeout_s').value))
 
-        # RELIABLE + TRANSIENT_LOCAL semantics are not required by MPC (it uses
-        # a plain depth-10 subscription), but keeping depth 1 avoids queueing
-        # stale plans that MPC would then track for one cycle.
+        # Keep a clear followed immediately by a replacement in publisher history.
+        # The MPPI receiver also rejects stale and superseded timestamps.
         self._path_pub = self.create_publisher(
-            Path, str(self.get_parameter('output_topic').value), 1)
+            Path, str(self.get_parameter('output_topic').value), 5)
         self._profile_pub = (
             self.create_publisher(
                 Float64MultiArray,
@@ -94,6 +106,13 @@ class PathToMpcBridge(Node):
         # Cached so a cleared plan (cancel) is forwarded as a clear.
         self._last_path: Path = None
         self._last_plan_time = 0.0
+        self._cloud_time = None
+        self._cloud_stamp_ns = 0
+        self._plan_floor_ns = 0
+        if self.declare_parameter('require_obstacle_cloud', False).value:
+            self._cloud_time = -math.inf
+            self.create_subscription(PointCloud2, '/usv/raw_obstacle_cloud',
+                                     self._obstacles, qos_profile_sensor_data)
         self.create_timer(0.1, self._watchdog)
 
         self.get_logger().info(
@@ -186,7 +205,8 @@ class PathToMpcBridge(Node):
         # A minimum speed must never override braking or cornering limits.
         return speeds
 
-    def _publish_profile(self, path: Path, arc, kappa, speeds):
+    @staticmethod
+    def _profile_message(path: Path, arc, kappa, speeds):
         msg = Float64MultiArray()
         data = []
         elapsed = 0.0
@@ -211,13 +231,14 @@ class PathToMpcBridge(Node):
                 label=f'stamp_nanosec:{path.header.stamp.nanosec}',
                 size=0, stride=0),
         ]
-        self._profile_pub.publish(msg)
+        return msg
 
     # -- callback --------------------------------------------------------
-    def _clear(self):
+    def _clear(self, source_stamp=None):
         msg = Path()
         msg.header.frame_id = self._expected_frame
-        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.stamp = (self.get_clock().now().to_msg() if source_stamp is None
+                            else source_stamp)
         self._last_path = msg
         self._path_pub.publish(msg)
         if self._profile_pub is not None:
@@ -237,15 +258,70 @@ class PathToMpcBridge(Node):
     def _mission_stale(self):
         return self._mission_time is not None and time.monotonic() - self._mission_time > 2.0
 
+    def _obstacles(self, msg):
+        stamp = stamp_ns(msg)
+        now_ns = self.get_clock().now().nanoseconds
+        age = (now_ns - stamp) * 1e-9
+        if (msg.header.frame_id != 'base_link' or stamp <= self._cloud_stamp_ns or
+                msg.header.stamp.nanosec >= 10**9 or not -0.1 <= age <= 0.6 or
+                not _valid_cloud_layout(msg)):
+            return
+        self._cloud_stamp_ns = stamp
+        if self._cloud_stale():
+            # A plan computed while perception was offline cannot resume motion.
+            self._plan_floor_ns = max(self._plan_floor_ns, now_ns)
+            if self._last_path is not None and self._last_path.poses:
+                self._clear()
+        self._cloud_time = time.monotonic() - max(0.0, age)
+
+    def _cloud_stale(self):
+        return self._cloud_time is not None and time.monotonic() - self._cloud_time > 0.6
+
+    def _expired(self, planned_at):
+        return (self._mission_stale() or self._cloud_stale() or
+                time.monotonic() - planned_at > self._plan_timeout)
+
     def _watchdog(self):
         if (self._last_path is not None and self._last_path.poses and
-                (self._mission_stale() or
-                 time.monotonic() - self._last_plan_time > self._plan_timeout)):
+                self._expired(self._last_plan_time)):
             self._clear()
-            self.get_logger().error('Nav2 plan timed out; reference cleared')
+            self.get_logger().error('Plan, mission or obstacle input expired, reference cleared')
+
+    def _accept_live_stamp(self, msg):
+        """Order plans and cancellations by source time and preserve their remaining lifetime."""
+        now_ns = self.get_clock().now().nanoseconds
+        stamp = stamp_ns(msg)
+        age = (now_ns - stamp) * 1e-9
+        if stamp <= 0 or msg.header.stamp.nanosec >= 10**9 or age < -0.1:
+            # Stop even on an unstamped cancel. An implausible future stamp
+            # must not lock out subsequent correctly stamped plans.
+            self._plan_floor_ns = max(self._plan_floor_ns, now_ns)
+            self._clear()
+            return None
+        # An empty path wins ties. A late clear older than an accepted
+        # replacement must not stop it. Nor may a replay extend its deadline.
+        if stamp < self._plan_floor_ns or (stamp == self._plan_floor_ns and msg.poses):
+            self._watchdog()
+            return None
+        # Use the planner's event time even for a cancel. A replacement may
+        # already have been computed by the time we process the empty path.
+        self._plan_floor_ns = stamp
+        if age > self._plan_timeout:
+            self._clear()
+            return None
+        return time.monotonic() - max(0.0, age)
 
     def _on_path(self, msg: Path):
-        if not msg.poses or self._mission_stale():
+        planned_at = None
+        if self._cloud_time is not None:
+            planned_at = self._accept_live_stamp(msg)
+            if planned_at is None:
+                return
+            if not msg.poses:
+                # Preserve the planner's ordering on /path/reference too.
+                self._clear(msg.header.stamp)
+                return
+        if not msg.poses or self._mission_stale() or self._cloud_stale():
             self._clear()
             return
         if msg.header.frame_id != self._expected_frame:
@@ -284,12 +360,23 @@ class PathToMpcBridge(Node):
             self._clear()
             return
 
-        self._last_path = msg
-        self._last_plan_time = time.monotonic()
-
-        if self._profile_pub is None:
-            self._path_pub.publish(msg)
+        if planned_at is None:
+            planned_at = time.monotonic()
+        profile = None
+        if self._profile_pub is not None:
+            profile = self._build_profile(msg, arc)
+        # Profile generation can outlive the remaining plan or cloud lifetime.
+        # Check again before sending either half of the reference pair.
+        if self._cloud_time is not None and self._expired(planned_at):
+            self._clear()
             return
+        self._last_path = msg
+        self._last_plan_time = planned_at
+        if profile is not None:
+            self._profile_pub.publish(profile)
+        self._path_pub.publish(msg)
+
+    def _build_profile(self, msg, arc):
         kappa = self._curvature(msg.poses, arc)
         directions = []
         for previous, current in zip(msg.poses, msg.poses[1:]):
@@ -304,11 +391,10 @@ class PathToMpcBridge(Node):
         # Curvature is with respect to body-forward distance; reverse travel
         # changes its sign, so r = v*kappa still gives the physical yaw rate.
         kappa = [k * direction for k, direction in zip(kappa, directions)]
-        self._publish_profile(msg, arc, kappa, speeds)
-        self._path_pub.publish(msg)
         self.get_logger().debug(
-            f'forwarded {len(msg.poses)} poses, {arc[-1]:.1f} m, '
+            f'profile for {len(msg.poses)} poses, {arc[-1]:.1f} m, '
             f'peak speed {max(speeds):.2f} m/s')
+        return self._profile_message(msg, arc, kappa, speeds)
 
 
 def main(args=None):

@@ -35,9 +35,12 @@ def generate_launch_description():
             'filter_size_map': 0.1,  # Options: 0.5, 0.3, 0.15, 0.1
             'cube_side_length': 1000.0,  # Option: 1000
             'runtime_pos_log_enable': False,  # Option: True
-            # Raw IMU pose stays on its own TF branch. The fused EKF owns
-            # camera_init -> base_link; do not give base_link a second parent.
-            'odom_header_frame_id': 'camera_init',
+            # A separate LIO world avoids sharing the FCU map origin.
+            'odom_header_frame_id': LaunchConfiguration('lio_world_frame'),
+            'publish.body_point_time': ParameterValue(
+                LaunchConfiguration('publish_body_cloud'), value_type=bool),
+            'publish.scan_bodyframe_pub_en': ParameterValue(
+                LaunchConfiguration('publish_body_cloud'), value_type=bool),
             'odom_child_frame_id': 'base_link_lio',
         }
     ]
@@ -68,6 +71,8 @@ def generate_launch_description():
     # Assemble the launch description
     ld = LaunchDescription([
         rviz_arg,
+        DeclareLaunchArgument('lio_world_frame', default_value='camera_init'),
+        DeclareLaunchArgument('publish_body_cloud', default_value='false'),
         DeclareLaunchArgument('tracking_guard_enabled', default_value='false'),
         laser_mapping_node,
         GroupAction(

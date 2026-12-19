@@ -200,6 +200,12 @@ def generate_launch_description():
         condition=IfCondition(enable_dynamic_tracker),
     ))
 
+    ld.add_action(Node(
+        package='usv_navigation', executable='fresh_forecast', output='screen',
+        parameters=[{'use_sim_time': use_sim_time}],
+        condition=IfCondition(enable_dynamic_tracker),
+    ))
+
     # Goal gateway: validate footprint/costmap/geofence, then send the
     # NavigateToPose action.  It also consumes external /goal_pose messages,
     # so goto.sh and the Gazebo single-marker path use the same safety checks.

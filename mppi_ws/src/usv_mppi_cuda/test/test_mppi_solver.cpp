@@ -14,6 +14,31 @@ namespace usv_mppi_cuda
 {
 namespace
 {
+TEST(FootprintCollision, DetectsInteriorAndBetweenPoseCells)
+{
+  Settings c;
+  c.half_length = 0.605f;
+  c.half_beam = 0.31f;
+  std::vector<unsigned char> cells(40 * 40, 0);
+  CostmapView map{cells.data(), 40, 40, -2.0f, -2.0f, 10.0f};
+  State at{};
+  EXPECT_EQ(footprintCost(c, map, at), 0);
+
+  // A cell fully inside the bow, not at the centre or any corner.
+  cells[21 * 40 + 24] = 254;
+  EXPECT_GE(footprintCost(c, map, at), 253);
+  cells[21 * 40 + 24] = 0;
+
+  // Neither endpoint overlaps this cell. The moving hull does.
+  State a{}, b{};
+  a.x = -0.9f;
+  b.x = 0.9f;
+  cells[20 * 40 + 20] = 254;
+  EXPECT_EQ(footprintCost(c, map, a), 0);
+  EXPECT_EQ(footprintCost(c, map, b), 0);
+  EXPECT_GE(sweptFootprintCost(c, map, a, b), 253);
+}
+
 class SolverTest : public testing::TestWithParam<MotionModel>
 {
 protected:

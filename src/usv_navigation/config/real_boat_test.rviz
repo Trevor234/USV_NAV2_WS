@@ -28,10 +28,34 @@ Visualization Manager:
       Size (Pixels): 3
       Decay Time: 0
     - Class: rviz_default_plugins/PointCloud2
-      Name: Point-LIO cloud (unmasked, 2 s)
+      Name: 3D map (Point-LIO and FCU fallback)
       Enabled: false
       Topic:
-        Value: /cloud_registered
+        Value: /usv/mapping/map
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        Depth: 1
+      Color Transformer: AxisColor
+      Axis: Z
+      Style: Points
+      Size (Pixels): 2
+      Decay Time: 0
+    - Class: rviz_default_plugins/Path
+      Name: 3D mapping trajectory
+      Enabled: false
+      Topic:
+        Value: /usv/mapping/path
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        Depth: 1
+      Color: 215; 185; 70
+      Line Style: Lines
+      Buffer Length: 1
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Point-LIO body cloud in FCU frame (unmasked, 2 s)
+      Enabled: false
+      Topic:
+        Value: /cloud_registered_body
         Reliability Policy: Best Effort
         Durability Policy: Volatile
         Depth: 5
@@ -53,6 +77,17 @@ Visualization Manager:
       Style: Points
       Size (Pixels): 4
       Decay Time: 0
+    - Class: rviz_default_plugins/Map
+      Name: Static shore and exclusion areas (optional)
+      Enabled: false
+      Topic:
+        Value: /usv/shore_map
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        Depth: 1
+      Color Scheme: costmap
+      Alpha: 0.6
+      Draw Behind: true
     - Class: rviz_default_plugins/Map
       Name: Global 2D costmap
       Enabled: true
@@ -86,7 +121,7 @@ Visualization Manager:
       Alpha: 0.45
       Draw Behind: true
     - Class: rviz_default_plugins/Odometry
-      Name: Fused boat pose
+      Name: FCU boat pose
       Enabled: true
       Topic:
         Value: /odometry/filtered

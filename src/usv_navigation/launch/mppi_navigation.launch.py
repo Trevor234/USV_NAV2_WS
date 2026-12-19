@@ -11,9 +11,9 @@ from launch.conditions import IfCondition
 from launch.event_handlers import OnShutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
-import yaml
-
+from launch_ros.parameter_descriptions import ParameterValue
 from usv_navigation.boat_addons import mppi_parameters
+import yaml
 
 
 def configure(context):
@@ -43,9 +43,14 @@ def configure(context):
         Node(package='usv_navigation', executable='costmap_3d_markers', output='screen'),
         Node(package='usv_navigation', executable='dynamic_obstacle_tracker', output='screen',
              condition=IfCondition(LaunchConfiguration('enable_dynamic_tracker')),
-             parameters=[str(Path(arg('params_file')).parent / 'dynamic_obstacle_tracker_real.yaml')]),
+             parameters=[arg('dynamic_tracker_params_file') or str(
+                 Path(arg('params_file')).parent / 'dynamic_obstacle_tracker_real.yaml')]),
+        Node(package='usv_navigation', executable='fresh_forecast', output='screen',
+             condition=IfCondition(LaunchConfiguration('enable_dynamic_tracker'))),
         Node(package='usv_navigation', executable='rolling_mppi', output='screen',
-             parameters=[{'json_missions': arg('json_missions') == 'true'}]),
+             parameters=[{'json_missions': arg('json_missions') == 'true',
+                          'require_lio_tracking': ParameterValue(
+                              LaunchConfiguration('require_lio_tracking'), value_type=bool)}]),
     ]
     for name, (package, remaps) in nodes.items():
         executable = 'stamped_velocity_smoother' if name == 'velocity_smoother' else name
@@ -65,7 +70,9 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('params_file'),
         DeclareLaunchArgument('filter_config'),
+        DeclareLaunchArgument('dynamic_tracker_params_file', default_value=''),
         DeclareLaunchArgument('enable_dynamic_tracker', default_value='true'),
         DeclareLaunchArgument('json_missions', default_value='false'),
+        DeclareLaunchArgument('require_lio_tracking', default_value='false'),
         OpaqueFunction(function=configure),
     ])

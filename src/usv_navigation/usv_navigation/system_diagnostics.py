@@ -332,8 +332,9 @@ class SystemDiagnostics(Node):
             '/unitree_lidar_ros2_node',
             '/mavros_adapter' if mavros else '/mavlink_rtk_bridge',
             '/laserMapping',
+            *(['/boat_mapper'] if mavros else []),
             '/obstacle_filter',
-            '/heading_to_imu',
+            '/fcu_localization' if mavros else '/heading_to_imu',
             '/navsat_transform_node',
             '/controller_server',
             '/planner_server',
@@ -359,9 +360,7 @@ class SystemDiagnostics(Node):
         self.declare_parameter('memory_warn_percent', 90.0)
         self.declare_parameter('disk_warn_percent', 90.0)
         self.declare_parameter('temperature_warn_c', 80.0)
-        # TF: the real-boat tree is camera_init -> base_link (Point-LIO publishes
-        # it directly; there is no aft_mapped frame on the real boat).  A broken
-        # tree is the most common failure and a browser cannot query TF.
+        # The FCU relay owns camera_init -> base_link during real navigation.
         self.declare_parameter('tf_target_frame', 'camera_init')
         self.declare_parameter('tf_source_frame', 'base_link')
         self.declare_parameter('tf_warn_age_s', 2.0)
@@ -369,7 +368,7 @@ class SystemDiagnostics(Node):
         # directly; only the derived counts cross the wire.
         self.declare_parameter('cloud_topics', [
             '/unilidar/cloud',
-            '/cloud_registered',
+            '/usv/mapping/cloud' if mavros else '/cloud_registered',
             '/usv/raw_obstacle_cloud',
             '/usv/safety_cloud',
             '/usv/structure_cloud',

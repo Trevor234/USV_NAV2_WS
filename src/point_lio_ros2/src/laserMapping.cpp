@@ -361,7 +361,7 @@ void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
         return;
     }
 
-    last_timestamp_lidar = msg->header.stamp.sec;
+    last_timestamp_lidar = get_time_sec(msg->header.stamp);
 
     PointCloudXYZI::Ptr ptr(new PointCloudXYZI());
     PointCloudXYZI::Ptr ptr_div(new PointCloudXYZI());
@@ -741,13 +741,25 @@ void publish_frame_body(const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::
     int size = feats_undistort->points.size();
     PointCloudXYZI::Ptr laserCloudIMUBody(new PointCloudXYZI(size, 1));
 
+    const double duration = lidar_end_time - Measures.lidar_beg_time;
     for (int i = 0; i < size; i++) {
-        pointBodyLidarToIMU(&feats_undistort->points[i], \
-                            &laserCloudIMUBody->points[i]);
+        const auto &point = feats_undistort->points[i];
+        auto &body = laserCloudIMUBody->points[i];
+        pointBodyLidarToIMU(&point, &body);
+        if (body_point_time) {
+            // The IMU-frame output does not compute surface curvature. Use
+            // that float slot for seconds relative to the end-stamped scan.
+            body.curvature = static_cast<float>(point.curvature * 0.001 - duration);
+        }
     }
 
     sensor_msgs::msg::PointCloud2 laserCloudmsg;
     pcl::toROSMsg(*laserCloudIMUBody, laserCloudmsg);
+    if (body_point_time) {
+        for (auto &field : laserCloudmsg.fields) {
+            if (field.name == "curvature") field.name = "time";
+        }
+    }
     laserCloudmsg.header.stamp = get_ros_time(lidar_end_time);
     laserCloudmsg.header.frame_id = "body";
     pubLaserCloudFull_body->publish(laserCloudmsg);

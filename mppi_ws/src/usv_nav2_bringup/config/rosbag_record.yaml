@@ -17,6 +17,8 @@ topic_groups:
     - '^/aft_mapped_to_init$'
     - '^/(tf|tf_static|odom|robot_description)$'
     - '^/usv/localization_status$'
+    - '^/usv/mapping/(status|pose|map|path)$'
+    - '^/usv/shore_(map|status)$'
   lidar_raw:
     - '^/unilidar/.*'
     - '^/cloud_registered.*'
@@ -43,7 +45,7 @@ topic_groups:
   nav2_costmaps:
     - '^/(local_costmap|global_costmap)/.*'
   mission_telemetry:
-    - '^/(mission/route|target/.*|goal_poses|plan_geodetic.*|cancel_navigation|usv/goal_status)$'
+    - '^/(mission/route|target/.*|goal_poses|plan_geodetic.*|cancel_navigation|usv/goal_status|usv/plan_execution)$'
     - '^/usv/(mission/.*|mission_adapter/.*|telemetry)$'
   diagnostics_logs:
     - '^/(rosout|diagnostics|diagnostics_agg)$'
@@ -83,7 +85,7 @@ profiles:
       - diagnostics_logs
       - simulation
     extra_exclude:
-      - '^/(lidar/points|unilidar/cloud|cloud_registered.*|usv/.*cloud)$'
+      - '^/(lidar/points|unilidar/cloud|cloud_registered.*|usv/.*cloud|usv/mapping/(path|map))$'
       - '^/(local_costmap|global_costmap)/(costmap|obstacle_layer|inflation_layer)(_raw)?(_updates)?$'
   all:
     all_topics: true

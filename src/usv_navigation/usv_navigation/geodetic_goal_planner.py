@@ -139,11 +139,20 @@ class GeodeticGoalPlanner(Node):
         self._status_pub = self.create_publisher(String, str(
             self.get_parameter('status_topic').value), path_qos)
         self._json = None
+        self._cancelled_at_ns = 0
+        source = self.declare_parameter('goal_source', 'combined').value
+        inputs = []
         if self.declare_parameter('json_missions', False).value:
             from .mission_actions import MissionActions
             self._json = MissionActions(self)
-        else:
+            inputs.append('/usv/rolling actions')
+        elif source not in ('rviz', 'mission', 'combined'):
+            raise ValueError(f'invalid goal source {source}')
+        if self._json is None and source in ('rviz', 'combined'):
             self.create_subscription(PoseStamped, self._goal_topic, self._on_goal, goal_qos)
+            inputs.append(self._goal_topic)
+        if self._json is None and source in ('mission', 'combined'):
+            inputs.append(self._goal_poses_topic)
             self.create_subscription(PoseArray, self._goal_poses_topic,
                                      self._on_goal_poses, path_qos if bool(
                                          self.get_parameter('goals_transient_local').value)
@@ -161,6 +170,13 @@ class GeodeticGoalPlanner(Node):
             self.create_subscription(DiagnosticArray, str(
                 self.get_parameter('lio_tracking_topic').value), self._on_lio_tracking, path_qos)
         self._listener = TransformListener(self._tf, self)
+        self._shore = None
+        chart_path = self.declare_parameter('shore_map', '').value
+        if chart_path:
+            from .shore_map import ShoreMap
+            if self._horizon <= 0.:
+                raise ValueError('shore_map requires rolling navigation')
+            self._shore = ShoreMap(self, self._tf, chart_path, self._costmap_timeout)
         self._client = ActionClient(self, ComputePathThroughPoses, self._action_name)
 
         self._route: List[PoseStamped] = []
@@ -168,6 +184,7 @@ class GeodeticGoalPlanner(Node):
         self._mission_start = None
         self._route_key = None
         self._route_id = None
+        self._route_stamp_ns = 0
         self._finished_route_id = None
         self._completed_route_count = None
         self._next_waypoint = 0
@@ -187,14 +204,14 @@ class GeodeticGoalPlanner(Node):
         self._action_sent_at = 0.0
         self._last_warn = 0.0
         self._status_sequence = 0
+        self._plan_sequence = 0
         self._costmap = None
         self._costmap_time = 0.0
-        self._map_waiting = False
+        self._map_wait_reason = None
         self._partial_plan = False
         self.create_timer(0.1, self._tick)
         self._publish_status(False, 'IDLE code=0')
-        inputs = ('/usv/rolling actions' if self._json else
-                  f'{self._goal_topic}, {self._goal_poses_topic}')
+        inputs = ', '.join(inputs)
         self.get_logger().info(f'{inputs} -> {self._action_name} -> {self._path_topic}')
 
     @staticmethod
@@ -214,15 +231,22 @@ class GeodeticGoalPlanner(Node):
             return
         key = self._key(route)
         stamp = route[0].header.stamp
+        # A geodetic route can be waiting on a fix/TF during cancellation.
+        # Its first conversion may complete only after the stop was issued.
+        if (source == 'multi-goal' and
+                0 < stamp.sec * 10**9 + stamp.nanosec <= self._cancelled_at_ns):
+            return
         # Conversion preserves the source mission stamp across TF updates.
         # Reprojecting a mission must not reset its completed waypoint index.
         route_id = (source, stamp.sec, stamp.nanosec) if (
             stamp.sec or stamp.nanosec) else (source, key)
-        appended_after_completion = (
+        # Resume after a corrected FC list, or after appending additional
+        # points to a completed mission. Cancellation never leaves an index.
+        resuming = (
             route_id == self._finished_route_id and
             self._completed_route_count is not None and
             len(route) > self._completed_route_count)
-        if route_id == self._finished_route_id and not appended_after_completion:
+        if route_id == self._finished_route_id and not resuming:
             return
         if key == self._route_key and route_id == self._route_id and self._route:
             return
@@ -232,7 +256,10 @@ class GeodeticGoalPlanner(Node):
         self._route_frame = route[0].header.frame_id
         self._route_key = key
         self._route_id = route_id
-        if appended_after_completion:
+        self._route_stamp_ns = stamp.sec * 10**9 + stamp.nanosec
+        self._odom_stale = False
+        self._map_wait_reason = None
+        if resuming:
             self._next_waypoint = self._completed_route_count
             self._finished_route_id = None
         elif not same_mission:
@@ -256,7 +283,16 @@ class GeodeticGoalPlanner(Node):
 
     def _on_goal_poses(self, msg: PoseArray):
         if not msg.poses:
-            self._abort_route('empty route')
+            stamp = msg.header.stamp
+            # A rejected FC edit is an empty list carrying the interrupted
+            # mission's ID. Stop now, but keep the completed prefix in case
+            # the same list is corrected. Never undo a prior cancellation.
+            if self._route_id == ('multi-goal', stamp.sec, stamp.nanosec):
+                if self._route:
+                    self._abort_route('rejected mission update')
+                    self._completed_route_count = self._next_waypoint
+            else:
+                self._abort_route('empty route')
             return
         route = []
         for pose in msg.poses:
@@ -267,6 +303,7 @@ class GeodeticGoalPlanner(Node):
         self._accept_route(route, 'multi-goal')
 
     def _on_cancel(self, _msg: Empty):
+        self._cancelled_at_ns = self.get_clock().now().nanoseconds
         if self._json:
             self._json.finish(False)
         self._finished_route_id = self._route_id
@@ -331,6 +368,8 @@ class GeodeticGoalPlanner(Node):
         self._mission_pub.publish(preview)
 
     def _on_costmap(self, msg: OccupancyGrid):
+        if self._shore is not None and not self._shore.on_costmap(msg):
+            return
         self._costmap = msg
         self._costmap_time = time.monotonic()
 
@@ -346,6 +385,10 @@ class GeodeticGoalPlanner(Node):
     def _local_goals(self):
         if self._horizon <= 0.0:
             return copy.deepcopy(self._route[self._next_waypoint:]), False
+        if self._shore is not None:
+            problem = self._shore.problem()
+            if problem:
+                raise ValueError(problem)
         grid = self._costmap
         if (grid is None or time.monotonic() - self._costmap_time > self._costmap_timeout or
                 grid.header.frame_id != self._route[0].header.frame_id):
@@ -369,7 +412,10 @@ class GeodeticGoalPlanner(Node):
             info.height * info.resolution - y) - self._costmap_margin)
         if radius < max(1.0, self._waypoint_tolerance * 2.0):
             raise ValueError('boat is outside usable global costmap bounds')
-        return horizon_goals(pose, self._route[self._next_waypoint:], radius)
+        remaining = self._route[self._next_waypoint:]
+        if self._shore is not None:
+            return self._shore.route.goals(pose, remaining, radius)
+        return horizon_goals(pose, remaining, radius)
 
     def _planning_failed(self, reason):
         if self._abort_on_error:
@@ -386,6 +432,7 @@ class GeodeticGoalPlanner(Node):
         self._status_sequence += 1
         self._status_pub.publish(String(data=(
             f'{text}; accepted={int(accepted)}; '
+            f'route_stamp_ns={self._route_stamp_ns}; plan_seq={self._plan_sequence}; '
             f'status_seq={self._status_sequence}')))
 
     def _warn_throttled(self, text: str):
@@ -481,7 +528,9 @@ class GeodeticGoalPlanner(Node):
                 self._publish_empty_path()
             self._lio_waiting = True
             self._execution_active = False
-            self._publish_status(False, f'WAITING_LIO code=8; {reason}; mission retained')
+            # Keep the latched idle/terminal status when there is no mission to resume.
+            if self._route:
+                self._publish_status(False, f'WAITING_LIO code=8; {reason}; mission retained')
             self._warn_throttled(reason)
             return True
         if self._lio_waiting:
@@ -489,11 +538,7 @@ class GeodeticGoalPlanner(Node):
             self._lio_waiting = False
         return False
 
-    def _tick(self):
-        if self._check_lio_tracking():
-            return
-        if not self._route:
-            return
+    def _odometry_ready(self):
         if (self._odom_pose is None or
                 time.monotonic() - self._odom_time > self._odom_timeout):
             if not self._odom_stale:
@@ -501,23 +546,46 @@ class GeodeticGoalPlanner(Node):
                 self._cancel_active_goal()
                 self._publish_empty_path()
                 self._odom_stale = True
+                self._publish_status(False, 'WAITING_ODOM code=9; mission retained')
             self._warn_throttled('waiting for fresh odometry; execution path cleared')
-            return
+            return False
         self._odom_stale = False
-        self._update_progress()
-        if not self._route:
-            return
+        return True
+
+    def _checked_local_goals(self):
         try:
-            local_goals, partial = self._local_goals()
+            goals = self._local_goals()
         except (ValueError, TransformException) as exc:
-            if not self._map_waiting:
+            if self._map_wait_reason is None:
                 self._generation += 1
                 self._cancel_active_goal()
                 self._publish_empty_path()
-                self._map_waiting = True
+            if self._map_wait_reason != str(exc):
+                self._map_wait_reason = str(exc)
+                self._publish_status(False, f'WAITING_MAP code=10; {exc}; mission retained')
             self._warn_throttled(str(exc))
+            return None
+        self._map_wait_reason = None
+        return goals
+
+    def _tick(self):
+        if self._check_lio_tracking() or not self._route or not self._odometry_ready():
             return
-        self._map_waiting = False
+        # A waypoint inside a prohibited cell must not count as reached,
+        # even if it happens to fall within the ordinary arrival tolerance.
+        index = self._next_waypoint
+        if self._shore is not None:
+            goals = self._checked_local_goals()
+            if goals is None:
+                return
+        self._update_progress()
+        if not self._route:
+            return
+        if self._shore is None or index != self._next_waypoint:
+            goals = self._checked_local_goals()
+            if goals is None:
+                return
+        local_goals, partial = goals
         if time.monotonic() < self._retry_at:
             return
         if self._busy:
@@ -528,15 +596,6 @@ class GeodeticGoalPlanner(Node):
             self.get_logger().warn(
                 f'ComputePathThroughPoses result timeout after '
                 f'{self._server_timeout:.1f}s')
-            self._busy = False
-            self._generation += 1
-            handle = self._goal_handle
-            self._goal_handle = None
-            if handle is not None:
-                try:
-                    handle.cancel_goal_async()
-                except Exception:
-                    pass
             self._planning_failed(
                 f'planner result timeout ({self._server_timeout:.1f}s)')
             return
@@ -544,6 +603,10 @@ class GeodeticGoalPlanner(Node):
             self._abort_route(f'planner retry limit reached ({self._max_retries})')
             return
         if not self._client.server_is_ready():
+            # The server may be starting or may have disappeared mid-mission.
+            # Keep the route for retry, but retire the last executable path now.
+            self._publish_empty_path()
+            self._publish_status(False, 'BLOCKED code=7; planner unavailable; mission retained')
             self._warn_throttled(f'waiting for Nav2 action server {self._action_name}')
             self._retry_at = time.monotonic() + self._retry_period
             return
@@ -626,16 +689,48 @@ class GeodeticGoalPlanner(Node):
                 f'message={result.error_msg!r}')
             return
 
+        # The result callback can run after a deadline but before the next
+        # watchdog tick. Never forward a stale success, even for that one tick.
+        if (self._action_sent_at and
+                time.monotonic() - self._action_sent_at > self._server_timeout):
+            self._planning_failed(
+                f'planner result timeout ({self._server_timeout:.1f}s)')
+            return
+        if not self._odometry_ready() or self._checked_local_goals() is None:
+            return
+
+        # Match the bridge's minimum planar arc length before counting a plan.
+        length = _path_length(result.path)
+        if len(result.path.poses) < 2 or not math.isfinite(length) or length < 1e-6:
+            self._planning_failed(
+                f'unusable Nav2 path points={len(result.path.poses)} length_m={length}')
+            return
+
+        if self._shore is not None:
+            try:
+                if (result.path.header.frame_id != 'camera_init'
+                        or any(p.header.frame_id not in ('', 'camera_init')
+                               for p in result.path.poses)):
+                    raise ValueError('wrong path frame for static exclusions')
+                self._shore.route.validate_path(result.path)
+            except ValueError as exc:
+                self._planning_failed(f'static chart rejected path: {exc}')
+                return
         self._path_pub.publish(result.path)
+        self._plan_sequence += 1
         self._attempts = 0
         self._retry_at = time.monotonic() + self._replan_period
+        end = result.path.poses[-1].pose.position
+        stamp = result.path.header.stamp
         self._publish_status(True, f'PLANNED code=3; points={len(result.path.poses)}; '
                              f'local_horizon={int(self._partial_plan)}; '
                              f'next_waypoint={self._next_waypoint}; '
-                             f'total={len(self._route)}')
+                             f'total={len(self._route)}; '
+                             f'plan_stamp_ns={stamp.sec * 10**9 + stamp.nanosec}; '
+                             f'length_m={length:.2f}; end_x={end.x:.2f}; end_y={end.y:.2f}')
         self.get_logger().info(
             f'published path-through route: {len(result.path.poses)} poses, '
-            f'{_path_length(result.path):.2f} m, {len(self._route)} goal point(s)')
+            f'{length:.2f} m, {len(self._route)} goal point(s)')
 
 
 def main(args=None):

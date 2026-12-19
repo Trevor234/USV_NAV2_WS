@@ -21,7 +21,8 @@ def mppi_parameters(nav, filter_file, config):
         for side in ('min', 'max'):
             water[f'hull_{side}_{axis}'] = mask[f'self_{axis}_{side}']
     water.update(input_topic=mask['raw_input_topic'], z_min=mask['raw_z_min'],
-                 z_max=mask['raw_z_max'])
+                 z_max=mask['raw_z_max'], pointwise_tilt_compensation=True,
+                 allow_latest_tf=False)
     params = {k: local[k] for k in ('local_costmap', 'global_costmap', 'planner_server')}
     # The GUIDED velocity bridge is forward-only. Never request a reverse cusp.
     planner = params['planner_server']['ros__parameters']['GridBased']

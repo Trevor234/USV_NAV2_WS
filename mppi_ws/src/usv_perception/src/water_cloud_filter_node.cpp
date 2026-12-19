@@ -5,6 +5,7 @@
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <vector>
 
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/point_cloud2.hpp"
@@ -29,7 +30,7 @@ std::optional<std::array<size_t, 3>> xyzOffsets(const Cloud & cloud)
   for (size_t i = 0; i < names.size(); ++i) {
     const auto field = std::find_if(cloud.fields.begin(), cloud.fields.end(),
         [&](const PointField & f) {return f.name == names[i];});
-    if (field == cloud.fields.end() || field->datatype != PointField::FLOAT32 || field->count < 1 ||
+    if (field == cloud.fields.end() || field->datatype != PointField::FLOAT32 || field->count != 1 ||
       static_cast<uint64_t>(field->offset) + sizeof(float) > cloud.point_step)
     {
       return std::nullopt;
@@ -76,6 +77,7 @@ public:
     const auto bins = declare_parameter("scan_bins", 720);
     tf_tolerance_ = declare_parameter("tf_tolerance", 0.12);
     allow_latest_ = declare_parameter("allow_latest_tf", false);
+    compensate_tilt_ = declare_parameter("pointwise_tilt_compensation", false);
     const auto topic = declare_parameter<std::string>("input_topic", "/lidar/points");
     if (bins < 2 || bins > 36000 || min_points <= 0 ||
       !std::isfinite(tf_tolerance_) || tf_tolerance_ < 0.0)
@@ -89,7 +91,16 @@ public:
     if (max_points <= 0) {
       throw std::invalid_argument("max_points must be positive");
     }
-    backend_ = makeWaterCloudFilter(config_, backend, max_points, bins_);
+    auto backend_config = config_;
+    if (compensate_tilt_) {
+      validateWaterFilterConfig(config_, bins_);
+      // Mask the hull once in physical deck axes, before leveling. A second
+      // rectangle in level axes would remove nearby obstacles when tilted.
+      // No finite float coordinate can intersect this disabled interval.
+      backend_config.hull_min_x = backend_config.hull_max_x = std::numeric_limits<double>::max();
+    }
+    backend_ = makeWaterCloudFilter(backend_config, backend, max_points, bins_);
+    if (compensate_tilt_) {point_times_.reserve(max_points);}
     leveled_.reserve(max_points);
     obstacles_.reserve(max_points);
     scan_.ranges.resize(bins_);
@@ -102,6 +113,131 @@ public:
   }
 
 private:
+  void readPointTimes(
+    const Cloud & cloud, const std::array<size_t, 3> & offsets, bool swapped)
+  {
+    point_times_.clear();
+    using sensor_msgs::msg::PointField;
+    const auto field = std::find_if(cloud.fields.begin(), cloud.fields.end(),
+        [](const PointField & f) {return f.name == "time";});
+    if (field == cloud.fields.end()) {return;}
+    const size_t start = field->offset;
+    const size_t end = start + sizeof(float);
+    if (field->datatype != PointField::FLOAT32 || field->count != 1 || end > cloud.point_step ||
+      std::any_of(field + 1, cloud.fields.end(), [](const auto & f) {return f.name == "time";}) ||
+      std::any_of(offsets.begin(), offsets.end(),
+        [start, end](size_t xyz) {return start < xyz + sizeof(float) && xyz < end;}))
+    {
+      throw std::runtime_error("Invalid L1 point time field");
+    }
+    for (size_t row = 0; row < cloud.height; ++row) {
+      for (size_t col = 0; col < cloud.width; ++col) {
+        const auto * bytes = cloud.data.data() + row * cloud.row_step + col * cloud.point_step;
+        const auto dt = readFloat(bytes + field->offset, swapped);
+        if (!std::isfinite(dt) || std::abs(dt) > 0.25) {
+          throw std::runtime_error("Invalid L1 point time offset in seconds");
+        }
+        point_times_.push_back(dt);
+      }
+    }
+  }
+
+  tf2::Transform levelTransform(
+    const std::string & source, const rclcpp::Time & stamp, double timeout) const
+  {
+    geometry_msgs::msg::TransformStamped tf;
+    try {
+      tf = tf_buffer_.lookupTransform(
+        "base_stabilized", source, stamp, rclcpp::Duration::from_seconds(timeout));
+    } catch (const tf2::TransformException &) {
+      if (compensate_tilt_ || !allow_latest_) {throw;}
+      tf = tf_buffer_.lookupTransform("base_stabilized", source, tf2::TimePointZero);
+    }
+    tf2::Transform transform;
+    tf2::fromMsg(tf.transform, transform);
+    return transform;
+  }
+
+  tf2::Vector3 levelCloud(
+    const Cloud & cloud, const std::array<size_t, 3> & offsets, bool swapped)
+  {
+    const rclcpp::Time stamp(cloud.header.stamp, get_clock()->get_clock_type());
+    if (compensate_tilt_) {
+      const double age = (now() - stamp).seconds();
+      if (!cloud.width || !cloud.height || age < -0.1 || age > 0.5) {
+        throw std::runtime_error("Empty scan or invalid acquisition timestamp");
+      }
+      readPointTimes(cloud, offsets, swapped);
+    }
+    const bool timed = !point_times_.empty();
+    double first = 0.0, last = 0.0;
+    if (timed) {
+      const auto bounds = std::minmax_element(point_times_.begin(), point_times_.end());
+      first = std::min(0.0, static_cast<double>(*bounds.first));
+      last = std::max(0.0, static_cast<double>(*bounds.second));
+      if ((stamp + rclcpp::Duration::from_seconds(first)).nanoseconds() <= 0) {
+        throw std::runtime_error("Invalid acquisition time for first point");
+      }
+    }
+
+    // Only the deck tilt and static sensor mount enter this independent
+    // collision channel. Wait once for the latest acquisition in the scan.
+    const auto steps = static_cast<size_t>(std::ceil((last - first) / 0.005));
+    const std::string & sensor = cloud.header.frame_id;
+    const std::string source = timed ? "base_hull" : sensor;
+    transforms_.resize(steps + 1);
+    transforms_.back() = levelTransform(
+      source, stamp + rclcpp::Duration::from_seconds(last), tf_tolerance_);
+    if (compensate_tilt_ && (now() - stamp).seconds() > 0.5) {
+      throw std::runtime_error("Scan expired while waiting for tilt");
+    }
+    for (size_t i = 0; i < steps; ++i) {
+      const double dt = first + (last - first) * i / steps;
+      transforms_[i] = levelTransform(source, stamp + rclcpp::Duration::from_seconds(dt), 0.0);
+    }
+    tf2::Transform mount = tf2::Transform::getIdentity();
+    if (timed) {
+      const auto tf = tf_buffer_.lookupTransform("base_hull", sensor, stamp);
+      tf2::fromMsg(tf.transform, mount);
+    }
+    const auto reference = first == 0.0 ? transforms_.front() :
+      levelTransform(source, stamp, 0.0);
+    leveled_.clear();
+    leveled_.reserve(static_cast<size_t>(cloud.width) * cloud.height);
+    for (size_t row = 0; row < cloud.height; ++row) {
+      for (size_t col = 0; col < cloud.width; ++col) {
+        const auto * bytes = cloud.data.data() + row * cloud.row_step + col * cloud.point_step;
+        const auto x = readFloat(bytes + offsets[0], swapped);
+        const auto y = readFloat(bytes + offsets[1], swapped);
+        const auto z = readFloat(bytes + offsets[2], swapped);
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {continue;}
+        const tf2::Vector3 raw(x, y, z);
+        const auto point = timed ? mount * raw : raw;
+        if (compensate_tilt_) {
+          // Without a time field preserve the original single-TF mask.
+          const auto mask = timed ? point : reference * point;
+          if (mask.x() >= config_.hull_min_x && mask.x() <= config_.hull_max_x &&
+            mask.y() >= config_.hull_min_y && mask.y() <= config_.hull_max_y)
+          {
+            continue;
+          }
+        }
+        tf2::Vector3 p;
+        if (steps == 0) {
+          p = reference * point;
+        } else {
+          const auto dt = point_times_[row * cloud.width + col];
+          const double s = (dt - first) * steps / (last - first);
+          const auto index = std::min(static_cast<size_t>(s), steps - 1);
+          p = (transforms_[index] * point).lerp(transforms_[index + 1] * point, s - index);
+        }
+        leveled_.push_back({static_cast<float>(p.x()), static_cast<float>(p.y()),
+          static_cast<float>(p.z())});
+      }
+    }
+    return reference * mount.getOrigin();
+  }
+
   void process(const Cloud & cloud)
   {
     const auto offsets = xyzOffsets(cloud);
@@ -113,45 +249,15 @@ private:
       return;
     }
 
-    geometry_msgs::msg::TransformStamped tf;
-    const rclcpp::Time stamp(cloud.header.stamp, get_clock()->get_clock_type());
-    try {
-      tf = tf_buffer_.lookupTransform(
-        "base_stabilized", cloud.header.frame_id, stamp,
-        rclcpp::Duration::from_seconds(tf_tolerance_));
-    } catch (const tf2::TransformException & e) {
-      if (!allow_latest_) {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "%s", e.what());
-        return;
-      }
-      try {
-        tf = tf_buffer_.lookupTransform("base_stabilized", cloud.header.frame_id, tf2::TimePointZero);
-      } catch (const tf2::TransformException & fallback_error) {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "%s", fallback_error.what());
-        return;
-      }
-    }
-
-    tf2::Transform transform;
-    tf2::fromMsg(tf.transform, transform);
-    const auto origin = transform.getOrigin();
     const uint16_t endian_test = 1;
     const bool host_big_endian = *reinterpret_cast<const uint8_t *>(&endian_test) == 0;
     const bool swapped = host_big_endian != cloud.is_bigendian;
-    leveled_.clear();
-    leveled_.reserve(static_cast<size_t>(cloud.width) * cloud.height);
-    for (size_t row = 0; row < cloud.height; ++row) {
-      for (size_t col = 0; col < cloud.width; ++col) {
-        const auto * bytes = cloud.data.data() + row * cloud.row_step + col * cloud.point_step;
-        const auto x = readFloat(bytes + (*offsets)[0], swapped);
-        const auto y = readFloat(bytes + (*offsets)[1], swapped);
-        const auto z = readFloat(bytes + (*offsets)[2], swapped);
-        if (std::isfinite(x) && std::isfinite(y) && std::isfinite(z)) {
-          const auto p = transform * tf2::Vector3(x, y, z);
-          leveled_.push_back({static_cast<float>(p.x()), static_cast<float>(p.y()),
-            static_cast<float>(p.z())});
-        }
-      }
+    tf2::Vector3 origin;
+    try {
+      origin = levelCloud(cloud, *offsets, swapped);
+    } catch (const std::exception & e) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "%s", e.what());
+      return;
     }
 
     try {
@@ -201,6 +307,9 @@ private:
   size_t bins_{720};
   double tf_tolerance_{0.12};
   bool allow_latest_{false};
+  bool compensate_tilt_{false};
+  std::vector<float> point_times_;
+  std::vector<tf2::Transform> transforms_;
   rclcpp::Subscription<Cloud>::SharedPtr cloud_sub_;
   rclcpp::Publisher<Cloud>::SharedPtr cloud_pub_;
   rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr scan_pub_;
