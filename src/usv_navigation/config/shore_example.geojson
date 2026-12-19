@@ -1,0 +1,26 @@
+{
+  "type": "FeatureCollection",
+  "name": "Synthetic format example only - do not navigate with this data",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {"name": "Synthetic shoreline", "buffer_m": 1.0},
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [[117.00010, 30.00030], [117.00035, 30.00027], [117.00058, 30.00031]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {"name": "Synthetic exclusion", "buffer_m": 0.5},
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[
+          [117.00011, 29.99998], [117.00014, 29.99998],
+          [117.00014, 30.00002], [117.00011, 30.00002],
+          [117.00011, 29.99998]
+        ]]
+      }
+    }
+  ]
+}
