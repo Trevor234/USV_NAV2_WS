@@ -8,8 +8,8 @@ obstacle_filter:
         input_topic: "/cloud_registered"
 
         # In independent mode all avoidance outputs share one motion-compensated
-        # L1 scan. The map in lio_init is separate from the FCU navigation TF.
-        raw_input_topic: "/unilidar/cloud"
+        # L1 scan from the unified usv_perception/unitree_lidar_node driver.
+        raw_input_topic: "/lidar/points"
         safety_output_topic: "/usv/safety_cloud"
         raw_obstacle_output_topic: "/usv/raw_obstacle_cloud"
 
@@ -37,7 +37,8 @@ obstacle_filter:
         # raytrace-clearing). In the boat frame the sensor is the boat, so
         # local avoidance stays correct no matter how far the boat travels
         # from the map origin. Set to "camera_init" to disable the transform.
-        output_frame: "base_link"
+        # REP-105 level boat frame (roll/pitch removed, yaw preserved).
+        output_frame: "base_stabilized"
 
         # Wide band output (kept for comparison/rollback).
         output_topic: "/usv/costmap_cloud"
@@ -46,10 +47,9 @@ obstacle_filter:
         # boat-aligned base_link as the raw scan (not a waterline frame).
         structure_output_topic: "/usv/structure_cloud"
 
-        # Static background for the dynamic tracker in the FCU navigation
-        # frame. Both costmaps use the raw obstacle and predicted clouds.
+        # Static background for the dynamic tracker in the REP-105 ENU map frame.
         structure_map_output_topic: "/usv/structure_map_cloud"
-        world_output_frame: "camera_init"
+        world_output_frame: "map"
 
         # Build a world-fixed voxel map from repeated structure scans at
         # startup, then freeze it before dynamic avoidance.

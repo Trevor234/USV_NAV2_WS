@@ -28,12 +28,12 @@ water_cloud_filter_node:
     input_topic: "/lidar/points"
     min_range: 0.35
     max_range: 30.0
-    hull_min_x: -0.70
-    hull_max_x: 0.70
-    hull_min_y: -0.45
-    hull_max_y: 0.45
-    z_min: 0.15
-    z_max: 3.0
+    hull_min_x: -0.605
+    hull_max_x: 0.605
+    hull_min_y: -0.31
+    hull_max_y: 0.31
+    z_min: -0.10
+    z_max: 4.00
     voxel_size: 0.30
     min_points_per_voxel: 2
     scan_bins: 360

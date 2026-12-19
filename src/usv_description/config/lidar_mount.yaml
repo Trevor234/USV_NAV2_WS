@@ -1,9 +1,12 @@
-# lidar_project/src/my_mapping_launcher/config/sensor_mounting_real.yaml
-# gives the LiDAR pose from boat_bottom as [0.0, -0.10, 0.86] m and yaw +45°.
-# To express it from the waterline base_link, subtract the 0.10 m draft
-# in usv_vehicle_params.yaml from z and convert yaw to radians.
-lidar_xyz: "0.0 -0.10 0.76"
+# src/my_mapping_launcher/config/sensor_mounting_real.yaml
+# gives the LiDAR pose from boat_bottom as [0.0, -0.10, 0.86] m and yaw +45°,
+# with internal lidar_in_imu = [0.007698, 0.014655, -0.00667] m.
+# Under the unified L1-IMU-height Z=0 convention (base_height = 0.86667 m):
+#   boat_bottom_z = -0.86667 m
+#   lidar_z       =  0.86 - 0.86667 = -0.00667 m
+lidar_xyz: "0.0 -0.10 -0.00667"
 lidar_rpy: "0.0 0.0 0.7853981634"
+boat_bottom_z: "-0.86667"
 # Invert the same calibration's lidar_in_imu transform. Its rotation is identity.
 lidar_imu_in_lidar_xyz: "-0.007698 -0.014655 0.00667"
 lidar_imu_in_lidar_rpy: "0.0 0.0 0.0"

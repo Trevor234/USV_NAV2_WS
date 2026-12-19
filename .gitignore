@@ -21,7 +21,6 @@ __pycache__/
 .vscode/
 src/vrx/
 src/OrbbecSDK_ROS2/
-src/unitree_lidar_sdk/bin/
 src/**/*.pcd
 src/**/*.las
 src/point_lio_ros2/image/

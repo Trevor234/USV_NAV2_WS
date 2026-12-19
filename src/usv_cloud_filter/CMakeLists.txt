@@ -12,7 +12,6 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rcl_interfaces REQUIRED)
 find_package(sensor_msgs REQUIRED)
-find_package(pcl_ros REQUIRED)
 find_package(pcl_conversions REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2_eigen REQUIRED)
@@ -23,7 +22,6 @@ ament_target_dependencies(obstacle_filter
   rclcpp
   rcl_interfaces
   sensor_msgs
-  pcl_ros
   pcl_conversions
   tf2_ros
   tf2_eigen

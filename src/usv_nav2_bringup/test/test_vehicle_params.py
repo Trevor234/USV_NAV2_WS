@@ -20,7 +20,7 @@ EXPECTED = {
     # usv_params.yaml
     "vehicle": {
         "mass": 14.2, "Iz": 2.13, "xg": 0.12, "d_thruster": 0.25,
-        "length": 1.2, "beam": 0.6, "draft": 0.10, "height": 0.30,
+        "length": 1.21, "beam": 0.62, "draft": 0.10, "height": 0.30,
     },
     "hydrodynamics": {
         "Xu_dot": -2.0, "Yv_dot": -8.0, "Yr_dot": 0.0,
@@ -75,8 +75,8 @@ EXPECTED = {
     },
     # Hull dimensions and the base_link convention in vrx_model.py / vrx_model.yaml
     "footprint": {
-        "frame_id": "base_link", "circumscribed_radius": 0.671,
-        "polygon": [[0.60, 0.30], [0.60, -0.30], [-0.60, -0.30], [-0.60, 0.30]],
+        "frame_id": "base_link", "circumscribed_radius": 0.680,
+        "polygon": [[0.605, 0.31], [0.605, -0.31], [-0.605, -0.31], [-0.605, 0.31]],
     },
     # safety_params.yaml (7S LiPo thresholds: 25.2 V low / 24.5 V critical)
     "safety": {
@@ -195,8 +195,8 @@ def test_footprint_geometry(params):
     length, beam = hull["length"], hull["beam"]
     assert (min(xs), max(xs)) == (-length / 2.0, length / 2.0)
     assert (min(ys), max(ys)) == (-beam / 2.0, beam / 2.0)
-    assert max(xs) - min(xs) == length == 1.2
-    assert max(ys) - min(ys) == beam == 0.6
+    assert max(xs) - min(xs) == pytest.approx(length) and length == 1.21
+    assert max(ys) - min(ys) == pytest.approx(beam) and beam == 0.62
     assert (sum(xs), sum(ys)) == (0.0, 0.0)
     assert min(xs) < hull["xg"] == 0.12 < max(xs)
     assert min(ys) < 0.0 < max(ys)

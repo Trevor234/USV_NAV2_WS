@@ -197,7 +197,7 @@ local_costmap:
       height: 30
       resolution: 0.15
       footprint_padding: 0.0
-      footprint: "[[0.60, 0.30], [0.60, -0.30], [-0.60, -0.30], [-0.60, 0.30]]"
+      footprint: "[[0.605, 0.31], [0.605, -0.31], [-0.605, -0.31], [-0.605, 0.31]]"
       update_frequency: 8.0
       publish_frequency: 2.0
       plugins: [obstacle_layer, inflation_layer]
@@ -239,7 +239,7 @@ global_costmap:
       height: 120
       resolution: 0.25
       footprint_padding: 0.0
-      footprint: "[[0.60, 0.30], [0.60, -0.30], [-0.60, -0.30], [-0.60, 0.30]]"
+      footprint: "[[0.605, 0.31], [0.605, -0.31], [-0.605, -0.31], [-0.605, 0.31]]"
       update_frequency: 4.0
       publish_frequency: 1.0
       plugins: [obstacle_layer, inflation_layer]
