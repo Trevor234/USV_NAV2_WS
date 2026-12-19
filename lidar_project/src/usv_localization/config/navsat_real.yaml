@@ -20,8 +20,8 @@ navsat_transform_node:
         publish_filtered_gps: false
         # Jazzy robot_localization parameter: publish utm -> camera_init.
         # The geodetic goal/path nodes use this TF as their metric bridge.
-        broadcast_utm_transform: true
-        broadcast_utm_transform_as_parent_frame: true
+        broadcast_cartesian_transform: true
+        broadcast_cartesian_transform_as_parent_frame: true
 
         # The relayed odometry is the boat-centre pose, child base_link.
         # heading_to_imu publishes a synthetic orientation at base_link too;
