@@ -148,22 +148,58 @@ USV_MPPI_HD inline int mapCost(const CostmapView & map, float x, float y)
     static_cast<int>(col)];
 }
 
-USV_MPPI_HD inline int footprintCost(const Settings & c, const CostmapView & map, const State & s)
+USV_MPPI_HD inline int footprintCost(
+  const Settings & c, const CostmapView & map, const State & s, float pad = 0.0f)
 {
   if (!map.cells) {
     return 0;
   }
   const float cs = cosf(s.psi), sn = sinf(s.psi);
-  const float fx = c.half_length * cs, fy = c.half_length * sn;
-  const float lx = -c.half_beam * sn, ly = c.half_beam * cs;
-  int highest = mapCost(map, s.x, s.y);
-  for (int fore = -1; fore <= 1; fore += 2) {
-    for (int side = -1; side <= 1; side += 2) {
-      const int cell = mapCost(map, s.x + fore * fx + side * lx, s.y + fore * fy + side * ly);
+  const float ac = fabsf(cs), as = fabsf(sn);
+  const float inv = map.inverse_resolution;
+  const float l = c.half_length + pad, w = c.half_beam + pad;
+  const float cx = (s.x - map.origin_x) * inv, cy = (s.y - map.origin_y) * inv;
+  const float ex = (l * ac + w * as) * inv, ey = (l * as + w * ac) * inv;
+  if (!(cx - ex > 0.0f && cy - ey > 0.0f &&
+        cx + ex < map.width && cy + ey < map.height)) {
+    return 255;
+  }
+  const int x0 = static_cast<int>(ceilf(cx - ex)) - 1;
+  const int y0 = static_cast<int>(ceilf(cy - ey)) - 1;
+  const int x1 = static_cast<int>(floorf(cx + ex));
+  const int y1 = static_cast<int>(floorf(cy + ey));
+  const float cell_projection = 0.5f * (ac + as);
+  int highest = 0;
+  for (int y = y0; y <= y1; ++y) {
+    for (int x = x0; x <= x1; ++x) {
+      const float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
+      if (fabsf(cs * dx + sn * dy) > l * inv + cell_projection ||
+          fabsf(-sn * dx + cs * dy) > w * inv + cell_projection) {
+        continue;
+      }
+      const int cell = map.cells[static_cast<std::size_t>(y) * map.width + x];
       highest = cell > highest ? cell : highest;
+      if (highest >= 253) {
+        return highest;
+      }
     }
   }
   return highest;
+}
+
+USV_MPPI_HD inline int sweptFootprintCost(
+  const Settings & c, const CostmapView & map, const State & a, const State & b)
+{
+  // Conservative enclosure for linear position and shortest-angle yaw
+  // interpolation between model states, not a measured physical sweep.
+  const float dpsi = angle(b.psi - a.psi);
+  State midpoint = a;
+  midpoint.x += 0.5f * (b.x - a.x);
+  midpoint.y += 0.5f * (b.y - a.y);
+  midpoint.psi += 0.5f * dpsi;
+  const float radius = hypotf(c.half_length, c.half_beam);
+  const float pad = 0.5f * (hypotf(b.x - a.x, b.y - a.y) + radius * fabsf(dpsi));
+  return footprintCost(c, map, midpoint, pad);
 }
 
 struct PathMatch
@@ -274,8 +310,9 @@ USV_MPPI_HD inline SampleScore rollout(
     const auto desired = fixed ? fixed[t] : candidate(sample, t, nominal, guide, noise, c.batch_size);
     const auto control = project(
       c, desired, previous, t ? c.model_dt : c.control_dt, p.speed_limit, p.speed_limit_override);
+    const State prior = s;
     s = advance(c, s, control, c.model_dt);
-    const int cell = footprintCost(c, p.map, s);
+    const int cell = sweptFootprintCost(c, p.map, prior, s);
     collisions += cell >= 253;
     const auto match = matchPath(p.path, s, cursor);
     const float desired_progress = minValue(path_end, initial_progress + (t + 1) * progress_step);
