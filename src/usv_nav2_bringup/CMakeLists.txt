@@ -32,6 +32,7 @@ if(BUILD_TESTING)
   ament_add_pytest_test(lidar_integration test/test_lidar_integration.py)
   ament_add_pytest_test(rosbag_recording test/test_rosbag_recording.py)
   ament_add_pytest_test(ntrip_integration test/test_ntrip_integration.py)
+  ament_add_pytest_test(field_trial_scripts test/test_field_trial_scripts.py)
   ament_add_pytest_test(lake_trial_missions test/test_lake_trial_missions.py)
 endif()
 
