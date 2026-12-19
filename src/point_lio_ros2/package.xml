@@ -26,7 +26,6 @@
   <depend>nav_msgs</depend>
   <depend>diagnostic_msgs</depend>
   <depend>tf2_ros</depend> <!-- tf in ROS1 is replaced by tf2 in ROS2 -->
-  <depend>pcl_ros</depend> <!-- For PCL support -->
   <depend>pcl_conversions</depend> <!-- For PCL support -->
   <depend>visualization_msgs</depend> <!-- For visualization_msgs support -->
   <!-- <depend>livox_ros_driver2</depend> -->

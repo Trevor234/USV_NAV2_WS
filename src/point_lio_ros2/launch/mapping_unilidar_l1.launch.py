@@ -35,6 +35,9 @@ def generate_launch_description():
             'filter_size_map': 0.1,  # Options: 0.5, 0.3, 0.15, 0.1
             'cube_side_length': 1000.0,  # Option: 1000
             'runtime_pos_log_enable': False,  # Option: True
+            # Unified Unitree L1 driver topics (overridable via launch args).
+            'common.lid_topic': LaunchConfiguration('lid_topic'),
+            'common.imu_topic': LaunchConfiguration('imu_topic'),
             # A separate LIO world avoids sharing the FCU map origin.
             'odom_header_frame_id': LaunchConfiguration('lio_world_frame'),
             'publish.body_point_time': ParameterValue(
@@ -71,7 +74,9 @@ def generate_launch_description():
     # Assemble the launch description
     ld = LaunchDescription([
         rviz_arg,
-        DeclareLaunchArgument('lio_world_frame', default_value='camera_init'),
+        DeclareLaunchArgument('lid_topic', default_value='/lidar/points'),
+        DeclareLaunchArgument('imu_topic', default_value='/lidar/imu'),
+        DeclareLaunchArgument('lio_world_frame', default_value='lio_init'),
         DeclareLaunchArgument('publish_body_cloud', default_value='false'),
         DeclareLaunchArgument('tracking_guard_enabled', default_value='false'),
         laser_mapping_node,

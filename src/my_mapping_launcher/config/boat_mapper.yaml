@@ -1,5 +1,11 @@
 boat_mapper:
   ros__parameters:
+    # Unified REP-105 / Unitree L1 defaults matching usv_localization + usv_perception.
+    raw_cloud_topic: "/lidar/points"
+    lidar_frame: "lidar_link"
+    imu_frame: "lidar_imu_link"
+    world_frame: "map"
+    fcu_child_frame: "base_hull"
     # Join Point-LIO's end-stamped odometry and cloud to one physical L1 scan.
     join_wait_s: 0.25
     pose_gap_s: 0.25

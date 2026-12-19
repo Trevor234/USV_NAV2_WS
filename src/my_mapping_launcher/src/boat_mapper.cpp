@@ -234,7 +234,11 @@ public:
   BoatMapper()
   : Node("boat_mapper"), buffer_(get_clock()), listener_(buffer_)
   {
-    lidar_ = declare_parameter("lidar_frame", "unilidar_lidar");
+    raw_cloud_topic_ = declare_parameter("raw_cloud_topic", "/lidar/points");
+    lidar_ = declare_parameter("lidar_frame", "lidar_link");
+    imu_ = declare_parameter("imu_frame", "lidar_imu_link");
+    world_frame_ = declare_parameter("world_frame", "map");
+    fcu_child_frame_ = declare_parameter("fcu_child_frame", "base_hull");
     join_wait_ = declare_parameter("join_wait_s", 0.25);
     gap_ = declare_parameter("pose_gap_s", 0.25);
     max_step_ = declare_parameter("max_fcu_step_m", 2.);
@@ -286,7 +290,7 @@ public:
       "/point_lio/tracking_status", rclcpp::QoS(12).transient_local(),
       [this](Health::ConstSharedPtr m) {quality(*m);});
     raw_sub_ = create_subscription<Cloud>(
-      "/unilidar/cloud", sensor, [this](Cloud::ConstSharedPtr m) {
+      raw_cloud_topic_, sensor, [this](Cloud::ConstSharedPtr m) {
         const auto t = stamp(m->header);
         if (m->header.frame_id != lidar_ || !recent(t) || t <= previous_input_) {return;}
         previous_input_ = t;
@@ -325,7 +329,7 @@ private:
   void fcu(const Odom & msg)
   {
     auto t = stamp(msg.header);
-    if (msg.header.frame_id != "camera_init" || msg.child_frame_id != "mapping_hull" ||
+    if (msg.header.frame_id != world_frame_ || msg.child_frame_id != fcu_child_frame_ ||
       !recent(t) ||
       (!fcu_.empty() && t <= fcu_.rbegin()->first)) {return;}
     auto pose = pose_of(msg);
@@ -386,7 +390,7 @@ private:
       tf2::fromMsg(buffer_.lookupTransform(
           "base_hull", lidar_, tf2::TimePointZero).transform, hull_from_lidar_);
       tf2::fromMsg(buffer_.lookupTransform(
-          "base_hull", "body", tf2::TimePointZero).transform, hull_from_imu_);
+          "base_hull", imu_, tf2::TimePointZero).transform, hull_from_imu_);
       mounted_ = true;
     } catch (const tf2::TransformException &) {
       return false;
@@ -553,7 +557,7 @@ private:
     const std::string & mode, const std::string & reason)
   {
     Pose pose;
-    pose.header.frame_id = "camera_init";
+    pose.header.frame_id = world_frame_;
     pose.header.stamp = rclcpp::Time(time);
     pose.pose.position.x = hull.getOrigin().x();
     pose.pose.position.y = hull.getOrigin().y();
@@ -633,7 +637,7 @@ private:
     }
     try {
       fs::create_directories(directory_);
-      const auto base = fs::path(directory_) / ("camera_init_" + std::to_string(last_output_));
+      const auto base = fs::path(directory_) / (world_frame_ + "_" + std::to_string(last_output_));
       auto file = base;
       file += ".pcd";
       if (fs::exists(file)) {
@@ -659,7 +663,8 @@ private:
 
   tf2_ros::Buffer buffer_;
   tf2_ros::TransformListener listener_;
-  std::string lidar_, directory_, source_{"PAUSED"}, reason_{"waiting_for_scan"};
+  std::string raw_cloud_topic_, lidar_, imu_, world_frame_, fcu_child_frame_;
+  std::string directory_, source_{"PAUSED"}, reason_{"waiting_for_scan"};
   double join_wait_, gap_, max_step_, max_turn_, distance_limit_, angle_limit_, voxel_;
   size_t max_voxels_, max_poses_, lio_count_{0}, fcu_count_{0};
   int recover_frames_, confirmations_{0};

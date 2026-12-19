@@ -80,7 +80,9 @@ def test_lio_fcu_switch_and_map_export(tmp_path):
     log = (tmp_path / 'mapper.log').open('w')
     proc = subprocess.Popen(
         [str(binary), '--ros-args', '--params-file', str(config), '-p', 'join_wait_s:=0.14',
-         '-p', f'save_directory:={tmp_path}'],
+         '-p', 'raw_cloud_topic:=/unilidar/cloud', '-p', 'lidar_frame:=unilidar_lidar',
+         '-p', 'imu_frame:=body', '-p', 'world_frame:=camera_init',
+         '-p', 'fcu_child_frame:=mapping_hull', '-p', f'save_directory:={tmp_path}'],
         env=dict(os.environ, ROS_DOMAIN_ID=str(domain), ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST'),
         stdout=log, stderr=subprocess.STDOUT)
 
