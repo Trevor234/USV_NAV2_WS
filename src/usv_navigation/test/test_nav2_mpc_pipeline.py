@@ -40,7 +40,7 @@ def test_real_nav2_obstacle_plan_is_forwarded_and_cancelled(tmp_path, far_route)
         executor.add_node(node)
     broadcaster = StaticTransformBroadcaster(io)
     transform = TransformStamped()
-    transform.header.frame_id = 'camera_init'
+    transform.header.frame_id = 'map'
     transform.child_frame_id = 'base_link'
     transform.transform.rotation.w = 1.0
     broadcaster.sendTransform(transform)
@@ -55,7 +55,7 @@ def test_real_nav2_obstacle_plan_is_forwarded_and_cancelled(tmp_path, far_route)
         root = Path(__file__).resolve().parents[3]
         real, _ = mppi_parameters(
             params, root / 'src/usv_cloud_filter/config/cloud_filter_params_real.yaml',
-            root / 'mppi_ws/src/usv_nav2_bringup/config')
+            root / 'src/usv_nav2_bringup/config')
         params = tmp_path / 'nav2_hybrid.yaml'
         params.write_text(yaml.safe_dump(real))
         bridge._profile_pub = None
@@ -88,7 +88,7 @@ def test_real_nav2_obstacle_plan_is_forwarded_and_cancelled(tmp_path, far_route)
             Header(stamp=now, frame_id='base_link'), points))
         odom = Odometry()
         odom.header.stamp = now
-        odom.header.frame_id = 'camera_init'
+        odom.header.frame_id = 'map'
         odom.child_frame_id = 'base_link'
         odom.pose.pose.orientation.w = 1.0
         odom_pub.publish(odom)
@@ -104,7 +104,7 @@ def test_real_nav2_obstacle_plan_is_forwarded_and_cancelled(tmp_path, far_route)
         while time.monotonic() < warmup:
             spin_sensors()
         goal = PoseStamped()
-        goal.header.frame_id = 'camera_init'
+        goal.header.frame_id = 'map'
         goal.header.stamp = io.get_clock().now().to_msg()
         goal.pose.position.x = 20.0
         goal.pose.orientation.w = 1.0
@@ -124,7 +124,7 @@ def test_real_nav2_obstacle_plan_is_forwarded_and_cancelled(tmp_path, far_route)
             pytest.fail('No forwarded Nav2 path: ' + '\n'.join(
                 p.read_text()[-3000:] for p in tmp_path.glob('nav2_*.log')))
         route = valid[-1]
-        assert route.header.frame_id == 'camera_init'
+        assert route.header.frame_id == 'map'
         assert route.poses[-1].pose.position.x == pytest.approx(
             25.0 if far_route else 20.0, abs=0.5)
         if far_route:
@@ -175,4 +175,4 @@ def test_real_nav2_obstacle_plan_is_forwarded_and_cancelled(tmp_path, far_route)
         executor.shutdown()
         for node in (bridge, planner, io):
             node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()

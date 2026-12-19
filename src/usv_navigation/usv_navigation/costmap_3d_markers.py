@@ -31,7 +31,7 @@ class Costmap3dMarkers(Node):
         self.declare_parameter('block_color_g', 0.3)
         self.declare_parameter('block_color_b', 0.2)
         self.declare_parameter('block_alpha', 0.7)
-        self.declare_parameter('use_world_frame', 'camera_init')
+        self.declare_parameter('use_world_frame', 'map')
 
         self.occ_thr = self.get_parameter('occ_threshold').value
         self.h = self.get_parameter('block_height').value

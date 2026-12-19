@@ -56,7 +56,7 @@ def generate_launch_description():
         output='screen',
         parameters=[{
             'costmap_topic': '/global_costmap/costmap',
-            'use_world_frame': 'camera_init',
+            'use_world_frame': 'map',
         }],
     )
 

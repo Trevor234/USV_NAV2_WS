@@ -5,7 +5,7 @@ import math
 import time
 
 from usv_navigation.lio_tracking import TrackingHealth
-from usv_navigation.fcu_localization import fresh, valid_attitude, valid_fix, unit_quaternion
+from usv_navigation.nav_utils import fresh, valid_attitude, valid_fix, unit_quaternion
 
 
 class InputHealth:
@@ -123,12 +123,12 @@ class ReadinessProbe:
                 valid_attitude(m) and current(m, 0.5))),
             (Odometry, '/mavros/local_position/odom', store('fcu_odom', lambda m:
                 pose_valid(m, 'map', 'base_link') and current(m, 0.5))),
-            (PointCloud2, '/unilidar/cloud', store('cloud', lambda m: (
+            (PointCloud2, '/lidar/points', store('cloud', lambda m: (
                 m.width * m.height > 0 and bool(m.data)))),
             # Empty water may have no returns after the height and hull filters.
             (PointCloud2, '/usv/raw_obstacle_cloud', store('raw_obstacles', lambda m: (
-                m.header.frame_id == 'base_link' and current(m, 0.6)))),
-            (Imu, '/unilidar/imu', store('imu', lambda m: (
+                m.header.frame_id in ('base_stabilized', 'base_link') and current(m, 0.6)))),
+            (Imu, '/lidar/imu', store('imu', lambda m: (
                 all(math.isfinite(v) for v in (
                     m.linear_acceleration.x, m.linear_acceleration.y,
                     m.linear_acceleration.z, m.angular_velocity.x,
@@ -136,9 +136,10 @@ class ReadinessProbe:
             (Odometry, '/aft_mapped_to_init', store('lio', lambda m:
                 pose_valid(m, 'lio_init', 'base_link_lio'))),
             (Odometry, '/odometry/filtered', store('odom', lambda m:
-                pose_valid(m, 'camera_init', 'base_link') and current(m, 0.5))),
+                (pose_valid(m, 'odom', 'base_link') or pose_valid(m, 'map', 'base_link'))
+                and current(m, 0.5))),
             (Odometry, '/odometry/gps', store('gps_odom', lambda m: (
-                m.header.frame_id == 'camera_init' and all(math.isfinite(v) for v in (
+                m.header.frame_id == 'map' and all(math.isfinite(v) for v in (
                     m.pose.pose.position.x, m.pose.pose.position.y,
                     m.pose.pose.position.z))))),
             (OccupancyGrid, '/global_costmap/costmap', store('global_map', lambda m: (
@@ -239,12 +240,12 @@ class ReadinessProbe:
         missing = self.health.evaluate(now, initializing=initializing)
         for topic in ('/odometry/filtered', '/gps/fix'):
             pubs = self.node.get_publishers_info_by_topic(topic)
-            if len(pubs) != 1 or pubs[0].node_name != 'fcu_localization':
-                missing[topic] = f'{topic} 需要由 fcu_localization 独占发布'
+            if len(pubs) != 1 or pubs[0].node_name != 'odom_tf_bridge_node':
+                missing[topic] = f'{topic} 需要由 odom_tf_bridge_node 独占发布'
         for name, (state, seen) in self.lifecycle.items():
             if state != 'active' or now - seen > 4.0:
                 missing[name] = f'{name}={state}' if now - seen <= 4.0 else f'{name} 状态超时'
-        for parent, child in [('camera_init', 'base_link'), ('utm', 'camera_init')]:
+        for parent, child in [('map', 'base_link'), ('utm', 'map')]:
             if not self.buffer.can_transform(parent, child, Time()):
                 missing[f'tf:{parent}'] = f'缺少 TF {parent} <- {child}'
         if require_control and now - self.control_seen > 2.0:
@@ -311,7 +312,7 @@ class ReadinessProbe:
     def mppi_connections(self, require_control):
         """Check actual consumers so RViz or a recorder cannot satisfy a missing link."""
         edges = [
-            ('/odometry/filtered', 'fcu_localization', 'rolling_mppi'),
+            ('/odometry/filtered', 'odom_tf_bridge_node', 'rolling_mppi'),
             ('/plan', 'geodetic_goal_planner', 'path_to_mpc_bridge'),
             ('/path/reference', 'path_to_mpc_bridge', 'rolling_mppi'),
             ('/usv/rolling/nav', 'controller_server', 'velocity_smoother'),

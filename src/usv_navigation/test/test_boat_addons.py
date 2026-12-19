@@ -12,7 +12,7 @@ from usv_navigation.geodesy import lat_lon_to_utm
 from usv_navigation.heading_to_imu import _multiply, _quaternion_from_rpy
 from usv_navigation.mission_actions import MissionActions, project, unproject
 from usv_navigation.real_boat_runner import build_commands, parse_args, preflight, recorder_name
-from usv_navigation.fcu_localization import hull_rotation
+from usv_navigation.nav_utils import hull_rotation
 from usv_navigation.rolling_mppi import RollingMppi
 
 
@@ -20,12 +20,10 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 @pytest.mark.parametrize('source', ['rviz', 'mission', 'json'])
-@pytest.mark.parametrize('controller', ['mpc', 'mppi'])
-def test_one_controller_one_task_source(source, controller):
+def test_one_controller_one_task_source(source):
     commands = build_commands(ROOT, parse_args([
-        '--controller', controller, '--goal-source', source, '--record', 'light']))
+        '--controller', 'mppi', '--goal-source', source, '--record', 'light']))
     sensors = commands['sensors_navigation']
-    assert 'start_mpc:=false' in sensors
     assert 'mission_upload_enabled:=false' in sensors
     assert ('mission_download_enabled:=true' in sensors) == (source == 'mission')
     assert ('json_missions:=true' in sensors) == (source == 'json')
@@ -35,10 +33,10 @@ def test_one_controller_one_task_source(source, controller):
         assert 'mission_source:=json' in mission and 'ws_bind_address:=127.0.0.1' in mission
         assert 'allow_spin:=false' in mission
         assert 'navigate_through_poses:=/usv/rolling/navigate_through_poses' in mission
-    assert ('real_boat_control.launch.py' in commands['control']) == (controller == 'mpc')
-    assert ('fcu_bridge_node' in commands['control']) == (controller == 'mppi')
-    assert ('use_mppi:=true' in sensors) == (controller == 'mppi')
-    assert ('use_mppi:=true' in commands['mavros']) == (controller == 'mppi')
+    assert 'fcu_bridge_node' in commands['control']
+    assert 'use_mppi:=true' in sensors
+    assert 'mavros_node' in commands['mavros']
+    assert str(ROOT / 'src/usv_nav2_bringup/config/mavros_orin.yaml') in commands['mavros']
     assert 'rosbag_profile:=light' in commands['recorder']
     assert f'rosbag_node_name:={recorder_name()}' in commands['recorder']
 
@@ -46,12 +44,12 @@ def test_one_controller_one_task_source(source, controller):
 def test_default_routes_local_goals_to_mppi_and_one_guided_bridge():
     commands = build_commands(ROOT, parse_args([]))
     assert set(commands) == {'mavros', 'sensors_navigation', 'control', 'rviz'}
-    assert 'addon_mavros.launch.py' in commands['mavros']
-    assert 'use_mppi:=true' in commands['mavros']
+    assert 'mavros_node' in commands['mavros']
+    assert str(ROOT / 'src/usv_nav2_bringup/config/mavros_orin.yaml') in commands['mavros']
     assert 'mission_download_enabled:=false' in commands['sensors_navigation']
     assert 'use_mppi:=true' in commands['sensors_navigation']
-    assert 'start_mpc:=false' in commands['sensors_navigation']
     assert 'output_mode:=mavros_guided_vel' in commands['control']
+    assert 'odom_frame:=map' in commands['control']
     assert '/cmd_vel:=/usv/rolling/velocity' in commands['control']
     assert '/odom:=/odometry/filtered' in commands['control']
 
@@ -69,10 +67,10 @@ def test_mppi_keeps_real_costmaps_and_mask():
     nav = ROOT / 'src/usv_navigation/config/nav2_params_real.yaml'
     params, water = mppi_parameters(
         nav, ROOT / 'src/usv_cloud_filter/config/cloud_filter_params_real.yaml',
-        ROOT / 'mppi_ws/src/usv_nav2_bringup/config')
+        ROOT / 'src/usv_nav2_bringup/config')
     for name in ('local_costmap', 'global_costmap'):
         assert params[name] == read_yaml(nav)[name]
-    assert water['input_topic'] == '/unilidar/cloud'
+    assert water['input_topic'] == '/lidar/points'
     assert water['hull_min_x'] == -0.605 and water['hull_max_y'] == 0.31
     assert water['z_min'] == -0.1 and water['z_max'] == 4.0
     controller = params['controller_server']['ros__parameters']['FollowPath']
@@ -87,7 +85,7 @@ def test_mission_projection_accounts_for_rotated_local_map():
     origin = (30.89, 121.892)
     x, y, zone, north = lat_lon_to_utm(*origin)
     transform = TransformStamped()
-    transform.header.frame_id = 'camera_init'
+    transform.header.frame_id = 'map'
     transform.child_frame_id = 'utm'
     transform.transform.translation.x = y
     transform.transform.translation.y = -x
@@ -105,7 +103,7 @@ def test_mission_projection_accounts_for_rotated_local_map():
     lat, lon = unproject(origin, 50, 0)
     assert project(origin, lat, lon) == pytest.approx((50, 0))
     local = adapter.convert([target])[0]
-    assert local.header.frame_id == 'camera_init'
+    assert local.header.frame_id == 'map'
     assert local.pose.position.y == pytest.approx(50, abs=0.10)
     assert abs(local.pose.position.x) < 1
     assert local.pose.orientation.z == pytest.approx(math.sin(math.pi / 4))
@@ -152,7 +150,7 @@ def test_mppi_recovery_rejects_queued_plan_but_honors_cancel():
     RollingMppi.receive_tracking(gate, heartbeat)
     assert gate.tracking_recovered_ns == 10**9 and len(stops) == 1
     old_plan = NavPath(poses=[PoseStamped(), PoseStamped()])
-    old_plan.header.frame_id = 'camera_init'
+    old_plan.header.frame_id = 'map'
     old_plan.header.stamp.nanosec = 999999999
     RollingMppi.plan(gate, old_plan)
     assert len(stops) == 1
@@ -174,11 +172,11 @@ def test_json_gateway_pause_replace_and_dropout(monkeypatch, tmp_path):
 
     from usv_navigation.geodetic_goal_planner import GeodeticGoalPlanner
 
-    binary = ROOT / 'mppi_ws/install/usv_mission_adapter/lib/usv_mission_adapter/mission_adapter_node'
+    binary = ROOT / 'install/usv_mission_adapter/lib/usv_mission_adapter/mission_adapter_node'
     if not binary.exists():
         pytest.skip('optional gateway has not been built')
     messages = pytest.importorskip('usv_mission_adapter.msg')
-    monkeypatch.syspath_prepend(str(ROOT / 'mppi_ws/scripts'))
+    monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
     from gcs_ws_mission import SimpleWsClient
     monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
     monkeypatch.setenv('USV_MISSION_WS_TOKEN', os.urandom(16).hex())
@@ -195,14 +193,14 @@ def test_json_gateway_pause_replace_and_dropout(monkeypatch, tmp_path):
     origin = (30.89, 121.892)
     x, y, _, _ = lat_lon_to_utm(*origin)
     tf = TransformStamped()
-    tf.header.frame_id, tf.child_frame_id = 'utm', 'camera_init'
+    tf.header.frame_id, tf.child_frame_id = 'utm', 'map'
     tf.transform.translation.x, tf.transform.translation.y = x, y
     tf.transform.rotation.w = 1.0
     node._tf.set_transform_static(tf, 'test')
     node._json.fix(NavSatFix(status=NavSatStatus(status=NavSatStatus.STATUS_GBAS_FIX),
                              latitude=origin[0], longitude=origin[1]))
     odom = Odometry(child_frame_id='base_link')
-    odom.header.frame_id = 'camera_init'
+    odom.header.frame_id = 'map'
     odom.pose.pose.orientation.w = 1.0
     node.create_timer(0.1, lambda: node._on_odom(odom))
     log = tmp_path / 'mission.log'

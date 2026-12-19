@@ -3,7 +3,7 @@ bt_navigator:
     use_sim_time: false
     # The FCU relay publishes boat-centre odometry and camera_init -> base_link.
     # The registered Point-LIO world is separate from this ENU navigation frame.
-    global_frame: camera_init
+    global_frame: map
     robot_base_frame: base_link
     odom_topic: /odometry/filtered
     # NOTE: both of these are MILLISECONDS, not seconds
@@ -166,7 +166,7 @@ local_costmap:
     ros__parameters:
       update_frequency: 5.0
       publish_frequency: 2.0
-      global_frame: camera_init
+      global_frame: map
       robot_base_frame: base_link
       use_sim_time: false
       rolling_window: true
@@ -219,33 +219,17 @@ local_costmap:
           clear_after_reading: true
 
       forecast_layer:
-        plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
+        plugin: "nav2_costmap_2d::PluginContainerLayer"
         enabled: true
-        voxel_decay: 1.5
-        decay_model: 0
-        voxel_size: 0.3
-        track_unknown_space: true
-        mark_threshold: 0
-        update_footprint_enabled: true
         combination_method: 1
-        origin_z: -0.10
-        publish_voxel_map: false
-        transform_tolerance: 0.3
-        mapping_mode: false
-        observation_sources: dynamic_cloud
-        dynamic_cloud:
-          data_type: PointCloud2
-          topic: /usv/dynamic_obstacle_cloud_fresh
-          marking: true
-          clearing: false
-          obstacle_range: 35.0
-          min_obstacle_height: -0.10
-          max_obstacle_height: 4.0
-          expected_update_rate: 0.0
-          observation_persistence: 0.0
-          filter: passthrough
-          voxel_min_points: 0
-          clear_after_reading: true
+        plugins: ["dynamic_map"]
+        dynamic_map:
+          plugin: "nav2_costmap_2d::StaticLayer"
+          enabled: true
+          map_topic: /usv/dynamic_obstacle_map_fresh
+          map_subscribe_transient_local: false
+          subscribe_to_updates: false
+          footprint_clearing_enabled: false
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
@@ -263,7 +247,7 @@ global_costmap:
     ros__parameters:
       update_frequency: 1.0
       publish_frequency: 1.0
-      global_frame: camera_init
+      global_frame: map
       robot_base_frame: base_link
       use_sim_time: false
       # Must match the local costmap: Smac plans on this map, so a larger
@@ -312,33 +296,17 @@ global_costmap:
           clear_after_reading: true
 
       forecast_layer:
-        plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
+        plugin: "nav2_costmap_2d::PluginContainerLayer"
         enabled: true
-        voxel_decay: 1.5
-        decay_model: 0
-        voxel_size: 0.5
-        track_unknown_space: true
-        mark_threshold: 0
-        update_footprint_enabled: true
         combination_method: 1
-        origin_z: -0.10
-        publish_voxel_map: false
-        transform_tolerance: 0.3
-        mapping_mode: false
-        observation_sources: dynamic_cloud
-        dynamic_cloud:
-          data_type: PointCloud2
-          topic: /usv/dynamic_obstacle_cloud_fresh
-          marking: true
-          clearing: false
-          obstacle_range: 35.0
-          min_obstacle_height: -0.10
-          max_obstacle_height: 4.0
-          expected_update_rate: 0.0
-          observation_persistence: 0.0
-          filter: passthrough
-          voxel_min_points: 0
-          clear_after_reading: true
+        plugins: ["dynamic_map"]
+        dynamic_map:
+          plugin: "nav2_costmap_2d::StaticLayer"
+          enabled: true
+          map_topic: /usv/dynamic_obstacle_map_fresh
+          map_subscribe_transient_local: false
+          subscribe_to_updates: false
+          footprint_clearing_enabled: false
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
@@ -465,7 +433,7 @@ behavior_server:
       plugin: "nav2_behaviors::DriveOnHeading"
     wait:
       plugin: "nav2_behaviors::Wait"
-    global_frame: camera_init
+    global_frame: map
     robot_base_frame: base_link
     transform_tolerance: 0.5
     use_sim_time: false

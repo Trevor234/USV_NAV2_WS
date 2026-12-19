@@ -21,16 +21,10 @@ def generate_launch_description():
     )
     enable_dynamic_tracker = LaunchConfiguration(
         'enable_dynamic_tracker', default='false')
-    enable_goal_gateway = LaunchConfiguration(
-        'enable_goal_gateway', default='false')
     dynamic_tracker_params_file = LaunchConfiguration(
         'dynamic_tracker_params_file',
         default=PathJoinSubstitution([
             pkg_share, 'config', 'dynamic_obstacle_tracker.yaml']))
-    goal_guard_params_file = LaunchConfiguration(
-        'goal_guard_params_file',
-        default=PathJoinSubstitution([
-            pkg_share, 'config', 'goal_guard.yaml']))
 
     # Lifecycle manager for all Nav2 nodes
     lifecycle_nodes = [
@@ -82,27 +76,16 @@ def generate_launch_description():
         'enable_dynamic_tracker',
         default_value='false',
         description='Start the dynamic-obstacle tracker for controlled A/B tests'))
-    ld.add_action(DeclareLaunchArgument(
-        'enable_goal_gateway',
-        default_value='false',
-        description='Enable NavigateToPose goal gateway; disable for path-only '
-                    'operation. Default false (safe on the real boat); the VRX '
-                    'sim scripts pass :=true explicitly.'))
 
     ld.add_action(DeclareLaunchArgument(
         'nav2_goal_pose_topic', default_value='/goal_pose',
-        description='BT Navigator goal topic; separate from the MPC planner input '
+        description='BT Navigator goal topic; separate from the rolling planner input '
                     'when using path-only navigation'))
     ld.add_action(DeclareLaunchArgument(
         'dynamic_tracker_params_file',
         default_value=PathJoinSubstitution([
             pkg_share, 'config', 'dynamic_obstacle_tracker.yaml']),
         description='Dynamic obstacle tracker parameter file'))
-    ld.add_action(DeclareLaunchArgument(
-        'goal_guard_params_file',
-        default_value=PathJoinSubstitution([
-            pkg_share, 'config', 'goal_guard.yaml']),
-        description='Goal guard parameter file'))
 
     # Set use_sim_time parameter for all nodes
     ld.add_action(SetParameter(name='use_sim_time', value=use_sim_time))
@@ -205,25 +188,6 @@ def generate_launch_description():
         parameters=[{'use_sim_time': use_sim_time}],
         condition=IfCondition(enable_dynamic_tracker),
     ))
-
-    # Goal gateway: validate footprint/costmap/geofence, then send the
-    # NavigateToPose action.  It also consumes external /goal_pose messages,
-    # so goto.sh and the Gazebo single-marker path use the same safety checks.
-    ld.add_action(Node(
-        package='usv_navigation',
-        executable='click_to_goal',
-        name='click_to_goal',
-        output='screen',
-        parameters=[goal_guard_params_file],
-        condition=IfCondition(enable_goal_gateway),
-    ))
-
-    # Do not launch feature_nav_node in the safety-critical command path.
-    # It used to publish a second writer to /cmd_vel_smoothed and switch to
-    # open-loop DIRECT mode when the cloud became sparse. That competed with
-    # Nav2's velocity_smoother and could make the WAM-V turn in circles or
-    # drive blindly into the shore. Nav2 is now the sole command authority;
-    # feature_nav_node remains available only for offline experiments.
 
     # Lifecycle Manager
     ld.add_action(Node(

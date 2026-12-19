@@ -55,7 +55,7 @@ class HeadingToImu(Node):
 
     def __init__(self):
         super().__init__('heading_to_imu')
-        self.declare_parameter('imu_topic', '/unilidar/imu')
+        self.declare_parameter('imu_topic', '/lidar/imu')
         self.declare_parameter('heading_topic', '/gps/heading')
         self.declare_parameter('output_topic', '/gps/heading_imu')
         self.declare_parameter('yaw_variance', 0.01)
@@ -64,7 +64,7 @@ class HeadingToImu(Node):
         # navsat needs absolute ENU yaw, whereas the EKF lives in LIO's local
         # world. Do not fuse the same numeric yaw in both reference frames.
         self.declare_parameter('local_output_topic', '')
-        self.declare_parameter('local_frame', 'camera_init')
+        self.declare_parameter('local_frame', 'map')
         self.declare_parameter('absolute_frame', 'utm')
         # The adapter heading offset corrects the RTK antenna baseline to the
         # bow. It must NOT also compensate the LiDAR's mounting yaw.

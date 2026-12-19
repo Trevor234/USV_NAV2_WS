@@ -16,7 +16,7 @@ def generate_launch_description():
         DeclareLaunchArgument('require_obstacle_cloud', default_value='false'),
         DeclareLaunchArgument('json_missions', default_value='false'),
         DeclareLaunchArgument(
-            'expected_frame', default_value='camera_init',
+            'expected_frame', default_value='map',
             description='Frame shared by localization and MPC; a /plan in any '
                         'other frame is refused rather than silently tracked '
                         'as if the numbers meant the same thing'),

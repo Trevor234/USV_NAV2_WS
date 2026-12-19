@@ -83,8 +83,24 @@ def configure(context):
     if direct_thrust and controller != 'FollowPath':
         raise ValueError('mppi_thrust requires controller_id:=FollowPath')
     profile = load(params_file) or {}
-    smoother = load(config / 'nav2_params_base.yaml')['velocity_smoother']['ros__parameters']
+    base_nav2 = load(config / 'nav2_params_base.yaml')
+    smoother = dict(base_nav2['velocity_smoother']['ros__parameters'])
     smoother.update(profile.get('velocity_smoother', {}).get('ros__parameters', {}))
+    global_cm = dict(base_nav2['global_costmap']['global_costmap']['ros__parameters'])
+    global_cm.update(
+        profile.get('global_costmap', {}).get('global_costmap', {}).get('ros__parameters', {})
+    )
+    global_costmap_res = float(global_cm.get('resolution', 0.25))
+
+    mapping_enabled = arg('enable_mapping') == 'true'
+    shore_enabled = arg('enable_shore_map') == 'true'
+    shore_map_path = arg('shore_map').strip()
+    dynamic_tracker_enabled = arg('enable_dynamic_tracker') == 'true'
+    if shore_enabled:
+        if not shore_map_path:
+            raise ValueError('enable_shore_map:=true requires shore_map:=<geojson_path>')
+        from usv_navigation.shore_geometry import load_chart
+        load_chart(shore_map_path)
     kinematic = vehicle['kinematic_limits']
     safety = vehicle['safety']
     safety_keys = (
@@ -164,12 +180,19 @@ def configure(context):
         ]),
         Node(
             package='usv_localization', executable='odom_tf_bridge_node', output='screen',
-            parameters=[{'input_odom_topic': '/mavros/local_position/odom'}],
+            parameters=[{
+                'input_odom_topic': '/mavros/local_position/odom',
+                'publish_mapping_odom': True,
+                'publish_imu_stabilized_tf': True,
+                'publish_gated_gps_fix': shore_enabled,
+            }],
         ),
         include(
             'usv_nav2_bringup', 'nav2_stack.launch.py', use_sim_time='false',
             vehicle_params=vehicle_file, params_file=params_file, controller_id=controller,
             planner_id=arg('planner_id'), enable_collision_monitor=arg('enable_lidar'),
+            enable_shore_map=arg('enable_shore_map'),
+            enable_dynamic_tracker=arg('enable_dynamic_tracker'),
             mppi_motion_model='fossen_3dof' if direct_thrust else 'lag_diffdrive',
             mppi_backend=arg('mppi_backend'),
         ),
@@ -202,6 +225,61 @@ def configure(context):
             name='water_cloud_filter_node', output='screen',
             parameters=[lidar_params_file, {'backend': arg('perception_backend')}],
         ))
+    if mapping_enabled:
+        actions.append(include(
+            'my_mapping_launcher', 'mapping.launch.py', use_sim_time='false',
+            lidar_frame='lidar_link', imu_frame='lidar_imu_link',
+        ))
+    if shore_enabled:
+        actions.append(include(
+            'usv_localization', 'navsat_only.launch.py', use_sim_time='false',
+            gps_topic='/gps/fix', imu_topic='/mavros/imu/data',
+            navsat_imu_topic='/mavros/imu/data', use_rtk_heading='false',
+            use_odometry_yaw='true', odometry_topic='/odometry/fcu_3d', world_frame='map',
+        ))
+        actions.append(Node(
+            package='usv_navigation', executable='shore_map_node',
+            name='shore_map_node', output='screen',
+            parameters=[{
+                'shore_map': shore_map_path,
+                'global_frame': 'map',
+                'resolution': global_costmap_res,
+                'gps_topic': '/gps/fix',
+                'costmap_topic': '/global_costmap/costmap',
+            }],
+        ))
+    if dynamic_tracker_enabled:
+        cloud_filter_cfg = (
+            Path(get_package_share_directory('usv_cloud_filter'))
+            / 'config/cloud_filter_params_real.yaml'
+        )
+        tracker_cfg = (
+            Path(get_package_share_directory('usv_navigation'))
+            / 'config/dynamic_obstacle_tracker_real.yaml'
+        )
+        actions.extend([
+            Node(
+                package='usv_cloud_filter', executable='obstacle_filter',
+                name='obstacle_filter', output='screen',
+                parameters=[str(cloud_filter_cfg), {
+                    'independent_scans': True,
+                    'motion_compensation': True,
+                }],
+            ),
+            Node(
+                package='usv_navigation', executable='dynamic_obstacle_tracker',
+                name='dynamic_obstacle_tracker', output='screen',
+                parameters=[str(tracker_cfg)],
+            ),
+            Node(
+                package='usv_navigation', executable='fresh_forecast',
+                name='fresh_forecast', output='screen',
+                parameters=[{
+                    'world_frame': 'map',
+                    'map_resolution': global_costmap_res,
+                }],
+            ),
+        ])
     if arg('enable_ntrip') == 'true':
         ntrip_parameters = load_ntrip_parameters(
             arg('ntrip_params_file'), arg('ntrip_version'),
@@ -218,6 +296,9 @@ def configure(context):
             'thrust_input_mode': input_mode,
             'enable_lidar': arg('enable_lidar'),
             'lidar_source': arg('lidar_source'),
+            'enable_mapping': arg('enable_mapping'),
+            'enable_shore_map': arg('enable_shore_map'),
+            'enable_dynamic_tracker': arg('enable_dynamic_tracker'),
             'enable_ntrip': arg('enable_ntrip'),
             'controller_id': controller,
             'planner_id': arg('planner_id'),
@@ -248,6 +329,15 @@ def generate_launch_description():
         DeclareLaunchArgument('params_file', default_value=str(config / 'nav2_params_real_safe.yaml')),
         DeclareLaunchArgument('fcu_url', default_value=''),
         DeclareLaunchArgument('enable_lidar', default_value='true', choices=['false', 'true']),
+        DeclareLaunchArgument('enable_mapping', default_value='false', choices=['false', 'true'],
+                              description='Enable Point-LIO + boat_mapper 3D mapping sidecar'),
+        DeclareLaunchArgument('enable_shore_map', default_value='false', choices=['false', 'true'],
+                              description='Enable static WGS84 GeoJSON shoreline/exclusion layer'),
+        DeclareLaunchArgument('shore_map', default_value='',
+                              description='WGS84 GeoJSON file path when enable_shore_map:=true'),
+        DeclareLaunchArgument('enable_dynamic_tracker', default_value='false',
+                              choices=['false', 'true'],
+                              description='Enable obstacle_filter + dynamic_obstacle_tracker + fresh_forecast'),
         DeclareLaunchArgument('lidar_source', default_value='unitree_l1',
                               choices=['unitree_l1', 'external']),
         DeclareLaunchArgument('lidar_transport', default_value='serial', choices=['serial', 'udp']),

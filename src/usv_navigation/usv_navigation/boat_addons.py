@@ -9,8 +9,13 @@ def read_yaml(path):
     return yaml.safe_load(Path(path).read_text(encoding='utf-8'))
 
 
-def mppi_parameters(nav, filter_file, config):
-    """Use the same global/local costmaps, L1 mask and height band as MPC."""
+def mppi_parameters(nav, filter_file, config=None):
+    """Use the same global/local costmaps, L1 mask and height band as real navigation."""
+    if config is None:
+        from ament_index_python.packages import get_package_share_directory
+        config = Path(get_package_share_directory('usv_nav2_bringup')) / 'config'
+    else:
+        config = Path(config)
     local = read_yaml(nav)
     mask = read_yaml(filter_file)['obstacle_filter']['ros__parameters']
     peer = read_yaml(config / 'nav2_params_base.yaml')
@@ -46,6 +51,7 @@ def mppi_parameters(nav, filter_file, config):
     smoother.update(limits['velocity_smoother']['ros__parameters'])
     smoother.update(odom_topic='/odometry/filtered', allow_speed_limit_override=False)
     monitor = params['collision_monitor']['ros__parameters']
-    monitor.update(odom_frame_id='camera_init', cmd_vel_in_topic='/usv/rolling/smoothed',
+    local_frame = params['local_costmap']['local_costmap']['ros__parameters'].get('global_frame', 'map')
+    monitor.update(odom_frame_id=local_frame, cmd_vel_in_topic='/usv/rolling/smoothed',
                    cmd_vel_out_topic='/usv/rolling/checked')
     return params, water

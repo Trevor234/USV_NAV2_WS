@@ -25,9 +25,7 @@ def configure(context):
     temp = TemporaryDirectory(prefix='boat_nav2_')
     file = Path(temp.name) / 'mppi.yaml'
     file.write_text(yaml.safe_dump(params))
-    # Select the exact binary without overlaying the other usv_perception package.
-    filter_node = Path(os.environ['USV_PROJECT_ROOT']) / (
-        'mppi_ws/install/usv_perception/lib/usv_perception/water_cloud_filter_node')
+    # Use the unified root usv_perception package directly.
     nodes = {
         'planner_server': ('nav2_planner', [('plan', '/nav2/planner_plan')]),
         'controller_server': ('nav2_controller', [
@@ -39,7 +37,8 @@ def configure(context):
     actions = [
         RegisterEventHandler(OnShutdown(on_shutdown=[
             OpaqueFunction(function=lambda _: temp.cleanup())])),
-        Node(executable=str(filter_node), output='screen', parameters=[water]),
+        Node(package='usv_perception', executable='water_cloud_filter_node',
+             name='water_cloud_filter_node', output='screen', parameters=[water]),
         Node(package='usv_navigation', executable='costmap_3d_markers', output='screen'),
         Node(package='usv_navigation', executable='dynamic_obstacle_tracker', output='screen',
              condition=IfCondition(LaunchConfiguration('enable_dynamic_tracker')),

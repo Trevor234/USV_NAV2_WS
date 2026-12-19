@@ -25,7 +25,7 @@ def node():
 
 def odometry(x=2.0, y=-1.0):
     msg = Odometry()
-    msg.header.frame_id = 'camera_init'
+    msg.header.frame_id = 'map'
     msg.pose.pose.orientation.w = 1.0
     msg.pose.pose.position.x = x
     msg.pose.pose.position.y = y

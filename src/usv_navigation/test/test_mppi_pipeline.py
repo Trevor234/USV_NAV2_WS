@@ -45,9 +45,10 @@ def _require_pipeline():
         prefix = Path(packages.get_package_prefix('usv_mppi_cuda'))
     except packages.PackageNotFoundError as exc:
         pytest.skip(f'Optional MPPI stack unavailable. Source real_boat_env.sh. {exc}')
-    water = ROOT / 'mppi_ws/install/usv_perception/lib/usv_perception/water_cloud_filter_node'
+    water = Path(packages.get_package_prefix('usv_perception')) / (
+        'lib/usv_perception/water_cloud_filter_node')
     if not water.is_file():
-        pytest.skip('Optional MPPI water filter is not built')
+        pytest.skip('usv_perception/water_cloud_filter_node is not built')
     try:
         # A CPU-only build exports no CUDA runtime symbols.
         plugin = ctypes.CDLL(str(prefix / 'lib/libusv_mppi_controller.so'))
@@ -168,14 +169,14 @@ def test_mppi_cuda_replan_collision_and_cancel(pipeline):
     yaw = math.radians(mount['lidar']['rpy_deg'][2])
     dx, dy, _ = mount['lidar']['xyz_m']
     dz = mount['lidar_in_imu']['xyz_m'][2]
-    sensor = TransformStamped(header=Header(frame_id='base_hull'), child_frame_id='unilidar_lidar')
+    sensor = TransformStamped(header=Header(frame_id='base_hull'), child_frame_id='lidar_link')
     offset = sensor.transform.translation
     offset.x, offset.y, offset.z = dx, dy, dz
     sensor.transform.rotation.z = math.sin(yaw / 2)
     sensor.transform.rotation.w = math.cos(yaw / 2)
     tf.sendTransform([sensor] + [
         TransformStamped(header=Header(frame_id=parent), child_frame_id=child_frame)
-        for parent, child_frame in [('camera_init', 'base_link'), ('base_link', 'base_hull'),
+        for parent, child_frame in [('map', 'base_link'), ('base_link', 'base_hull'),
                                     ('base_link', 'base_stabilized')]])
 
     def lidar_axes(points):
@@ -186,7 +187,7 @@ def test_mppi_cuda_replan_collision_and_cancel(pipeline):
     imu = node.create_publisher(Imu, '/mavros/imu/data', 1)
     odom = node.create_publisher(Odometry, '/odometry/filtered', 1)
     raw = node.create_publisher(PointCloud2, '/usv/raw_obstacle_cloud', 1)
-    lidar = node.create_publisher(PointCloud2, '/unilidar/cloud', 1)
+    lidar = node.create_publisher(PointCloud2, '/lidar/points', 1)
     reference = None if mission else node.create_publisher(NavPath, '/path/reference', 1)
     cancel = node.create_publisher(Empty, '/cancel_navigation', 1)
     interrupted = set()
@@ -200,14 +201,14 @@ def test_mppi_cuda_replan_collision_and_cancel(pipeline):
         if 'imu' not in interrupted:
             imu.publish(Imu(header=Header(stamp=stamp, frame_id='base_link')))
         if 'odom' not in interrupted:
-            odom.publish(Odometry(header=Header(stamp=stamp, frame_id='camera_init'),
+            odom.publish(Odometry(header=Header(stamp=stamp, frame_id='map'),
                                   child_frame_id='base_link'))
         # Hold both costmaps clear; only the collision monitor sees the near obstacle.
         if 'cloud' not in interrupted:
             raw.publish(create_cloud_xyz32(
-                Header(stamp=stamp, frame_id='base_link'), clear_points))
+                Header(stamp=stamp, frame_id='base_stabilized'), clear_points))
         if 'scan' not in interrupted:
-            lidar.publish(create_cloud_xyz32(Header(stamp=stamp, frame_id='unilidar_lidar'),
+            lidar.publish(create_cloud_xyz32(Header(stamp=stamp, frame_id='lidar_link'),
                                              stop_scan if blocked else clear_scan))
 
     node.create_timer(0.05, sensors)
@@ -256,7 +257,7 @@ def test_mppi_cuda_replan_collision_and_cancel(pipeline):
         return
 
     def send_path(slope):
-        header = Header(stamp=node.get_clock().now().to_msg(), frame_id='camera_init')
+        header = Header(stamp=node.get_clock().now().to_msg(), frame_id='map')
         path = NavPath(header=header)
         for i in range(33):
             point = PoseStamped(header=header)
@@ -318,7 +319,7 @@ def _exercise_mission(node, tf, latched, wait_for, velocity, statuses, execution
 
     lat, lon = 30.0, 117.0
     east, north, zone, hemisphere = lat_lon_to_utm(lat, lon)
-    origin = TransformStamped(header=Header(frame_id='utm'), child_frame_id='camera_init')
+    origin = TransformStamped(header=Header(frame_id='utm'), child_frame_id='map')
     origin.transform.translation.x = east
     origin.transform.translation.y = north
     tf.sendTransform(origin)
@@ -350,7 +351,7 @@ def _exercise_mission(node, tf, latched, wait_for, velocity, statuses, execution
         refs = {}
         for path in paths:
             stamp = path.header.stamp.sec * 10**9 + path.header.stamp.nanosec
-            if (path.header.frame_id == 'camera_init' and path.poses and stamp in stamps and any(
+            if (path.header.frame_id == 'map' and path.poses and stamp in stamps and any(
                     line.startswith('PLANNED') and f'route_stamp_ns={mission_id};' in line
                     and f'plan_stamp_ns={stamp};' in line and f'total={count};' in line
                     for line in plans)):

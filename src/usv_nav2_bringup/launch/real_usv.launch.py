@@ -90,6 +90,31 @@ def generate_launch_description():
             description='Unitree L1 serial device (e.g. /dev/ttyUSB0 or /dev/usv-lidar)',
         ),
 
+        # Optional 3D mapping, WGS84 shore exclusion chart, and dynamic obstacle forecast
+        DeclareLaunchArgument(
+            'enable_mapping',
+            default_value='false',
+            choices=['false', 'true'],
+            description='Enable Point-LIO + boat_mapper 3D mapping sidecar',
+        ),
+        DeclareLaunchArgument(
+            'enable_shore_map',
+            default_value='false',
+            choices=['false', 'true'],
+            description='Enable static WGS84 GeoJSON shoreline/exclusion layer on global_costmap',
+        ),
+        DeclareLaunchArgument(
+            'shore_map',
+            default_value='',
+            description='WGS84 GeoJSON chart path when enable_shore_map:=true',
+        ),
+        DeclareLaunchArgument(
+            'enable_dynamic_tracker',
+            default_value='false',
+            choices=['false', 'true'],
+            description='Enable obstacle_filter + dynamic_obstacle_tracker + zero-STVL forecast layer',
+        ),
+
         # Nav2 trial profile & parameter overlay
         DeclareLaunchArgument(
             'trial_profile',
@@ -203,6 +228,10 @@ def generate_launch_description():
                 'lidar_source': 'unitree_l1',
                 'lidar_transport': 'serial',
                 'lidar_port': LaunchConfiguration('lidar_port'),
+                'enable_mapping': LaunchConfiguration('enable_mapping'),
+                'enable_shore_map': LaunchConfiguration('enable_shore_map'),
+                'shore_map': LaunchConfiguration('shore_map'),
+                'enable_dynamic_tracker': LaunchConfiguration('enable_dynamic_tracker'),
                 'controller_id': LaunchConfiguration('controller_id'),
                 'planner_id': LaunchConfiguration('planner_id'),
                 'mppi_backend': LaunchConfiguration('mppi_backend'),

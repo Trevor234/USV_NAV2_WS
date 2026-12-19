@@ -174,7 +174,7 @@ def test_classify_staleness_buckets_by_age():
 
 def test_summarize_tf_ok_path():
     result = summarize_tf(lambda t, s: (True, 'TF 正常', [1.0, 2.0, 3.0]),
-                          'camera_init', 'base_link')
+                          'map', 'base_link')
     assert result['ok'] is True
     assert result['translation'] == [1.0, 2.0, 3.0]
 
@@ -184,7 +184,7 @@ def test_summarize_tf_catches_lookup_exception():
     def boom(target, source):
         raise RuntimeError('frame does not exist')
 
-    result = summarize_tf(boom, 'camera_init', 'base_link')
+    result = summarize_tf(boom, 'map', 'base_link')
     assert result['ok'] is False
     assert 'frame does not exist' in result['detail']
 

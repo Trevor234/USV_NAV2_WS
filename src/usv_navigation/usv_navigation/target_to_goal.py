@@ -24,7 +24,7 @@ class TargetToGoal(Node):
         self.declare_parameter('target_topic', '/target/fix')
         self.declare_parameter('gps_topic', '/gps/fix')
         self.declare_parameter('goal_topic', '/goal_pose')
-        self.declare_parameter('global_frame', 'camera_init')
+        self.declare_parameter('global_frame', 'map')
         self.declare_parameter('utm_frame', 'utm')
         self.declare_parameter('goal_altitude_m', 0.0)
         self.declare_parameter('publish_period_s', 0.2)

@@ -19,7 +19,7 @@ def stamp(ms):
 
 
 def plan(ms, clear=False):
-    msg = Path(header=Header(stamp=stamp(ms), frame_id='camera_init'))
+    msg = Path(header=Header(stamp=stamp(ms), frame_id='map'))
     if not clear:
         msg.poses = [PoseStamped(), PoseStamped()]
         msg.poses[-1].pose.position.x = 2.

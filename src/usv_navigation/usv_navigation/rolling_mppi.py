@@ -16,7 +16,7 @@ from rclpy.qos import DurabilityPolicy, qos_profile_sensor_data, QoSProfile
 from sensor_msgs.msg import Imu, LaserScan, PointCloud2
 from std_msgs.msg import Empty, String
 
-from .fcu_localization import stamp_ns, unit_quaternion, valid_attitude
+from .nav_utils import stamp_ns, unit_quaternion, valid_attitude
 from .lio_tracking import TrackingHealth
 
 
@@ -28,6 +28,8 @@ class RollingMppi(Node):
         # Only LIO-based localization needs the map's tracking heartbeat. The
         # FCU supplies pose and attitude independently of the mapping process.
         require_lio = self.declare_parameter('require_lio_tracking', True).value
+        self.global_frame = str(self.declare_parameter('global_frame', 'map').value)
+        odom_topic = str(self.declare_parameter('odom_topic', '/odometry/filtered').value)
         self.tracking = TrackingHealth() if require_lio else None
         self.tracking_recovered_ns = 0
         self.client = ActionClient(self, FollowPath, '/usv/rolling/follow_path')
@@ -41,7 +43,7 @@ class RollingMppi(Node):
         self.create_subscription(PointCloud2, '/usv/raw_obstacle_cloud',
                                  self.cloud, qos_profile_sensor_data)
         self.create_subscription(Imu, '/mavros/imu/data', self.imu, qos_profile_sensor_data)
-        self.create_subscription(Odometry, '/odometry/filtered', self.odometry,
+        self.create_subscription(Odometry, odom_topic, self.odometry,
                                  qos_profile_sensor_data)
         self.create_subscription(LaserScan, '/perception/scan', self.scan, qos_profile_sensor_data)
         if self.tracking is not None:
@@ -90,7 +92,8 @@ class RollingMppi(Node):
         self.attitude_time = self.sample_time(msg)
 
     def odometry(self, msg):
-        if (msg.header.frame_id == 'camera_init' and msg.child_frame_id == 'base_link'
+        frame = getattr(self, 'global_frame', 'map')
+        if (msg.header.frame_id in (frame, 'odom') and msg.child_frame_id == 'base_link'
                 and self.fresh(msg, 0.5)):
             self.odom_time = self.sample_time(msg)
 
@@ -101,7 +104,7 @@ class RollingMppi(Node):
     def cloud(self, msg):
         # A scan for the independent collision monitor does not establish that
         # the costmap input is current. Empty filtered clouds are valid.
-        if msg.header.frame_id == 'base_link' and self.fresh(msg, 0.6):
+        if msg.header.frame_id in ('base_stabilized', 'base_link') and self.fresh(msg, 0.6):
             self.cloud_time = self.sample_time(msg)
 
     def receive_tracking(self, msg):
@@ -172,7 +175,8 @@ class RollingMppi(Node):
             return
         if stamp <= self.tracking_recovered_ns or stamp <= self.latest_plan_ns:
             return
-        if (msg.header.frame_id != 'camera_init' or not self.fresh(msg, 3.0)
+        frame = getattr(self, 'global_frame', 'map')
+        if (msg.header.frame_id != frame or not self.fresh(msg, 3.0)
                 or not self.valid_poses(msg)):
             self.stop()
             return

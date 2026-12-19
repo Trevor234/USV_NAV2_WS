@@ -25,7 +25,7 @@ def test_overlay_checks_only_visible_cells_and_rejects_erasures():
     mask[1, 0] = mask[4, 3] = 1
     stamp = Time(seconds=10).to_msg()
     full = grid_message(8., -1., mask, stamp)
-    assert full.header.frame_id == 'camera_init'
+    assert full.header.frame_id == 'map'
     assert set(full.data) == {-1, 100}
     check_overlay(full, 8., -1., mask)
     # Lower left quadrant of the visible map starts inside the chart.
@@ -76,7 +76,7 @@ def test_wait_for_valid_registration_and_stop_on_reset():
     publisher.publish.assert_not_called()
     fix.longitude = 117.
     chart.refresh()
-    tf.lookup_transform.assert_called_with('camera_init', 'utm', Time())
+    tf.lookup_transform.assert_called_with('map', 'utm', Time())
     grid = publisher.publish.call_args.args[0]
     assert abs(grid.info.origin.position.x) < 10.
     assert 'static layer' in chart.problem()

@@ -14,7 +14,7 @@ interfaces the rest of the stack already speaks:
   /target/geopath   geographic_msgs/GeoPath <- /mavros/mission/waypoints
 
 The standalone default fix topic is /gps/fix. Real launches override it
-to /gps/antenna_fix. Only fcu_localization publishes the boat-centre
+to /gps/antenna_fix. Only odom_tf_bridge_node publishes the boat-centre
 /gps/fix used for navigation and geodetic conversion.
 
 Two conversions are easy to get wrong and are deliberate here

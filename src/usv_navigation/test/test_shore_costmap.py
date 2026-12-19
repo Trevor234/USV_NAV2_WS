@@ -47,7 +47,7 @@ def test_shore_survives_clearing_and_rolling_window(tmp_path, monkeypatch):
     # Publish just once, before the static layer subscribes. A 4 m square
     # blocks the direct path. An isolated shore cell lies beyond all rays.
     mask = OccupancyGrid(
-        header=Header(frame_id='camera_init', stamp=node.get_clock().now().to_msg()))
+        header=Header(frame_id='map', stamp=node.get_clock().now().to_msg()))
     mask.info.width = mask.info.height = 80
     mask.info.resolution = 0.5
     mask.info.origin.position.y = -20.
@@ -63,7 +63,7 @@ def test_shore_survives_clearing_and_rolling_window(tmp_path, monkeypatch):
 
     def sensors():
         stamp = node.get_clock().now().to_msg()
-        pose = TransformStamped(header=Header(frame_id='camera_init', stamp=stamp),
+        pose = TransformStamped(header=Header(frame_id='map', stamp=stamp),
                                 child_frame_id='base_link')
         pose.transform.translation.x = boat_x
         pose.transform.translation.y = 0.25
@@ -102,7 +102,7 @@ def test_shore_survives_clearing_and_rolling_window(tmp_path, monkeypatch):
             wait(change.done, 20.)
             assert change.result().success, log.read_text()[-2500:]
         wait(lambda: cost(6.25, 0.25) == 254 and cost(12.25, 11.25) == 254)
-        assert grids[-1].header.frame_id == 'camera_init'
+        assert grids[-1].header.frame_id == 'map'
         assert cost(20.25, 11.25) == 255
         assert cost(12.25, 0.25) == 254
         # A ray now clears the former live hit and crosses the whole barrier.
@@ -112,7 +112,7 @@ def test_shore_survives_clearing_and_rolling_window(tmp_path, monkeypatch):
 
         wait(planner.server_is_ready)
         goal = ComputePathToPose.Goal(planner_id='GridBased')
-        goal.goal.header.frame_id = 'camera_init'
+        goal.goal.header.frame_id = 'map'
         goal.goal.pose.position.x = 24.25
         goal.goal.pose.position.y = 0.25
         goal.goal.pose.orientation.w = 1.
@@ -141,4 +141,4 @@ def test_shore_survives_clearing_and_rolling_window(tmp_path, monkeypatch):
             process.kill()
             process.wait(timeout=5)
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()

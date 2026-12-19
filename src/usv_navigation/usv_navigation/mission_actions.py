@@ -41,6 +41,7 @@ class MissionActions:
         from usv_mission_adapter.msg import MissionStatus
 
         self.node = node
+        self.global_frame = getattr(node, '_global_frame', 'map')
         self.origin = self.zone = self.handle = None
         self.busy = False
         self.last_status = 0.0
@@ -70,7 +71,8 @@ class MissionActions:
             return
         try:
             _, _, zone, north = lat_lon_to_utm(msg.latitude, msg.longitude)
-            t = self.node._tf.lookup_transform('utm', 'camera_init', Time()).transform.translation
+            frame = getattr(self, 'global_frame', 'map')
+            t = self.node._tf.lookup_transform('utm', frame, Time()).transform.translation
             origin = utm_to_lat_lon(t.x, t.y, zone, north)
             if lat_lon_to_utm(*origin)[2:] != (zone, north):
                 return
@@ -84,10 +86,11 @@ class MissionActions:
         self.origin_pub.publish(out)
 
     def odometry(self, msg):
-        if self.origin is None or msg.header.frame_id != 'camera_init':
+        frame = getattr(self, 'global_frame', 'map')
+        if self.origin is None or msg.header.frame_id != frame:
             return
         try:
-            tf = self.node._tf.lookup_transform('utm', 'camera_init', Time())
+            tf = self.node._tf.lookup_transform('utm', frame, Time())
             pose = do_transform_pose_stamped(
                 PoseStamped(header=msg.header, pose=msg.pose.pose), tf).pose
             p = pose.position
@@ -100,7 +103,8 @@ class MissionActions:
         self.odom_pub.publish(out)
 
     def convert(self, poses):
-        tf = self.node._tf.lookup_transform('camera_init', 'utm', Time())
+        frame = getattr(self, 'global_frame', 'map')
+        tf = self.node._tf.lookup_transform(frame, 'utm', Time())
         stamp = self.node.get_clock().now().to_msg()
         route = []
         for original in poses:

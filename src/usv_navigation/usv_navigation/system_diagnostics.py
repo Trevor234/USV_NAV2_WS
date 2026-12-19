@@ -329,12 +329,12 @@ class SystemDiagnostics(Node):
         # 期望存在的 ROS 节点（real_boat_system.launch.py 的完整清单）。
         # 任一缺失会单独列一行；总数在面板上一眼可见。
         self.declare_parameter('expected_nodes', [
-            '/unitree_lidar_ros2_node',
+            '/unitree_lidar_node',
             '/mavros_adapter' if mavros else '/mavlink_rtk_bridge',
             '/laserMapping',
             *(['/boat_mapper'] if mavros else []),
             '/obstacle_filter',
-            '/fcu_localization' if mavros else '/heading_to_imu',
+            '/odom_tf_bridge_node' if mavros else '/heading_to_imu',
             '/navsat_transform_node',
             '/controller_server',
             '/planner_server',
@@ -345,11 +345,6 @@ class SystemDiagnostics(Node):
             '/local_costmap/local_costmap',
             '/global_costmap/global_costmap',
             '/lifecycle_manager_navigation',
-            # 注意：不含 /target_waypoint_serial。
-            # 该节点由 geodetic_io 的 target_serial_enabled 控制，而默认配置
-            # （mission_download_enabled=true）下它是关闭的 —— 目标点走飞控任务。
-            # 把它列为期望节点会让页面在健康状态下永久报"缺少 1 个节点"。
-            # 需要监控它时，用 -p expected_nodes:=[...] 显式覆盖。
             *(['/mission_adapter'] if gateway else ['/target_to_goal', '/target_waypoints_to_goals']),
             '/geodetic_goal_planner',
             '/geodetic_path_publisher',
@@ -360,14 +355,14 @@ class SystemDiagnostics(Node):
         self.declare_parameter('memory_warn_percent', 90.0)
         self.declare_parameter('disk_warn_percent', 90.0)
         self.declare_parameter('temperature_warn_c', 80.0)
-        # The FCU relay owns camera_init -> base_link during real navigation.
-        self.declare_parameter('tf_target_frame', 'camera_init')
+        # REP-105 ENU navigation frame owned by odom_tf_bridge_node.
+        self.declare_parameter('tf_target_frame', 'map')
         self.declare_parameter('tf_source_frame', 'base_link')
         self.declare_parameter('tf_warn_age_s', 2.0)
         # Cloud point counts.  The browser must never subscribe to these topics
         # directly; only the derived counts cross the wire.
         self.declare_parameter('cloud_topics', [
-            '/unilidar/cloud',
+            '/lidar/points',
             '/usv/mapping/cloud' if mavros else '/cloud_registered',
             '/usv/raw_obstacle_cloud',
             '/usv/safety_cloud',

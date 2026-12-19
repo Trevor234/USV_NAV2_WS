@@ -39,7 +39,7 @@ class TargetWaypointsToGoals(Node):
         self.declare_parameter('waypoints_topic', '/target/geopath')
         self.declare_parameter('gps_topic', '/gps/fix')
         self.declare_parameter('goals_topic', '/goal_poses')
-        self.declare_parameter('global_frame', 'camera_init')
+        self.declare_parameter('global_frame', 'map')
         self.declare_parameter('utm_frame', 'utm')
         self.declare_parameter('goal_altitude_m', 0.0)
         self.declare_parameter('tf_timeout_s', 0.5)

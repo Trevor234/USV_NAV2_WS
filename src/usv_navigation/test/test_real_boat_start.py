@@ -102,7 +102,6 @@ def test_commands_use_real_parameters_and_one_owner_per_transport(source):
     commands = runner.build_commands(root, runner.parse_args([
         '--goal-source', source, '--gps-offset', '0.2', '-0.1', '0.3']))
     sensors = commands['sensors_navigation']
-    assert 'start_mpc:=false' in sensors
     assert 'gps_protocol:=mavros' in sensors
     assert 'mission_upload_enabled:=false' in sensors
     assert f'goal_source:={source}' in sensors
@@ -111,11 +110,11 @@ def test_commands_use_real_parameters_and_one_owner_per_transport(source):
     assert 'gps_y:=-0.1' in sensors
     assert all('bench' not in part for command in commands.values() for part in command)
     assert 'fcu_url:=/dev/ttyTHS1:921600' in commands['mavros']
+    assert str(root / 'src/usv_nav2_bringup/config/mavros_orin.yaml') in commands['mavros']
     assert 'use_mppi:=true' in sensors
     assert 'execution_status_topic:=/usv/fcu_bridge/status' in sensors
     assert 'fcu_bridge_node' in commands['control']
     assert 'output_mode:=mavros_guided_vel' in commands['control']
-    assert 'real_boat_control.launch.py' not in commands['control']
 
 
 def test_pid_identity_prevents_stale_state_from_signalling_another_process(tmp_path, monkeypatch):

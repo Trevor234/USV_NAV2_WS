@@ -121,14 +121,15 @@ def finish_recording(node):
 
 
 def build_commands(root, args):
-    """Use the existing real YAML and true FC state; never load bench inputs."""
+    """Use unified root real YAML and true FC state; never load bench inputs."""
     nav = root / 'src/usv_navigation/config'
+    bringup_cfg = root / 'src/usv_nav2_bringup/config'
     sensor_args = [
         'ros2', 'launch', 'my_mapping_launcher', 'real_boat_system.launch.py',
         f'lidar_port:={args.lidar_port}',
         f'gps_port:={args.fcu_port}',
         'initialize_lidar_working_mode:=false',
-        'gps_protocol:=mavros', 'start_mpc:=false', 'use_ntrip:=false',
+        'gps_protocol:=mavros',
         'mission_upload_enabled:=false', f'goal_source:={args.goal_source}',
         f'mission_download_enabled:={str(args.goal_source == "mission").lower()}',
         'target_input_via_mavlink:=true', 'rviz:=false',
@@ -141,38 +142,32 @@ def build_commands(root, args):
         sensor_args.append(f'shore_map:={args.shore_map}')
     for axis, value in zip('xyz', args.gps_offset):
         sensor_args.append(f'gps_{axis}:={value}')
+    status = '/usv/fcu_bridge/status'
+    sensor_args.extend(['use_mppi:=true', f'execution_status_topic:={status}'])
     commands = {
-        'mavros': ['ros2', 'launch', 'usv_bringup', 'mavros.launch.py',
-                   f'fcu_url:={args.fcu_port}:{args.baud}',
-                   f'gcs_url:={args.gcs_url or chr(39) + chr(39)}'],
+        'mavros': [
+            'ros2', 'run', 'mavros', 'mavros_node', '--ros-args',
+            '--params-file', str(bringup_cfg / 'mavros_orin.yaml'),
+            '-p', f'fcu_url:={args.fcu_port}:{args.baud}',
+            '-p', f'gcs_url:={args.gcs_url or ""}',
+        ],
         'sensors_navigation': sensor_args,
-        'control': ['ros2', 'launch', 'usv_navigation',
-                    'real_boat_control.launch.py'],
+        'control': [
+            'ros2', 'run', 'usv_fcu_bridge', 'fcu_bridge_node', '--ros-args',
+            '-p', 'output_mode:=mavros_guided_vel', '-p', 'odom_frame:=map',
+            '-p', 'fence_frame:=map', '-p', 'vx_max:=0.8', '-p', 'wz_max:=0.45',
+            '-r', '/odom:=/odometry/filtered', '-r', '/cmd_vel:=/usv/rolling/velocity',
+        ],
         'rviz': ['rviz2', '-d', str(nav / 'real_boat_test.rviz')],
     }
-    config = root / 'mppi_ws/src/usv_nav2_bringup/config'
-    if args.controller == 'mppi' or args.goal_source == 'json':
-        commands['mavros'][2:4] = ['usv_navigation', 'addon_mavros.launch.py']
-    status = '/mpc/status'
-    if args.controller == 'mppi':
-        status = '/usv/fcu_bridge/status'
-        sensor_args.extend(['use_mppi:=true', f'execution_status_topic:={status}'])
-        commands['mavros'].append('use_mppi:=true')
-        commands['control'] = [
-            'ros2', 'run', 'usv_fcu_bridge', 'fcu_bridge_node', '--ros-args',
-            '-p', 'output_mode:=mavros_guided_vel', '-p', 'odom_frame:=camera_init',
-            '-p', 'fence_frame:=camera_init', '-p', 'vx_max:=0.8', '-p', 'wz_max:=0.45',
-            '-r', '/odom:=/odometry/filtered', '-r', '/cmd_vel:=/usv/rolling/velocity',
-        ]
     if args.goal_source == 'json':
         sensor_args.append('json_missions:=true')
-        speed = 0.8 if args.controller == 'mppi' else 1.0
         commands['mission'] = [
             'ros2', 'run', 'usv_mission_adapter', 'mission_adapter_node', '--ros-args',
-            '--params-file', str(config / 'mission_params.yaml'),
+            '--params-file', str(bringup_cfg / 'mission_params.yaml'),
             '-p', 'mission_source:=json', '-p', 'allow_spin:=false',
             '-p', f'ws_bind_address:={args.ws_bind}', '-p', f'ws_port:={args.ws_port}',
-            '-p', f'max_override_speed_mps:={speed}', '-p', 'min_orbit_radius_m:=7.0',
+            '-p', 'max_override_speed_mps:=0.8', '-p', 'min_orbit_radius_m:=7.0',
             '-p', 'standard_planner_id:=GridBased', '-p', 'cautious_planner_id:=GridBased',
             '-p', 'cautious_controller_id:=FollowPath',
             '-r', '/mavros/global_position/gp_origin:=/usv/rolling/origin',
@@ -184,12 +179,12 @@ def build_commands(root, args):
     if args.record:
         commands['recorder'] = [
             'ros2', 'launch', 'usv_nav2_bringup', 'rosbag_record.launch.py',
-            'rosbag_prefix:=lidar_project', f'rosbag_profile:={args.record}',
+            'rosbag_prefix:=real_boat', f'rosbag_profile:={args.record}',
             f'rosbag_node_name:={recorder_name()}',
             f'rosbag_dir:={root / "data/real_boat_bags"}',
         ]
     if args.ntrip:
-        commands['ntrip'] = ['ros2', 'launch', 'usv_bringup', 'ntrip.launch.py']
+        commands['ntrip'] = ['ros2', 'run', 'usv_fcu_bridge', 'ntrip_rtcm_node']
     return commands
 
 
@@ -203,51 +198,38 @@ def preflight(root, args, hardware=True):
             load_chart(args.shore_map)
         except (ValueError, OSError, ImportError) as exc:
             errors.append(f'岸线或禁航区文件无效 {args.shore_map}，{exc}')
-    expected = {
-        'unitree_lidar_ros2': root / 'install/real_boat_integration/unitree_lidar_ros2',
-        'usv_navigation': root / 'install/real_boat_integration/usv_navigation',
-        'usv_localization': root / 'install/real_boat_integration/usv_localization',
-        'my_mapping_launcher': root / 'install/real_boat_integration/my_mapping_launcher',
-    }
-    extras = set()
+    required_packages = [
+        'usv_perception',
+        'usv_navigation',
+        'usv_localization',
+        'my_mapping_launcher',
+        'usv_cloud_filter',
+        'point_lio',
+        'usv_fcu_bridge',
+        'usv_mppi_cuda',
+        'usv_nav2_bringup',
+    ]
     if args.goal_source == 'json':
-        extras.add('usv_mission_adapter')
+        required_packages.append('usv_mission_adapter')
         if args.ws_bind != '127.0.0.1' and not os.environ.get('USV_MISSION_WS_TOKEN', '').strip():
             errors.append('非本机任务入口需要环境变量 USV_MISSION_WS_TOKEN')
-    if args.record:
-        extras.add('usv_nav2_bringup')
-    if args.controller == 'mppi':
-        extras.update(['usv_fcu_bridge', 'usv_mppi_cuda', 'usv_nav2_bringup'])
-        water = root / 'mppi_ws/install/usv_perception/lib/usv_perception/water_cloud_filter_node'
-        if not os.access(water, os.X_OK):
-            errors.append('缺少水面点云过滤器，请执行 ./build_real_boat.sh --addons')
-    for package in sorted(extras):
+    for package in required_packages:
         try:
-            if Path(get_package_prefix(package)).resolve() != (
-                    root / 'mppi_ws/install' / package).resolve():
-                errors.append(f'{package} 来源错误，请检查 real_boat_env.sh')
+            get_package_prefix(package)
         except LookupError:
-            errors.append(f'缺少 {package}，请执行 ./build_real_boat.sh --addons')
-    for package, prefix in expected.items():
-        try:
-            if Path(get_package_prefix(package)).resolve() != prefix.resolve():
-                errors.append(f'{package} 未加载实船构建，请运行 ./build_real_boat.sh')
-        except LookupError:
-            errors.append(f'缺少包 {package}，请运行 ./build_real_boat.sh')
-    executables = [('unitree_lidar_ros2', 'unitree_lidar_ros2_node'),
-                   ('usv_navigation', 'fcu_localization'),
-                   ('my_mapping_launcher', 'boat_mapper'),
-                   ('point_lio', 'pointlio_mapping'),
-                   ('usv_cloud_filter', 'obstacle_filter')]
-    if args.controller == 'mpc':
-        executables += [('usv_mpc_cpp', 'mpc_node'), ('usv_safety_cpp', 'mode_manager_node')]
-    else:
-        executables += [('usv_fcu_bridge', 'fcu_bridge_node'),
-                        ('usv_navigation', 'rolling_mppi'),
-                        ('usv_nav2_bringup', 'stamped_velocity_smoother'),
-                        ('nav2_collision_monitor', 'collision_monitor')]
-        if not (root / 'mppi_ws/install/usv_mppi_cuda/lib/libusv_mppi_controller.so').exists():
-            errors.append('缺少 MPPI 插件，请执行 ./build_real_boat.sh --addons')
+            errors.append(f'缺少包 {package}，请先运行 colcon build --packages-ignore usv_sim_bringup')
+    executables = [
+        ('usv_perception', 'unitree_lidar_node'),
+        ('usv_perception', 'water_cloud_filter_node'),
+        ('usv_localization', 'odom_tf_bridge_node'),
+        ('my_mapping_launcher', 'boat_mapper'),
+        ('point_lio', 'pointlio_mapping'),
+        ('usv_cloud_filter', 'obstacle_filter'),
+        ('usv_fcu_bridge', 'fcu_bridge_node'),
+        ('usv_navigation', 'rolling_mppi'),
+        ('usv_nav2_bringup', 'stamped_velocity_smoother'),
+        ('nav2_collision_monitor', 'collision_monitor'),
+    ]
     if args.goal_source == 'json':
         executables.append(('usv_mission_adapter', 'mission_adapter_node'))
     if args.record:
@@ -259,14 +241,18 @@ def preflight(root, args, hardware=True):
                 errors.append(f'缺少可执行程序 {path}')
         except LookupError:
             errors.append(f'缺少包 {package}')
-    nav_share = root / 'install/real_boat_integration/usv_navigation/share/usv_navigation'
-    if args.controller == 'mpc' and not (nav_share / 'launch/real_boat_control.launch.py').exists():
-        errors.append('尚未安装实船控制启动文件，请运行 ./build_real_boat.sh')
-    if args.controller == 'mppi' and not (nav_share / 'launch/mppi_navigation.launch.py').exists():
-        errors.append('缺少 MPPI 启动文件，请执行 ./build_real_boat.sh --addons')
-    if args.controller == 'mppi' or args.goal_source == 'json':
-        if not (nav_share / 'launch/addon_mavros.launch.py').exists():
-            errors.append('请更新实船启动文件，执行 ./build_real_boat.sh --addons')
+    try:
+        mppi_plugin = Path(get_package_prefix('usv_mppi_cuda')) / 'lib/libusv_mppi_controller.so'
+        if not mppi_plugin.exists():
+            errors.append('缺少 MPPI 插件 libusv_mppi_controller.so')
+    except LookupError:
+        pass
+    try:
+        nav_share = Path(get_package_prefix('usv_navigation')) / 'share/usv_navigation'
+        if not (nav_share / 'launch/mppi_navigation.launch.py').exists():
+            errors.append('缺少 MPPI 启动文件 mppi_navigation.launch.py')
+    except LookupError:
+        pass
     if os.environ.get('ROS_DOMAIN_ID') != '0':
         errors.append('本入口必须使用实船 ROS_DOMAIN_ID=0')
     if hardware:
@@ -383,8 +369,8 @@ def supervise(root, directory, state_path, args):
             probe.spin()
         conflicts = set(probe.node.get_node_names()) & {
             'bench_inputs', 'laserMapping', 'boat_mapper', 'planner_server', 'ekf_filter_node',
-            'fcu_localization', 'navsat_transform_node', 'heading_to_imu',
-            'mpc_controller_node', 'mavros_adapter', 'unitree_lidar_ros2_node',
+            'odom_tf_bridge_node', 'navsat_transform_node', 'heading_to_imu',
+            'mavros_adapter', 'unitree_lidar_node',
             'usv_fcu_bridge', 'mission_adapter', 'rolling_mppi', 'controller_server',
             'geodetic_goal_planner', 'mavros', 'mavros_node', 'water_cloud_filter_node'}
         if conflicts:
@@ -548,8 +534,8 @@ def parse_args(argv=None):
     parser.add_argument('--goal-source', choices=['rviz', 'mission', 'json'], default='rviz')
     parser.add_argument('--shore-map', type=lambda s: str(Path(s).expanduser().resolve()),
                         metavar='FILE', help='实船 WGS84 GeoJSON 岸线和禁航区文件')
-    parser.add_argument('--controller', choices=['mppi', 'mpc'], default='mppi',
-                        help='默认用 MPPI 跟踪滚动路径并输出 GUIDED 速度，mpc 选择原 RC 控制器')
+    parser.add_argument('--controller', choices=['mppi'], default='mppi',
+                        help='使用 CUDA MPPI 跟踪滚动路径并输出 GUIDED 速度')
     parser.add_argument('--record', choices=['full', 'light', 'all'])
     parser.add_argument('--ws-bind', default='127.0.0.1')
     parser.add_argument('--ws-port', type=int, default=8765)

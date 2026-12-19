@@ -4,7 +4,7 @@ dynamic_obstacle_tracker:
     input_topic: /usv/raw_obstacle_cloud
     static_map_topic: /usv/structure_map_cloud
     output_topic: /usv/dynamic_obstacle_cloud
-    world_frame: camera_init
+    world_frame: map
     base_frame: base_link
 
     # 5 Hz output matches the local costmap and the VRX LiDAR cadence.

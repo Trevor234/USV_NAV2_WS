@@ -26,9 +26,10 @@ def test_forecast(tmp_path, monkeypatch):
     params = yaml.safe_load(config.read_text())
     for name in ('local_costmap', 'global_costmap'):
         layers = params[name][name]['ros__parameters']
-        source = layers['forecast_layer']['dynamic_cloud']
-        assert source['topic'] == '/usv/dynamic_obstacle_cloud_fresh'
-        assert not source['clearing']
+        forecast = layers['forecast_layer']
+        assert forecast['plugin'] == 'nav2_costmap_2d::PluginContainerLayer'
+        assert forecast['combination_method'] == 1
+        assert forecast['dynamic_map']['map_topic'] == '/usv/dynamic_obstacle_map_fresh'
         assert layers['obstacle_layer']['lidar_cloud']['clearing']
     config = tmp_path / 'shore.yaml'
     config.write_text(yaml.safe_dump(params))
@@ -57,7 +58,7 @@ def test_forecast(tmp_path, monkeypatch):
     def sensors():
         nonlocal saved
         stamp = node.get_clock().now().to_msg()
-        pose = TransformStamped(header=Header(frame_id='camera_init', stamp=stamp),
+        pose = TransformStamped(header=Header(frame_id='map', stamp=stamp),
                                 child_frame_id='base_link')
         pose.transform.translation.x = boat_x
         pose.transform.translation.y = 0.25
@@ -122,4 +123,4 @@ def test_forecast(tmp_path, monkeypatch):
             process.wait(timeout=5)
         relay.destroy_node()
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()

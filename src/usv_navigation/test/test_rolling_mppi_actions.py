@@ -14,7 +14,7 @@ from usv_navigation import rolling_mppi
 
 def path(second):
     msg = Path(poses=[PoseStamped(), PoseStamped()])
-    msg.header.frame_id = 'camera_init'
+    msg.header.frame_id = 'map'
     msg.header.stamp.sec = second
     msg.poses[1].pose.position.x = 1.0
     return msg
@@ -426,8 +426,8 @@ def test_transport_delay_does_not_extend_sensor_deadlines(gate):
         return header
 
     gate.imu(Imu(header=delayed('base_link')))
-    gate.odometry(Odometry(header=delayed('camera_init'), child_frame_id='base_link'))
+    gate.odometry(Odometry(header=delayed('map'), child_frame_id='base_link'))
     gate.scan(LaserScan(header=delayed('base_stabilized'), ranges=[2.0]))
-    gate.cloud(PointCloud2(header=delayed('base_link')))
+    gate.cloud(PointCloud2(header=delayed('base_stabilized')))
     for t in (gate.attitude_time, gate.odom_time, gate.scan_time, gate.cloud_time):
         assert t == pytest.approx(99.6)

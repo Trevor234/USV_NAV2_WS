@@ -69,7 +69,7 @@ class BenchInputs(Node):
         p = msg.pose.pose.position
         q = msg.pose.pose.orientation
         values = (p.x, p.y, p.z, q.x, q.y, q.z, q.w)
-        if msg.header.frame_id != 'camera_init' or not all(map(math.isfinite, values)):
+        if msg.header.frame_id != 'map' or not all(map(math.isfinite, values)):
             return
         if abs(sum(v * v for v in (q.x, q.y, q.z, q.w)) - 1.0) > 0.01:
             return

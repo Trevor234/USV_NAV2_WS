@@ -80,7 +80,7 @@ def nodes():
 
 def pose(x, y=0.0, stamp=10):
     msg = PoseStamped()
-    msg.header.frame_id = 'camera_init'
+    msg.header.frame_id = 'map'
     msg.header.stamp.sec = stamp
     msg.pose.position.x = float(x)
     msg.pose.position.y = float(y)
@@ -105,7 +105,7 @@ def path():
 
 def costmap(x=-50.0, y=-50.0, width=100, height=100):
     msg = OccupancyGrid()
-    msg.header.frame_id = 'camera_init'
+    msg.header.frame_id = 'map'
     msg.info.origin.position.x = x
     msg.info.origin.position.y = y
     msg.info.origin.orientation.w = 1.0
@@ -174,7 +174,7 @@ def test_absolute_rtk_yaw_rotated_into_local_world(nodes):
     node = nodes(HeadingToImu, ('_pub',))
     node._local_pub = Publisher()
     transform = TransformStamped()
-    transform.header.frame_id = 'camera_init'
+    transform.header.frame_id = 'map'
     transform.child_frame_id = 'utm'
     transform.transform.rotation.z = math.sin(-math.pi / 4)
     transform.transform.rotation.w = math.cos(-math.pi / 4)
@@ -201,7 +201,7 @@ def test_rtk_bow_heading_includes_lidar_mount_once(nodes):
     mount.child_frame_id = 'unilidar_imu'
     mount.transform.rotation = _quaternion_from_rpy(0., 0., math.pi / 4)
     datum = TransformStamped()
-    datum.header.frame_id = 'camera_init'
+    datum.header.frame_id = 'map'
     datum.child_frame_id = 'utm'
     datum.transform.rotation = _quaternion_from_rpy(0., 0., -0.6)
     node._tf.set_transform_static(mount, 'test')
@@ -451,7 +451,7 @@ def mission_chain(nodes):
         server_is_ready=lambda: True,
         send_goal_async=lambda goal: (sent.append(goal) or Future()))
     transform = TransformStamped()
-    transform.header.frame_id = 'camera_init'
+    transform.header.frame_id = 'map'
     transform.child_frame_id = 'utm'
     transform.transform.rotation.w = 1.0
     east, north, _, _ = lat_lon_to_utm(31.2, 121.5)
@@ -889,7 +889,7 @@ def test_retained_tf_cannot_bypass_boat_fix_validation(
     node._max_waypoint_dist = limit
     node._reject_zone = reject_zone
     transform = TransformStamped()
-    transform.header.frame_id = 'camera_init'
+    transform.header.frame_id = 'map'
     transform.child_frame_id = 'utm'
     node._tf.set_transform_static(transform, 'test')
     node._on_waypoints(route)
@@ -914,7 +914,7 @@ def test_500m_mission_accepted_beyond_old_45m_limit(nodes):
     node._on_boat(boat)
     easting, northing, _, _ = lat_lon_to_utm(boat.latitude, boat.longitude)
     transform = TransformStamped()
-    transform.header.frame_id = 'camera_init'
+    transform.header.frame_id = 'map'
     transform.child_frame_id = 'utm'
     transform.transform.rotation.w = 1.0
     transform.transform.translation.x = -easting
@@ -943,7 +943,7 @@ def test_source_route_stamp_survives_metric_reprojection(nodes):
     point.pose.position.longitude = 121.5
     geo.poses = [point]
     transform = TransformStamped()
-    transform.header.frame_id = 'camera_init'
+    transform.header.frame_id = 'map'
     transform.child_frame_id = 'utm'
     transform.transform.rotation.w = 1.0
     node._tf.set_transform_static(transform, 'test')
@@ -967,7 +967,7 @@ def test_bridge_invalid_or_expired_plan_clears_old_reference(nodes, failure):
     node._on_path(path())
     msg = path()
     if failure == 'frame':
-        msg.header.frame_id = 'map'
+        msg.header.frame_id = 'lio_init'
     elif failure == 'nan':
         msg.poses[0].pose.position.x = float('nan')
     elif failure == 'quaternion':

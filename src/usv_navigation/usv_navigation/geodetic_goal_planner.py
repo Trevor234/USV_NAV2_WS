@@ -69,6 +69,7 @@ class GeodeticGoalPlanner(Node):
         super().__init__('geodetic_goal_planner')
         self.declare_parameter('goal_topic', '/goal_pose')
         self.declare_parameter('goal_poses_topic', '/goal_poses')
+        self.declare_parameter('global_frame', 'map')
         self.declare_parameter('path_topic', '/plan')
         self.declare_parameter('cancel_topic', '/cancel_navigation')
         self.declare_parameter('status_topic', '/usv/goal_status')
@@ -106,6 +107,7 @@ class GeodeticGoalPlanner(Node):
 
         self._goal_topic = str(self.get_parameter('goal_topic').value)
         self._goal_poses_topic = str(self.get_parameter('goal_poses_topic').value)
+        self._global_frame = str(self.get_parameter('global_frame').value)
         self._path_topic = str(self.get_parameter('path_topic').value)
         self._action_name = str(self.get_parameter('action_name').value)
         self._planner_id = str(self.get_parameter('planner_id').value)
@@ -176,7 +178,9 @@ class GeodeticGoalPlanner(Node):
             from .shore_map import ShoreMap
             if self._horizon <= 0.:
                 raise ValueError('shore_map requires rolling navigation')
-            self._shore = ShoreMap(self, self._tf, chart_path, self._costmap_timeout)
+            self._shore = ShoreMap(
+                self, self._tf, chart_path, self._costmap_timeout,
+                global_frame=self._global_frame)
         self._client = ActionClient(self, ComputePathThroughPoses, self._action_name)
 
         self._route: List[PoseStamped] = []
@@ -708,8 +712,8 @@ class GeodeticGoalPlanner(Node):
 
         if self._shore is not None:
             try:
-                if (result.path.header.frame_id != 'camera_init'
-                        or any(p.header.frame_id not in ('', 'camera_init')
+                if (result.path.header.frame_id != self._global_frame
+                        or any(p.header.frame_id not in ('', self._global_frame)
                                for p in result.path.poses)):
                     raise ValueError('wrong path frame for static exclusions')
                 self._shore.route.validate_path(result.path)

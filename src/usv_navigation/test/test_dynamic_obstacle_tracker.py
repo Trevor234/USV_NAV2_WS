@@ -60,7 +60,7 @@ def test_elevated_return_uses_z_before_projecting_to_xy():
 def tracker():
     # In-memory TF only. No ROS context, executor, DDS traffic or hardware.
     tracker = DynamicObstacleTracker.__new__(DynamicObstacleTracker)
-    tracker.world_frame = 'camera_init'
+    tracker.world_frame = 'map'
     tracker.base_frame = 'base_link'
     tracker._tf_buffer = Buffer()
     tracker.get_clock = lambda: SimpleNamespace(now=lambda: Time(seconds=10.5))
@@ -110,7 +110,7 @@ def test_publish_range_moves_with_boat_and_uses_one_pose(tracker, x, y):
     cloud = tracker._cloud_pub.publish.call_args.args[0]
     poses = tracker._pose_pub.publish.call_args.args[0]
     assert cloud.header.frame_id == 'base_link'
-    assert poses.header.frame_id == 'camera_init'
+    assert poses.header.frame_id == 'map'
     assert cloud.header.stamp == poses.header.stamp == Time(seconds=10.).to_msg()
     points = point_cloud2.read_points(cloud)
     assert len(points) == len(poses.poses) == 10  # two centres with their crosses
@@ -142,7 +142,7 @@ def test_static_map_uses_world_frame_and_ignores_nonfinite_returns(tracker):
     tracker.static_voxel = 0.75
     tracker.static_match = 1.
     background = point_cloud2.create_cloud_xyz32(
-        Header(frame_id='camera_init'), [(110., -0.1, 1.), (math.inf, 2., 1.)])
+        Header(frame_id='map'), [(110., -0.1, 1.), (math.inf, 2., 1.)])
     background.is_dense = True
     tracker._on_static_map(background)
     tracker._on_static_map(scan(10., 0.))

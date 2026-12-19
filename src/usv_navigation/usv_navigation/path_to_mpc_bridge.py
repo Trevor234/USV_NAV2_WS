@@ -19,7 +19,7 @@ from sensor_msgs.msg import PointCloud2, PointField
 from std_msgs.msg import Float64MultiArray, MultiArrayDimension
 import tf2_geometry_msgs  # noqa: F401  (registers the PoseStamped transform)
 
-from .fcu_localization import stamp_ns
+from .nav_utils import stamp_ns
 
 
 def _yaw_from_quaternion(q) -> float:
@@ -53,7 +53,7 @@ class PathToMpcBridge(Node):
         # MPC and the EKF work in.  A mismatch is almost always a
         # misconfiguration, and the failure it causes (the boat steering off
         # toward a coordinate that means something else) is silent otherwise.
-        self.declare_parameter('expected_frame', 'camera_init')
+        self.declare_parameter('expected_frame', 'map')
         self.declare_parameter('strict_frame_check', True)
         self.declare_parameter('publish_profile', True)
         self.declare_parameter('cruise_speed_mps', 1.0)
@@ -262,7 +262,8 @@ class PathToMpcBridge(Node):
         stamp = stamp_ns(msg)
         now_ns = self.get_clock().now().nanoseconds
         age = (now_ns - stamp) * 1e-9
-        if (msg.header.frame_id != 'base_link' or stamp <= self._cloud_stamp_ns or
+        if (msg.header.frame_id not in ('base_stabilized', 'base_link')
+                or stamp <= self._cloud_stamp_ns or
                 msg.header.stamp.nanosec >= 10**9 or not -0.1 <= age <= 0.6 or
                 not _valid_cloud_layout(msg)):
             return

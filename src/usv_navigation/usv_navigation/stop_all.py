@@ -21,15 +21,18 @@ TERMINALS = {
     'alacritty', 'qterminal', 'wezterm-gui', 'tmux', 'screen',
 }
 SHELLS = {'bash', 'sh', 'dash', 'zsh', 'fish', 'ksh', 'tcsh'}
-CONTROL = {'mpc_node', 'fcu_bridge_node', 'rolling_mppi', 'mode_manager_node', 'real_boat_control.launch.py'}
+CONTROL = {'mpc_node', 'fcu_bridge_node', 'rolling_mppi', 'mode_manager_node'}
 WRAPPERS = {
     'real_boat_runner.py', 'test_navigation_virtual.py', 'start_real_boat.sh',
     'real_boat.sh', 'bench_navigation.sh', 'test_navigation.sh', 'usv.sh',
     'sim.sh', 'lio.sh', 'nav.sh', 'bridge.sh', 'view_hardware.sh',
+    'field_startup_check.sh', 'field_small_lake_test.sh', 'field_large_lake_test.sh',
 }
 ROS_NAMES = {
     'ros2', 'rviz2', 'gzserver', 'gzclient', 'pointlio_mapping', 'laserMapping',
-    'unitree_lidar_ros2_node', 'mavros_node', 'mpc_node', 'mode_manager_node',
+    'unitree_lidar_node', 'water_cloud_filter_node', 'odom_tf_bridge_node',
+    'fcu_bridge_node', 'ntrip_rtcm_node',
+    'mavros_node', 'mpc_node', 'mode_manager_node',
 }
 
 
@@ -112,7 +115,7 @@ def reason_for(process, roots, keep_terminals=False):
             return 'control'
         return 'ros'
     if any(beneath(program, root / subdir) for root in roots
-           for subdir in ('src', 'install', 'USV_MCP', 'mppi_ws', 'scripts', 'experiments')):
+           for subdir in ('src', 'build', 'install', 'scripts')):
         return 'control' if name in CONTROL else 'project'
     if name == 'gz' and 'sim' in process.argv[1:3]:
         return 'ros'

@@ -23,7 +23,7 @@ target_to_goal:
     target_topic: /target/fix
     gps_topic: /gps/fix
     goal_topic: /goal_pose
-    global_frame: camera_init
+    global_frame: map
     utm_frame: utm
     goal_altitude_m: 0.0
     publish_period_s: 0.2
@@ -44,7 +44,7 @@ target_waypoints_to_goals:
     waypoints_topic: /target/geopath
     gps_topic: /gps/fix
     goals_topic: /goal_poses
-    global_frame: camera_init
+    global_frame: map
     utm_frame: utm
     goal_altitude_m: 0.0
     tf_timeout_s: 0.5

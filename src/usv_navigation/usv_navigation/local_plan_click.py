@@ -51,7 +51,7 @@ class LocalPlanClick(Node):
 
     def __init__(self):
         super().__init__('local_plan_click')
-        self.declare_parameter('frame_id', 'camera_init')
+        self.declare_parameter('frame_id', 'map')
         self.declare_parameter('clicked_point_topic', '/clicked_point')
         self.declare_parameter('odom_topic', '/aft_mapped_to_init')
         self.declare_parameter('action_name', '/compute_path_to_pose')

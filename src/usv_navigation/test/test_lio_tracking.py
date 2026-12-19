@@ -84,7 +84,7 @@ def planner():
     node.sent = []
     node._client.send_goal_async = lambda goal: (node.sent.append(goal) or Future())
     goals = PoseArray()
-    goals.header.frame_id = 'camera_init'
+    goals.header.frame_id = 'map'
     goals.header.stamp.sec = 1
     for x in (5., 10.):
         pose = Pose()
@@ -94,7 +94,7 @@ def planner():
     node._on_goal_poses(goals)
     node._next_waypoint = 1
     odom = Odometry()
-    odom.header.frame_id = 'camera_init'
+    odom.header.frame_id = 'map'
     odom.pose.pose.orientation.w = 1.
     node._on_odom(odom)
     yield node
