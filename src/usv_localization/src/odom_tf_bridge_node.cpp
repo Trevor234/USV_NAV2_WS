@@ -1,12 +1,17 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
+#include "mavros_msgs/msg/gpsraw.hpp"
+#include "mavros_msgs/msg/state.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "sensor_msgs/msg/nav_sat_fix.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2_ros/static_transform_broadcaster.hpp"
@@ -23,6 +28,12 @@ bool validStamp(const builtin_interfaces::msg::Time & stamp)
          (stamp.sec != 0 || stamp.nanosec != 0);
 }
 
+int64_t stampNs(const builtin_interfaces::msg::Time & stamp)
+{
+  return static_cast<int64_t>(stamp.sec) * 1000000000LL +
+         static_cast<int64_t>(stamp.nanosec);
+}
+
 class OdomTfBridgeNode : public rclcpp::Node
 {
 public:
@@ -32,15 +43,35 @@ public:
     const auto input = declare_parameter<std::string>("input_odom_topic", "/mavros/local_position/odom");
     const auto imu = declare_parameter<std::string>("imu_topic", "/mavros/imu/data");
     use_imu_ = declare_parameter("use_imu", false);
+    publish_imu_stabilized_tf_ = declare_parameter("publish_imu_stabilized_tf", true);
     imu_max_age_ = declare_parameter("imu_max_age", 0.10);
+
+    publish_mapping_odom_ = declare_parameter("publish_mapping_odom", true);
+    const auto mapping_topic = declare_parameter<std::string>("mapping_odom_topic", "/odometry/fcu_3d");
+    mapping_odom_frame_ = declare_parameter<std::string>("mapping_odom_frame", "map");
+    mapping_child_frame_ = declare_parameter<std::string>("mapping_child_frame", "base_hull");
+    require_fcu_connected_for_mapping_ =
+      declare_parameter("require_fcu_connected_for_mapping", false);
+    fcu_state_timeout_s_ = declare_parameter("fcu_state_timeout_s", 3.0);
+
+    publish_gated_gps_fix_ = declare_parameter("publish_gated_gps_fix", false);
+    const auto gps_fix_in = declare_parameter<std::string>(
+      "gps_fix_input_topic", "/mavros/global_position/global");
+    const auto gps_fix_out = declare_parameter<std::string>("gps_fix_output_topic", "/gps/fix");
+    const auto gps_raw_topic = declare_parameter<std::string>(
+      "gps_raw_topic", "/mavros/gpsstatus/gps1/raw");
+    require_rtk_fixed_ = declare_parameter("require_rtk_fixed", true);
+    require_dual_antenna_yaw_ = declare_parameter("require_dual_antenna_yaw", true);
+    rtk_timeout_s_ = declare_parameter("rtk_timeout_s", 2.5);
+
     const auto origin = declare_parameter("map_to_odom_xyz", std::vector<double>(3, 0.0));
     const auto yaw = declare_parameter("map_to_odom_yaw", 0.0);
     if (origin.size() != 3 || !std::isfinite(yaw) || !std::isfinite(imu_max_age_) ||
-      imu_max_age_ <= 0.0 || !std::all_of(origin.begin(), origin.end(), [](double v) {
-        return std::isfinite(v);
-      }))
+      imu_max_age_ <= 0.0 || !std::isfinite(fcu_state_timeout_s_) || fcu_state_timeout_s_ <= 0.0 ||
+      !std::isfinite(rtk_timeout_s_) || rtk_timeout_s_ <= 0.0 ||
+      !std::all_of(origin.begin(), origin.end(), [](double v) {return std::isfinite(v);}))
     {
-      throw std::invalid_argument("Invalid map-to-odom transform or IMU age");
+      throw std::invalid_argument("Invalid map-to-odom transform, IMU age, or timeout parameter");
     }
     geometry_msgs::msg::TransformStamped map_to_odom;
     map_to_odom.header.frame_id = "map";
@@ -56,25 +87,98 @@ public:
 
     output_ = create_publisher<nav_msgs::msg::Odometry>("/odom", rclcpp::QoS(10).reliable());
     status_ = create_publisher<std_msgs::msg::String>("/usv/localization_status", 10);
+    if (publish_mapping_odom_ && !mapping_topic.empty()) {
+      mapping_output_ = create_publisher<nav_msgs::msg::Odometry>(
+        mapping_topic, rclcpp::QoS(10).reliable());
+    }
+    if (require_fcu_connected_for_mapping_) {
+      state_sub_ = create_subscription<mavros_msgs::msg::State>(
+        "/mavros/state", rclcpp::SensorDataQoS(),
+        [this](const mavros_msgs::msg::State & msg) {
+          if (msg.connected) {
+            fcu_connected_until_ = std::chrono::steady_clock::now() +
+              std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double>(fcu_state_timeout_s_));
+          } else {
+            fcu_connected_until_.reset();
+          }
+        });
+    }
+    if (publish_gated_gps_fix_ && !gps_fix_out.empty()) {
+      gps_fix_output_ = create_publisher<sensor_msgs::msg::NavSatFix>(
+        gps_fix_out, rclcpp::QoS(5).reliable());
+      gps_raw_sub_ = create_subscription<mavros_msgs::msg::GPSRAW>(
+        gps_raw_topic, rclcpp::SensorDataQoS(),
+        [this](const mavros_msgs::msg::GPSRAW & msg) {
+          if (rtkGateSatisfied(
+              msg.fix_type, msg.yaw, require_rtk_fixed_, require_dual_antenna_yaw_))
+          {
+            rtk_valid_until_ = std::chrono::steady_clock::now() +
+              std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double>(rtk_timeout_s_));
+          } else {
+            rtk_valid_until_.reset();
+          }
+        });
+      gps_fix_sub_ = create_subscription<sensor_msgs::msg::NavSatFix>(
+        gps_fix_in, rclcpp::SensorDataQoS(),
+        [this](const sensor_msgs::msg::NavSatFix & msg) {onGpsFix(msg);});
+    }
+
     input_ = create_subscription<nav_msgs::msg::Odometry>(
       input, rclcpp::SensorDataQoS(), [this](const nav_msgs::msg::Odometry & msg) {onOdom(msg);});
     if (!imu.empty()) {
       imu_input_ = create_subscription<sensor_msgs::msg::Imu>(
-        imu, rclcpp::SensorDataQoS(), [this](const sensor_msgs::msg::Imu & msg) {
-          if (!validStamp(msg.header.stamp) || !validImu(msg)) {
-            ++dropped_count_;
-            last_imu_.reset();
-          } else if (msg.header.frame_id == "imu_link" || msg.header.frame_id == "base_link") {
-            // Default URDF IMU extrinsics have zero rotation.
-            last_imu_ = msg;
-          }
-        });
+        imu, rclcpp::SensorDataQoS(), [this](const sensor_msgs::msg::Imu & msg) {onImu(msg);});
     }
     status_time_ = std::chrono::steady_clock::now();
     timer_ = create_wall_timer(1s, [this]() {publishStatus();});
   }
 
 private:
+  void onImu(const sensor_msgs::msg::Imu & msg)
+  {
+    if (!validStamp(msg.header.stamp) || !validImu(msg)) {
+      ++dropped_count_;
+      last_imu_.reset();
+      return;
+    }
+    if (msg.header.frame_id != "imu_link" && msg.header.frame_id != "base_link") {
+      return;
+    }
+    // Default URDF IMU extrinsics have zero rotation.
+    last_imu_ = msg;
+    if (publish_imu_stabilized_tf_) {
+      const int64_t ns = stampNs(msg.header.stamp);
+      if (ns > last_stabilized_stamp_ns_) {
+        const auto stabilized = stabilizedTransformFromImu(msg);
+        if (stabilized) {
+          dynamic_tf_.sendTransform(*stabilized);
+          last_stabilized_stamp_ns_ = ns;
+        }
+      }
+    }
+  }
+
+  void onGpsFix(const sensor_msgs::msg::NavSatFix & msg)
+  {
+    if (!gps_fix_output_ || !validStamp(msg.header.stamp) || !validFix(msg)) {
+      return;
+    }
+    const auto now_steady = std::chrono::steady_clock::now();
+    if ((require_rtk_fixed_ || require_dual_antenna_yaw_) &&
+      (!rtk_valid_until_ || now_steady >= *rtk_valid_until_))
+    {
+      return;
+    }
+    const int64_t ns = stampNs(msg.header.stamp);
+    if (ns <= last_fix_stamp_ns_) {
+      return;
+    }
+    last_fix_stamp_ns_ = ns;
+    gps_fix_output_->publish(msg);
+  }
+
   void onOdom(const nav_msgs::msg::Odometry & msg)
   {
     ++received_;
@@ -96,8 +200,28 @@ private:
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "Rejected invalid odometry");
       return;
     }
-    dynamic_tf_.sendTransform({result->base, result->stabilized});
+    const int64_t ns = stampNs(msg.header.stamp);
+    if (ns > last_stabilized_stamp_ns_) {
+      dynamic_tf_.sendTransform({result->base, result->stabilized});
+      last_stabilized_stamp_ns_ = ns;
+    } else {
+      dynamic_tf_.sendTransform(result->base);
+    }
     output_->publish(result->odometry);
+
+    if (mapping_output_ && ns > last_mapping_stamp_ns_) {
+      const bool connected_ok = !require_fcu_connected_for_mapping_ ||
+        (fcu_connected_until_ && std::chrono::steady_clock::now() < *fcu_connected_until_);
+      if (connected_ok) {
+        const auto mapping = buildMappingOdometry(
+          msg, mapping_odom_frame_, mapping_child_frame_);
+        if (mapping) {
+          mapping_output_->publish(*mapping);
+          last_mapping_stamp_ns_ = ns;
+        }
+      }
+    }
+
     rpy_ = result->rpy;
     latency_ = (now() - stamp).seconds();
   }
@@ -128,17 +252,37 @@ private:
   geometry_msgs::msg::Transform map_from_odom_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr input_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_input_;
+  rclcpp::Subscription<mavros_msgs::msg::State>::SharedPtr state_sub_;
+  rclcpp::Subscription<mavros_msgs::msg::GPSRAW>::SharedPtr gps_raw_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::NavSatFix>::SharedPtr gps_fix_sub_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr output_;
+  rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr mapping_output_;
+  rclcpp::Publisher<sensor_msgs::msg::NavSatFix>::SharedPtr gps_fix_output_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_;
   rclcpp::TimerBase::SharedPtr timer_;
   std::optional<sensor_msgs::msg::Imu> last_imu_;
   std::optional<double> latency_;
+  std::optional<std::chrono::steady_clock::time_point> fcu_connected_until_;
+  std::optional<std::chrono::steady_clock::time_point> rtk_valid_until_;
   std::array<double, 3> rpy_{};
   std::chrono::steady_clock::time_point status_time_;
   uint64_t received_{0};
   uint64_t dropped_count_{0};
+  int64_t last_stabilized_stamp_ns_{0};
+  int64_t last_mapping_stamp_ns_{0};
+  int64_t last_fix_stamp_ns_{0};
   bool use_imu_{false};
+  bool publish_imu_stabilized_tf_{true};
+  bool publish_mapping_odom_{true};
+  bool require_fcu_connected_for_mapping_{false};
+  bool publish_gated_gps_fix_{false};
+  bool require_rtk_fixed_{true};
+  bool require_dual_antenna_yaw_{true};
   double imu_max_age_{0.1};
+  double fcu_state_timeout_s_{3.0};
+  double rtk_timeout_s_{2.5};
+  std::string mapping_odom_frame_{"map"};
+  std::string mapping_child_frame_{"base_hull"};
 };
 }  // namespace usv_localization
 

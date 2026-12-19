@@ -1,13 +1,6 @@
-### Real-boat fused odometry, shared by Nav2 and MPC.
-# Point-LIO owns camera_init -> base_link_lio (raw IMU pose).
-# The EKF owns camera_init -> base_link -> physical sensors.
-# map_frame is an unused distinct name required by robot_localization.
-#
-# navsat anchors UTM to the raw LIO world using absolute RTK yaw. heading_to_imu
-# then rotates that yaw into camera_init for this filter. Fusing ENU yaw
-# directly here would disagree with LIO whenever the startup heading is nonzero.
-# The relay converts the raw IMU pose AND world velocity to boat-centred
-# base_link, including mounting rotation and angular-velocity lever-arm terms.
+### Real-boat optional EKF odometry (REP-105 aligned: map -> odom -> base_link).
+# Default real-boat MAVROS mode uses odom_tf_bridge_node directly.
+# Enable this EKF only when fusing Point-LIO velocity + RTK GPS without FCU odom.
 ekf_filter_node:
     ros__parameters:
         use_sim_time: false
@@ -18,9 +11,9 @@ ekf_filter_node:
         publish_acceleration: false
 
         map_frame: map
-        odom_frame: camera_init
+        odom_frame: odom
         base_link_frame: base_link
-        world_frame: camera_init
+        world_frame: odom
 
         # --- Point-LIO: velocity + yaw -------------------------------------
         # Velocity (not pose deltas) is the whole point: Point-LIO publishes at

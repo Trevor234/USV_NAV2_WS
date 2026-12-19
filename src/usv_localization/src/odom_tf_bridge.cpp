@@ -131,4 +131,69 @@ std::optional<OdomUpdate> convertOdometry(
   }
   return out;
 }
+
+std::optional<geometry_msgs::msg::TransformStamped> stabilizedTransformFromImu(
+  const sensor_msgs::msg::Imu & imu)
+{
+  if (!validImu(imu) || imu.orientation_covariance[0] == -1.0) {
+    return std::nullopt;
+  }
+  const auto q = normalized(imu.orientation);
+  if (!q) {
+    return std::nullopt;
+  }
+  const auto angles = rpy(*q);
+  tf2::Quaternion level;
+  level.setRPY(0.0, 0.0, angles[2]);
+  geometry_msgs::msg::TransformStamped stabilized;
+  stabilized.header.stamp = imu.header.stamp;
+  stabilized.header.frame_id = "base_link";
+  stabilized.child_frame_id = "base_stabilized";
+  tf2::convert(q->inverse() * level, stabilized.transform.rotation);
+  return stabilized;
+}
+
+std::optional<nav_msgs::msg::Odometry> buildMappingOdometry(
+  const nav_msgs::msg::Odometry & input, const std::string & frame_id,
+  const std::string & child_frame_id)
+{
+  const auto & pose = input.pose.pose;
+  const auto & twist = input.twist.twist;
+  const auto q = normalized(pose.orientation);
+  if (input.header.frame_id != "map" || input.child_frame_id != "base_link" ||
+    frame_id.empty() || child_frame_id.empty() || !q ||
+    !finiteVector(pose.position) || !finiteVector(twist.linear) ||
+    !finiteVector(twist.angular) || !finiteCovariance(input.pose.covariance) ||
+    !finiteCovariance(input.twist.covariance))
+  {
+    return std::nullopt;
+  }
+  nav_msgs::msg::Odometry out = input;
+  out.header.frame_id = frame_id;
+  out.child_frame_id = child_frame_id;
+  out.pose.pose.orientation = tf2::toMsg(*q);
+  return out;
+}
+
+bool validFix(const sensor_msgs::msg::NavSatFix & fix)
+{
+  return (fix.header.frame_id == "base_link" || fix.header.frame_id == "gnss_link") &&
+         fix.status.status >= 0 &&
+         std::isfinite(fix.latitude) && fix.latitude >= -90.0 && fix.latitude <= 90.0 &&
+         std::isfinite(fix.longitude) && fix.longitude >= -180.0 && fix.longitude <= 180.0 &&
+         std::isfinite(fix.altitude) &&
+         finiteCovariance(fix.position_covariance);
+}
+
+bool rtkGateSatisfied(
+  uint8_t fix_type, uint16_t yaw_cdeg, bool require_rtk_fixed, bool require_dual_antenna_yaw)
+{
+  if (require_rtk_fixed && fix_type != 6U) {
+    return false;
+  }
+  if (require_dual_antenna_yaw && (yaw_cdeg == 0U || yaw_cdeg > 36000U)) {
+    return false;
+  }
+  return true;
+}
 }  // namespace usv_localization

@@ -1,0 +1,3 @@
+# Archived optional NMEA serial GPS debug package.
+# Real USV localization uses MAVROS + usv_localization/odom_tf_bridge_node +
+# usv_fcu_bridge/ntrip_rtcm_node (nmea_navsat_driver is not required on edge).

@@ -1,9 +1,7 @@
-"""Start the fused camera_init -> base_link odometry filter.
+"""Start the optional fused odom -> base_link EKF odometry filter (REP-105).
 
-Point-LIO publishes a separate camera_init -> base_link_lio branch. Its relay
-supplies boat-centre pose and body velocity; heading_to_imu supplies RTK yaw rotated into
-camera_init after navsat establishes the datum. The EKF can start on LIO motion
-while navsat is initializing. Both Nav2 and MPC consume /odometry/filtered.
+Default real-boat MAVROS mode uses odom_tf_bridge_node directly. Use this launch
+only when running the standalone Point-LIO + RTK EKF fusion path.
 """
 
 import os
@@ -25,7 +23,10 @@ def generate_launch_description():
         description='Use /clock; keep false for the real boat')
     publish_tf = DeclareLaunchArgument(
         'publish_tf', default_value='true',
-        description='Make the EKF the owner of camera_init -> base_link')
+        description='Make the EKF the owner of odom -> base_link')
+    odom_frame = DeclareLaunchArgument(
+        'odom_frame', default_value='odom',
+        description='Odometry and world frame published by the EKF')
 
     ekf = Node(
         package='robot_localization',
@@ -38,8 +39,10 @@ def generate_launch_description():
                 'use_sim_time': LaunchConfiguration('use_sim_time'),
                 'publish_tf': ParameterValue(
                     LaunchConfiguration('publish_tf'), value_type=bool),
+                'odom_frame': LaunchConfiguration('odom_frame'),
+                'world_frame': LaunchConfiguration('odom_frame'),
             },
         ],
     )
 
-    return LaunchDescription([use_sim_time, publish_tf, ekf])
+    return LaunchDescription([use_sim_time, publish_tf, odom_frame, ekf])

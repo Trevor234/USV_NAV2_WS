@@ -1,4 +1,4 @@
-### navsat_transform_node: GPS fix -> odometry in the odom (== camera_init) frame
+### navsat_transform_node: GPS fix -> odometry & utm -> map TF (REP-105 ENU)
 navsat_transform_node:
     ros__parameters:
         use_sim_time: false
@@ -10,19 +10,19 @@ navsat_transform_node:
         magnetic_declination_radians: 0.0
 
         zero_altitude: true
-        # The real MAVROS launch sets this true for FCU yaw. The bench
-        # supplies /gps/heading_imu and retains the standalone default.
+        # Real MAVROS mode sets this true for FCU yaw. Bench callers may supply
+        # /gps/heading_imu and keep the standalone default false.
         use_odometry_yaw: false
         wait_for_datum: false        # datum = first GPS fix
         publish_filtered_gps: false
-        # Jazzy robot_localization parameter: publish utm -> camera_init.
-        # The geodetic goal/path nodes use this TF as their metric bridge.
+        # Jazzy robot_localization parameter: publish utm -> map.
+        # Geodetic goal/shore nodes use this TF as their metric bridge.
         broadcast_cartesian_transform: true
         broadcast_cartesian_transform_as_parent_frame: true
 
         # Both the FCU fix and odometry already refer to base_link.
-        map_frame: camera_init
-        odom_frame: camera_init
+        map_frame: map
+        odom_frame: odom
         base_link_frame: base_link
-        world_frame: camera_init
+        world_frame: map
         transform_timeout: 0.1

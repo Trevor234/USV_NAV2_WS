@@ -29,8 +29,11 @@ def generate_launch_description():
         'imu_topic', default_value='/unilidar/imu',
         description='Unitree L1 IMU topic')
     odometry_topic = DeclareLaunchArgument(
-        'odometry_topic', default_value='/aft_mapped_to_init',
+        'odometry_topic', default_value='/odom',
         description='Local odometry topic used to establish the geographic transform')
+    world_frame = DeclareLaunchArgument(
+        'world_frame', default_value='map',
+        description='Target ENU frame anchored to utm by navsat_transform_node')
     navsat_imu_topic = DeclareLaunchArgument(
         'navsat_imu_topic', default_value='/gps/heading_imu',
         description='IMU topic consumed by navsat_transform; '
@@ -84,6 +87,8 @@ def generate_launch_description():
             navsat_params,
             {
                 'use_sim_time': LaunchConfiguration('use_sim_time'),
+                'map_frame': LaunchConfiguration('world_frame'),
+                'world_frame': LaunchConfiguration('world_frame'),
                 'use_odometry_yaw': ParameterValue(
                     LaunchConfiguration('use_odometry_yaw'), value_type=bool),
             },
@@ -96,7 +101,7 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
-        use_sim_time, gps_topic, imu_topic, odometry_topic,
+        use_sim_time, gps_topic, imu_topic, odometry_topic, world_frame,
         navsat_imu_topic, use_rtk_heading, heading_topic, heading_imu_topic,
         heading_timeout_s, heading_body_frame, use_odometry_yaw, heading_imu, navsat,
     ])
