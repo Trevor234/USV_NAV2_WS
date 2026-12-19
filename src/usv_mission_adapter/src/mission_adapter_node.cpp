@@ -153,6 +153,7 @@ public:
     tf_listener_(tf_buffer_),
     start_time_(Clock::now())
   {
+    allow_spin_ = declare_parameter("allow_spin", true);
     ExecutorConfig cfg;
     cfg.skip_home = declare_parameter("skip_home", true);
 
@@ -296,7 +297,7 @@ public:
       [this](const nav_msgs::msg::Odometry & msg) {onOdometry(msg);});
 
     bridge_status_sub_ = create_subscription<std_msgs::msg::String>(
-      "/usv/fcu_bridge/status", rclcpp::QoS(1).transient_local(),
+      "/usv/fcu_bridge/status", rclcpp::QoS(1),
       [this](const std_msgs::msg::String & msg) {onBridgeStatus(msg);});
 
     fcu_state_sub_ = create_subscription<mavros_msgs::msg::State>(
@@ -517,6 +518,14 @@ private:
         }
       }
     }
+    // The local MPC reports a single standby_reason instead of reasons[].
+    // A missing path is expected between legs and must not pause the mission.
+    if (doc.contains("standby_reason") && doc["standby_reason"].is_string()) {
+      const auto reason = doc["standby_reason"].get<std::string>();
+      hard_pause = hard_pause || reason == "disarmed" || reason == "state_timeout" ||
+        reason == "no_state" || reason.rfind("wrong_mode(", 0) == 0;
+      reasons.push_back(reason);
+    }
     executor_->onFcuBridgeState(state, hard_pause);
 
     SafetySample safety;
@@ -530,7 +539,16 @@ private:
 
   std::string handleJsonPayload(const std::string & payload, bool & accepted_out)
   {
-    const auto parsed = parseMissionJson(payload, validation_config_, origin_);
+    auto parsed = parseMissionJson(payload, validation_config_, origin_);
+    if (parsed.ok && parsed.plan && !allow_spin_) {
+      for (size_t i = 0; i < parsed.plan->waypoints.size(); ++i) {
+        if (parsed.plan->waypoints[i].mode == WaypointMode::HeadingHold) {
+          parsed.ok = false;
+          parsed.errors.push_back({static_cast<int>(i), "mode",
+            "heading_hold requires a Spin server, disabled on this boat"});
+        }
+      }
+    }
     if (parsed.type == EnvelopeType::Ping && parsed.ok) {
       accepted_out = true;
       return buildPongJson(parsed.seq);
@@ -1037,6 +1055,7 @@ private:
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
   Clock::time_point start_time_;
+  bool allow_spin_{true};
   std::string mission_source_;
   ValidationConfig validation_config_;
   std::optional<GeoPoint> origin_;

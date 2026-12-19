@@ -113,6 +113,8 @@ public:
       throw std::invalid_argument("FCU bridge requires report-only safety and operator arming/mode");
     }
 
+    odom_frame_ = declare_parameter<std::string>("odom_frame", "odom");
+    fence_frame_ = declare_parameter<std::string>("fence_frame", "map");
     SafetyConfig config;
     const auto legacy_cmd_timeout = vrx_ ? declare_parameter("cmd_timeout", 0.3) : 0.5;
     const auto legacy_odom_timeout = vrx_ ? declare_parameter("odom_timeout", 1.0) : 1.0;
@@ -295,7 +297,7 @@ private:
     const auto finite_covariance = [](const auto & entries) {
         return std::all_of(entries.begin(), entries.end(), [](double v) {return std::isfinite(v);});
       };
-    inputs_.odom_valid = msg.header.frame_id == "odom" && msg.child_frame_id == "base_link" &&
+    inputs_.odom_valid = msg.header.frame_id == odom_frame_ && msg.child_frame_id == "base_link" &&
       odom_time_.source_ns > 0 && finite(pose.position) && finite(pose.orientation) &&
       std::isfinite(pose.orientation.w) && finite(twist.linear) && finite(twist.angular) &&
       finite_covariance(msg.pose.covariance) && finite_covariance(msg.twist.covariance);
@@ -306,7 +308,7 @@ private:
     point.header = msg.header;
     point.point = pose.position;
     try {
-      const auto map_point = tf_buffer_.transform(point, "map");
+      const auto map_point = tf_buffer_.transform(point, fence_frame_);
       inputs_.x = map_point.point.x;
       inputs_.y = map_point.point.y;
     } catch (const tf2::TransformException &) {
@@ -414,7 +416,7 @@ private:
   SafetyInputs inputs_;
   SafetyReport report_;
   SampleTime state_time_, odom_time_, cmd_time_, battery_time_, hold_time_;
-  std::string fcu_mode_;
+  std::string fcu_mode_, odom_frame_, fence_frame_;
   Thrust thrust_demand_;
   Velocity velocity_demand_;
   geometry_msgs::msg::TwistStamped guided_;

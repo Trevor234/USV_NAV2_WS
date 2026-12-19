@@ -31,10 +31,20 @@ MAVROS_TOPICS = {
     '/mavros/statustext/recv', '/mavros/esc_telemetry',
 }
 LIGHT_EXCLUDE = {
+    '/usv/mapping/map', '/usv/mapping/path', '/usv/mapping/cloud',
+    '/unilidar/cloud', '/cloud_registered', '/usv/safety_cloud', '/usv/raw_obstacle_cloud',
     '/lidar/points', '/local_costmap/costmap', '/local_costmap/costmap_updates',
     '/global_costmap/costmap', '/global_costmap/costmap_updates',
+    '/global_costmap/costmap_raw', '/global_costmap/costmap_raw_updates',
+    '/local_costmap/obstacle_layer', '/local_costmap/obstacle_layer_raw',
+    '/local_costmap/obstacle_layer_raw_updates', '/global_costmap/inflation_layer_updates',
 }
 LIGHT_TOPICS = MAVROS_TOPICS | {
+    '/usv/mapping/status', '/usv/mapping/pose', '/odometry/fcu_3d',
+    '/usv/shore_map', '/usv/shore_status',
+    '/gps/status', '/usv/goal_status', '/usv/plan_execution',
+    '/odometry/filtered', '/gps/fix', '/point_lio/tracking_status', '/unilidar/imu',
+    '/mission/route', '/path/reference_profile', '/mpc/status', '/usv/rolling/checked',
     '/tf', '/tf_static', '/odom', '/robot_description', '/usv/localization_status',
     '/usv/ntrip_status',
     '/lidar/imu', '/usv/lidar_status', '/perception/obstacles_cloud', '/perception/scan',

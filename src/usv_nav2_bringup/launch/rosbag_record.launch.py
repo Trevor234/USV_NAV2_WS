@@ -163,7 +163,8 @@ def configure(context):
     return [
         LogInfo(msg=f'[rosbag] Recording to {uri} (profile={profile_name}, storage_id={storage}, '
                     f'split size={size_limit}, split duration={time_limit})'),
-        Node(package='rosbag2_transport', executable='recorder', name=defaults['node_name'],
+        Node(package='rosbag2_transport', executable='recorder',
+             name=setting('rosbag_node_name', 'node_name'),
              output='screen', parameters=[parameters]),
     ]
 
@@ -176,6 +177,7 @@ def generate_launch_description():
         DeclareLaunchArgument('rosbag_dir', default_value=''),
         DeclareLaunchArgument('rosbag_prefix', default_value='usv_nav2'),
         DeclareLaunchArgument('rosbag_name', default_value=''),
+        DeclareLaunchArgument('rosbag_node_name', default_value=''),
         DeclareLaunchArgument('rosbag_profile', default_value='full', choices=['full', 'light', 'all']),
         DeclareLaunchArgument('rosbag_storage', default_value='', choices=['', *STORAGE_IDS],
                               description='Empty uses rosbag_record.yaml (shipped default mcap)'),
