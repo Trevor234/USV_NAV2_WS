@@ -20,7 +20,7 @@ EXPECTED = {
     # usv_params.yaml
     "vehicle": {
         "mass": 14.2, "Iz": 2.13, "xg": 0.12, "d_thruster": 0.25,
-        "length": 1.2, "beam": 0.6, "draft": 0.10, "height": 0.30,
+        "length": 1.21, "beam": 0.62, "draft": 0.10, "height": 0.30,
     },
     "hydrodynamics": {
         "Xu_dot": -2.0, "Yv_dot": -8.0, "Yr_dot": 0.0,
@@ -75,8 +75,8 @@ EXPECTED = {
     },
     # Hull dimensions and the base_link convention in vrx_model.py / vrx_model.yaml
     "footprint": {
-        "frame_id": "base_link", "circumscribed_radius": 0.671,
-        "polygon": [[0.60, 0.30], [0.60, -0.30], [-0.60, -0.30], [-0.60, 0.30]],
+        "frame_id": "base_link", "circumscribed_radius": 0.680,
+        "polygon": [[0.605, 0.31], [0.605, -0.31], [-0.605, -0.31], [-0.605, 0.31]],
     },
     # safety_params.yaml (7S LiPo thresholds: 25.2 V low / 24.5 V critical)
     "safety": {
@@ -100,15 +100,20 @@ EXPECTED = {
     },
 }
 
-EDGE_PACKAGES = (
-    "usv_description",
-    "usv_localization",
-    "usv_perception",
-    "usv_mppi_cuda",
-    "usv_nav2_bringup",
-    "usv_fcu_bridge",
-    "usv_mission_adapter",
-)
+EDGE_PACKAGE_DIRS = {
+    "usv_description": ("usv_description", "ament_cmake"),
+    "usv_localization": ("usv_localization", "ament_cmake"),
+    "usv_perception": ("usv_perception", "ament_cmake"),
+    "usv_cloud_filter": ("usv_cloud_filter", "ament_cmake"),
+    "point_lio": ("point_lio_ros2", "ament_cmake"),
+    "usv_mppi_cuda": ("usv_mppi_cuda", "ament_cmake"),
+    "usv_fcu_bridge": ("usv_fcu_bridge", "ament_cmake"),
+    "usv_mission_adapter": ("usv_mission_adapter", "ament_cmake"),
+    "usv_navigation": ("usv_navigation", "ament_python"),
+    "my_mapping_launcher": ("my_mapping_launcher", "ament_cmake"),
+    "usv_nav2_bringup": ("usv_nav2_bringup", "ament_cmake"),
+}
+EDGE_PACKAGES = tuple(EDGE_PACKAGE_DIRS)
 SIM_PACKAGE = "usv_sim_bringup"
 SIM_DEPENDENCY = re.compile(
     r"gazebo|ignition|sdformat|vrx|usv_sim_bringup"
@@ -195,8 +200,8 @@ def test_footprint_geometry(params):
     length, beam = hull["length"], hull["beam"]
     assert (min(xs), max(xs)) == (-length / 2.0, length / 2.0)
     assert (min(ys), max(ys)) == (-beam / 2.0, beam / 2.0)
-    assert max(xs) - min(xs) == length == 1.2
-    assert max(ys) - min(ys) == beam == 0.6
+    assert max(xs) - min(xs) == pytest.approx(length) and length == 1.21
+    assert max(ys) - min(ys) == pytest.approx(beam) and beam == 0.62
     assert (sum(xs), sum(ys)) == (0.0, 0.0)
     assert min(xs) < hull["xg"] == 0.12 < max(xs)
     assert min(ys) < 0.0 < max(ys)
@@ -239,26 +244,30 @@ def test_stamped_cmd_vel_on_each_nav2_node(params):
     assert params["mavros_contract"]["command_frame_id"] == params["footprint"]["frame_id"]
 
 
-def test_workspace_contains_eight_ament_cmake_packages():
+def test_workspace_contains_expected_active_packages():
     manifests = {
         ElementTree.parse(path).getroot().findtext("name"): path.parent.name
         for path in SRC_DIR.glob("*/package.xml")
+        if not (path.parent / "COLCON_IGNORE").exists()
     }
-    expected_packages = (
-        EDGE_PACKAGES
-        if (SRC_DIR.parent / ".source-head").is_file() and not (SRC_DIR / SIM_PACKAGE).exists()
-        else (*EDGE_PACKAGES, SIM_PACKAGE)
-    )
-    assert manifests == {name: name for name in expected_packages}
-    for name in manifests:
-        root = ElementTree.parse(SRC_DIR / name / "package.xml").getroot()
+    expected = {name: directory for name, (directory, _) in EDGE_PACKAGE_DIRS.items()}
+    if not ((SRC_DIR.parent / ".source-head").is_file() and not (SRC_DIR / SIM_PACKAGE).exists()):
+        expected[SIM_PACKAGE] = SIM_PACKAGE
+    assert manifests == expected
+    expected_build_types = {
+        name: build_type for name, (_, build_type) in EDGE_PACKAGE_DIRS.items()
+    }
+    expected_build_types[SIM_PACKAGE] = "ament_cmake"
+    for name, directory in manifests.items():
+        root = ElementTree.parse(SRC_DIR / directory / "package.xml").getroot()
         assert root.attrib["format"] == "3", name
-        assert root.findtext("export/build_type") == "ament_cmake", name
+        assert root.findtext("export/build_type") == expected_build_types[name], name
 
 
 @pytest.mark.parametrize("package", EDGE_PACKAGES)
 def test_edge_package_has_no_simulation_dependencies(package):
-    root = ElementTree.parse(SRC_DIR / package / "package.xml").getroot()
+    directory, _ = EDGE_PACKAGE_DIRS[package]
+    root = ElementTree.parse(SRC_DIR / directory / "package.xml").getroot()
     dependencies = {
         element.text.strip()
         for element in root

@@ -1,0 +1,22 @@
+boat_mapper:
+  ros__parameters:
+    # Unified REP-105 / Unitree L1 defaults matching usv_localization + usv_perception.
+    raw_cloud_topic: "/lidar/points"
+    lidar_frame: "lidar_link"
+    imu_frame: "lidar_imu_link"
+    world_frame: "map"
+    fcu_child_frame: "base_hull"
+    # Join Point-LIO's end-stamped odometry and cloud to one physical L1 scan.
+    join_wait_s: 0.25
+    pose_gap_s: 0.25
+    # Re-anchor a new LIO segment after a fallback. Do not silently merge an
+    # FCU local-origin reset into the previous map.
+    max_fcu_step_m: 2.0
+    max_fcu_turn_deg: 45.0
+    max_lio_error_m: 0.8
+    max_lio_error_deg: 5.0
+    rejoin_frames: 3
+    voxel_size_m: 0.15
+    max_voxels: 400000
+    max_path_poses: 12000
+    save_directory: ~/.ros/usv_maps

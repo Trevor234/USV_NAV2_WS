@@ -8,8 +8,8 @@ vehicle:
   Iz: 2.13             # kg·m²，绕 base_link 原点的艏摇惯量
   xg: 0.12             # m，质心在 base_link 的 +x 方向，y=z=0
   d_thruster: 0.25     # m，半推进器间距，全间距 0.50 m
-  length: 1.2          # m，总长
-  beam: 0.6            # m，总宽
+  length: 1.21         # m，总长（2026-11-16 实测）
+  beam: 0.62           # m，总宽（2026-11-16 实测）
   draft: 0.10          # m，吃水
   height: 0.30         # m，水面以上的干舷高度
 
@@ -122,8 +122,8 @@ cruise_safe_limits:
 # 用实船 length/beam 生成矩形包络。原点为船体几何包络中心，质心在 (+0.12, 0, 0)。
 footprint:
   frame_id: base_link
-  polygon: [[0.60, 0.30], [0.60, -0.30], [-0.60, -0.30], [-0.60, 0.30]]  # m，顺时针
-  circumscribed_radius: 0.671  # m，sqrt(0.60² + 0.30²) ≈ 0.670820393，向上保留毫米
+  polygon: [[0.605, 0.31], [0.605, -0.31], [-0.605, -0.31], [-0.605, 0.31]]  # m，顺时针
+  circumscribed_radius: 0.680  # m，sqrt(0.605² + 0.31²) ≈ 0.67980，向上保留毫米
 
 # safety_params.yaml -> 实船安全默认值。report 报告故障，需人工处置。
 # 电源系统：7S LiPo/三元锂（实测满电 ~29.0 V，亏电 ~24.8 V），取消外置 WeAct 电流计，

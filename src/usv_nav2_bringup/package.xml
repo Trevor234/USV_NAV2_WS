@@ -15,6 +15,9 @@
   <exec_depend>usv_mppi_cuda</exec_depend>
   <exec_depend>usv_fcu_bridge</exec_depend>
   <exec_depend>usv_mission_adapter</exec_depend>
+  <exec_depend>usv_cloud_filter</exec_depend>
+  <exec_depend>usv_navigation</exec_depend>
+  <exec_depend>my_mapping_launcher</exec_depend>
   <exec_depend>nav2_controller</exec_depend>
   <exec_depend>nav2_behaviors</exec_depend>
   <depend>rclcpp</depend>

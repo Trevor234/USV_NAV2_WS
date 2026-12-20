@@ -1,8 +1,9 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="usv">
   <xacro:arg name="vehicle_params" default="$(find usv_nav2_bringup)/config/usv_vehicle_params.yaml"/>
-  <xacro:arg name="lidar_xyz" default="0.0 -0.10 0.76"/>
+  <xacro:arg name="lidar_xyz" default="0.0 -0.10 -0.00667"/>
   <xacro:arg name="lidar_rpy" default="0.0 0.0 0.7853981634"/>
+  <xacro:arg name="boat_bottom_z" default="-0.86667"/>
   <xacro:arg name="lidar_imu_in_lidar_xyz" default="-0.007698 -0.014655 0.00667"/>
   <xacro:arg name="lidar_imu_in_lidar_rpy" default="0.0 0.0 0.0"/>
   <xacro:property name="params_file" value="$(arg vehicle_params)"/>
@@ -35,7 +36,8 @@
       <origin xyz="${xyz}" rpy="${rpy}"/>
     </joint>
   </xacro:macro>
-  <xacro:fixed_mount child="boat_bottom" xyz="0.0 0.0 ${-hull.draft}"/>
+  <xacro:fixed_mount child="base_hull" xyz="0.0 0.0 0.0"/>
+  <xacro:fixed_mount child="boat_bottom" xyz="0.0 0.0 $(arg boat_bottom_z)"/>
   <xacro:fixed_mount child="imu_link" xyz="0.0 0.0 0.10"/>
   <xacro:fixed_mount child="gnss_link" xyz="0.024 0.0 0.58"/>
   <xacro:fixed_mount child="lidar_link" xyz="$(arg lidar_xyz)" rpy="$(arg lidar_rpy)"/>

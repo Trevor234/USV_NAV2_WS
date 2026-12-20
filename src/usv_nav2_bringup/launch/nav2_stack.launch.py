@@ -37,6 +37,10 @@ def configure(context):
     vehicle_path = LaunchConfiguration('vehicle_params').perform(context)
     params_file = LaunchConfiguration('params_file').perform(context)
     collision_monitor = LaunchConfiguration('enable_collision_monitor').perform(context) == 'true'
+    enable_shore_map = LaunchConfiguration('enable_shore_map').perform(context) == 'true'
+    enable_dynamic_tracker = (
+        LaunchConfiguration('enable_dynamic_tracker').perform(context) == 'true'
+    )
     sim_time = LaunchConfiguration('use_sim_time').perform(context) == 'true'
     planner = LaunchConfiguration('planner_id').perform(context)
     controller = LaunchConfiguration('controller_id').perform(context)
@@ -101,6 +105,12 @@ def configure(context):
         node_params['use_sim_time'] = sim_time
         if not collision_monitor and 'obstacle_layer' in node_params:
             node_params['obstacle_layer']['enabled'] = False
+    if enable_dynamic_tracker:
+        from usv_navigation.shore_config import enable_forecast_layer
+        enable_forecast_layer(params)
+    if enable_shore_map:
+        from usv_navigation.shore_config import enable_shore_layer
+        enable_shore_layer(params, global_frame='map')
     nodes = dict(NAV2_NODES)
     if not collision_monitor:
         nodes.pop('collision_monitor')
@@ -164,6 +174,10 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('enable_collision_monitor', default_value='true',
                               choices=['true', 'false']),
+        DeclareLaunchArgument('enable_shore_map', default_value='false',
+                              choices=['false', 'true']),
+        DeclareLaunchArgument('enable_dynamic_tracker', default_value='false',
+                              choices=['false', 'true']),
         DeclareLaunchArgument('vehicle_params', default_value=''),
         DeclareLaunchArgument('params_file', default_value=''),
         DeclareLaunchArgument('planner_id', default_value='HybridAStar',
