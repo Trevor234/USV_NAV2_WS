@@ -1,7 +1,7 @@
 # rosbridge WebSocket 服务（船上）—— 供公网隧道转发
 #
 # 部署：
-#   cp deploy/usv-rosbridge.service ~/.config/systemd/user/
+#   cp scripts/deploy/rosbridge_monitor/usv-rosbridge.service ~/.config/systemd/user/
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now usv-rosbridge
 #
@@ -25,7 +25,7 @@ Type=simple
 # 但话题里可能有本工作空间的类型，两者都要 source。
 ExecStart=/bin/bash -lc '\
   source /opt/ros/jazzy/setup.bash && \
-  source %h/lidar_project/install/setup.bash 2>/dev/null; \
+  source %h/usv_nav2_ws/install/setup.bash 2>/dev/null; \
   exec ros2 run rosbridge_server rosbridge_websocket \
     --ros-args -p address:=127.0.0.1 -p port:=9090'
 

@@ -6,9 +6,9 @@
 # 部署：
 #   1. 先生成密钥并传到服务器（只需一次）：
 #        ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519
-#        ssh-copy-id -i ~/.ssh/id_ed25519.pub 你的用户名@64.83.14.193
+#        ssh-copy-id -i ~/.ssh/id_ed25519.pub <YOUR_SSH_USER>@<YOUR_SERVER_IP>
 #   2. 拷贝到 ~/.config/systemd/user/usv-tunnel.service
-#   3. 把下面的 你的用户名 改掉
+#   3. 把下面的 <YOUR_SSH_USER>@<YOUR_SERVER_IP> 改为实际公网服务器地址
 #   4. 启用：
 #        systemctl --user daemon-reload
 #        systemctl --user enable --now usv-tunnel
@@ -51,7 +51,7 @@ ExecStart=/usr/bin/ssh -NT \
     -o StrictHostKeyChecking=accept-new \
     -i %h/.ssh/id_ed25519 \
     -R 127.0.0.1:9090:127.0.0.1:9090 \
-    你的用户名@64.83.14.193
+    <YOUR_SSH_USER>@<YOUR_SERVER_IP>
 
 Restart=always
 RestartSec=10
