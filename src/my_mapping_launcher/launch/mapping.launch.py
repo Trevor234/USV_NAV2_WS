@@ -1,4 +1,5 @@
-"""Standalone real-boat 3D mapping launch (Point-LIO + BoatMapper).
+"""
+Standalone real-boat 3D mapping launch (Point-LIO + BoatMapper).
 
 Consumes the unified REP-105 FCU odometry (/odometry/fcu_3d in map -> base_hull)
 and unified Unitree L1 driver (/lidar/points, /lidar/imu in lidar_link / lidar_imu_link).
