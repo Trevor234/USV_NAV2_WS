@@ -44,7 +44,10 @@ git -C "$workspace" ls-files -z --cached -- src ':(exclude)src/usv_sim_bringup' 
     tar -C "$release" -xf -
 mkdir -p -- "$release/scripts" "$release/docs"
 cp -- "$workspace/scripts/bench_mppi_cuda.sh" "$workspace/scripts/bench_orin.py" \
-    "$workspace/scripts/orin_preflight.sh" "$workspace/scripts/gcs_ws_mission.py" "$release/scripts/"
+    "$workspace/scripts/orin_preflight.sh" "$workspace/scripts/gcs_ws_mission.py" \
+    "$workspace/scripts/field_startup_check.sh" "$workspace/scripts/field_small_lake_test.sh" \
+    "$workspace/scripts/field_large_lake_test.sh" "$workspace/scripts/field_trial_runner.py" \
+    "$release/scripts/"
 printf '%s\n' "$revision" > "$release/.source-head"
 
 (
@@ -59,11 +62,10 @@ printf '%s\n' "$revision" > "$release/.source-head"
     colcon build --executor sequential --packages-ignore usv_sim_bringup \
         --cmake-args -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=87 \
         -DCMAKE_CUDA_COMPILER="$nvcc" -DPython3_EXECUTABLE=/usr/bin/python3
-    colcon test --packages-ignore usv_sim_bringup --return-code-on-test-failure
-    colcon test-result --verbose
-
     # shellcheck disable=SC1091
     source ./install/local_setup.bash
+    colcon test --packages-ignore usv_sim_bringup --return-code-on-test-failure
+    colcon test-result --verbose
     find install -type f -print0 > log/installed-files.list0
     elf_count=0
     while IFS= read -r -d '' installed; do

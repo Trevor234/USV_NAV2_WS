@@ -407,3 +407,21 @@ def test_lake_scripts_default_to_expected_trial_profiles():
         assert f'TRIAL_PROFILE="{profile}"' in content, script_name
         assert '"trial_profile:=${TRIAL_PROFILE}"' in content, script_name
         assert '--trial-profile)' in content, script_name
+
+
+def test_deploy_orin_packages_field_trial_scripts_and_sources_install_before_test():
+    deploy_script = SCRIPTS_DIR / 'deploy' / 'deploy_orin.sh'
+    if not deploy_script.is_file():
+        pytest.skip('deploy_orin.sh is absent in release snapshot')
+    res = subprocess.run(['bash', '-n', str(deploy_script)], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+    content = deploy_script.read_text(encoding='utf-8')
+    for required in (
+        'field_startup_check.sh',
+        'field_small_lake_test.sh',
+        'field_large_lake_test.sh',
+        'field_trial_runner.py',
+    ):
+        assert required in content, f'deploy_orin.sh missing {required}'
+    assert content.index('source ./install/local_setup.bash') < content.index('colcon test ')
+
