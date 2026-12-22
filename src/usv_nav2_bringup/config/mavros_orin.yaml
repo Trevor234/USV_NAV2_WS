@@ -13,7 +13,7 @@
     component_id: 191
     target_system_id: 1
     target_component_id: 1
-    plugin_denylist: ["sys_time"]
+    plugin_denylist: ["sys_time", "param"]
     base_link_frame_id: base_link
     odom_frame_id: odom
     map_frame_id: map

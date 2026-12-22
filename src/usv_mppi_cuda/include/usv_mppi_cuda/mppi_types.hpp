@@ -28,7 +28,7 @@ struct LagParameters
   float max_override_speed{0.0f};
   float ax_min{-1.3f}, ax_max{1.3f}, az_max{1.25f};
   float ax_min_cmd{-0.65f}, ax_max_cmd{0.6f}, az_max_cmd{0.7f};
-  float tau_u{0.8f}, tau_r{1.78f};
+  float tau_u{0.8f}, tau_r{0.40f};
 };
 
 struct FossenParameters
@@ -51,6 +51,13 @@ struct Settings
   float model_dt{0.1f}, control_dt{0.05f}, temperature{0.3f}, noise_corr_rho{0.6f};
   Control noise_std{0.25f, 0.28f};
   float cruise_speed{0.6f}, lookahead{1.6f}, approach_distance{2.5f};
+  float lookahead_time{1.8f}, min_lookahead{1.6f}, max_lookahead{4.0f};
+  float min_approach_speed{0.25f}, approach_stop_distance{0.5f};
+  float path_align_huber_delta{1.0f};
+  float sideslip_coeff{0.35f};
+  bool curvature_speed_limit_enabled{true};
+  float lat_accel_max{0.38f}, curvature_wz_margin{0.80f}, min_curvature_speed{0.50f};
+  float curvature_decel_mps2{0.30f}, curvature_react_time_s{0.75f};
   float half_length{0.60f}, half_beam{0.30f};
   float costmap_weight{2.5f}, path_align_weight{8.0f}, path_follow_weight{5.0f};
   float path_angle_weight{2.5f}, goal_weight{4.0f}, goal_angle_weight{2.0f};
@@ -61,13 +68,14 @@ struct Settings
 struct ReferencePoint
 {
   float x{}, y{}, s{};
-  float dx{}, dy{}, inverse_length_sq{}, heading{};
+  float dx{}, dy{}, inverse_length_sq{}, heading{}, kappa{};
 };
 
 struct ReferencePath
 {
   ReferencePoint points[max_path_points]{};
   int size{};
+  float total_remaining_s{};
   State goal;
 };
 
@@ -85,6 +93,8 @@ struct Problem
   CostmapView map;
   float speed_limit{1.e6f};
   bool speed_limit_override{false};
+  bool ignore_goal_angle{false};
+  float curvature_speed_cap{1.e6f};
 };
 
 struct SampleScore
@@ -99,6 +109,8 @@ struct Solution
   State next;
   double min_cost{};
   double collision_ratio{};
+  double ess{};
+  float curvature_speed_cap{1.e6f};
   bool valid{};
 };
 

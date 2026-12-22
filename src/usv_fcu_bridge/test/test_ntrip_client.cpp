@@ -300,5 +300,15 @@ TEST(NtripClientTest, HttpChunkedDecoderDecodesSplitChunks)
   EXPECT_EQ(frames[0].bytes, frame);
 }
 
+TEST(NtripClientTest, EffectiveRtcmTimeoutRelaxedBeforeGnssFix)
+{
+  EXPECT_DOUBLE_EQ(effectiveRtcmTimeoutS(15.0, 120.0, true), 120.0);
+  EXPECT_DOUBLE_EQ(effectiveRtcmTimeoutS(15.0, 120.0, false), 15.0);
+  // Never shrinks below rtcm_timeout_s even if misconfigured.
+  EXPECT_DOUBLE_EQ(effectiveRtcmTimeoutS(15.0, 5.0, true), 15.0);
+  EXPECT_DOUBLE_EQ(
+    effectiveRtcmTimeoutS(15.0, std::numeric_limits<double>::quiet_NaN(), true), 15.0);
+}
+
 }  // namespace
 }  // namespace usv_fcu_bridge

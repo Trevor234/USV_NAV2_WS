@@ -6,10 +6,9 @@ controller_server:
     FollowPath:
       vx_max: 0.8
       wz_max: 0.45
-      ax_max: 0.35
-      ax_min: -0.45
       ax_max_cmd: 0.35
       ax_min_cmd: -0.45
+      az_max_cmd: 0.70
       allow_speed_limit_override: true
     FollowPathSafe:
       desired_linear_vel: 0.60
@@ -18,7 +17,7 @@ velocity_smoother:
   ros__parameters:
     max_velocity: [0.8, 0.0, 0.45]
     min_velocity: [0.0, 0.0, -0.45]
-    max_accel: [0.35, 0.0, 0.70]
-    max_decel: [-0.45, 0.0, -0.70]
+    max_accel: [0.45, 0.0, 0.85]
+    max_decel: [-0.55, 0.0, -0.85]
     stop_on_input_timeout: true
     allow_speed_limit_override: true

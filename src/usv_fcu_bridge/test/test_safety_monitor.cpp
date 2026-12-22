@@ -225,3 +225,52 @@ TEST(GuidedVelocity, SupportsDynamicSpeedLimitOverrideAndRestore)
   guided.setMaxSpeed(0.8);
   EXPECT_DOUBLE_EQ(guided.output({SafetyState::Active}, {2.0, 0.0}).u, 0.8);
 }
+
+TEST(SafetyMonitor, ReportsPropulsionWarningsWithoutBlockingAndFailsafesOnFault)
+{
+  SafetyConfig config;
+  EXPECT_TRUE(config.propulsion_fault_triggers_failsafe);
+  SafetyMonitor monitor(config, "mavros_guided_vel", {"GUIDED"});
+
+  auto in = ready();
+  in.propulsion_overload = true;
+  in.propulsion_asymmetry = true;
+  auto report = monitor.evaluate(in);
+  EXPECT_EQ(report.state, SafetyState::Active);
+  EXPECT_EQ(report.reasons, PropulsionOverload | PropulsionAsymmetry);
+
+  in = ready();
+  in.propulsion_fouled = true;
+  report = monitor.evaluate(in);
+  EXPECT_EQ(report.state, SafetyState::Failsafe);
+  EXPECT_EQ(report.reasons, PropulsionFouled);
+
+  in = ready();
+  in.propulsion_stalled = true;
+  report = monitor.evaluate(in);
+  EXPECT_EQ(report.state, SafetyState::Failsafe);
+  EXPECT_EQ(report.reasons, PropulsionStalled);
+
+  // Even while in mission hold, propulsion fault must not be masked into Standby.
+  in = ready();
+  in.cmd_age_s = 2.0;
+  in.hold_age_s = 0.1;
+  in.propulsion_fouled = true;
+  report = monitor.evaluate(in);
+  EXPECT_EQ(report.state, SafetyState::Failsafe);
+  EXPECT_TRUE((report.reasons & PropulsionFouled) != 0U);
+}
+
+TEST(SafetyMonitor, AllowsDisablingPropulsionFaultFailsafeTrigger)
+{
+  SafetyConfig config;
+  config.propulsion_fault_triggers_failsafe = false;
+  SafetyMonitor monitor(config, "mavros_guided_vel", {"GUIDED"});
+
+  auto in = ready();
+  in.propulsion_fouled = true;
+  in.propulsion_stalled = true;
+  const auto report = monitor.evaluate(in);
+  EXPECT_EQ(report.state, SafetyState::Active);
+  EXPECT_EQ(report.reasons, PropulsionFouled | PropulsionStalled);
+}

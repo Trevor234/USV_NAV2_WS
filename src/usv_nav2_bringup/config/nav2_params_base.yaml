@@ -99,15 +99,28 @@ controller_server:
       noise_corr_rho: 0.6
       cruise_speed: 0.60
       lookahead: 1.6
+      lookahead_time: 1.8
+      min_lookahead: 1.6
+      max_lookahead: 4.0
       approach_distance: 3.5
+      min_approach_speed: 0.25
+      approach_stop_distance: 0.50
       prune_distance: 8.0
       transform_tolerance: 0.25
       path_align_weight: 10.0
+      path_align_huber_delta: 1.0
       path_follow_weight: 5.0
       path_angle_weight: 2.5
       forward_weight: 4.0
       costmap_weight: 4.0
       collision_cost: 1000000.0
+      sideslip_coeff: 0.35
+      curvature_speed_limit_enabled: true
+      lat_accel_max: 0.38
+      curvature_wz_margin: 0.80
+      min_curvature_speed: 0.50
+      curvature_decel_mps2: 0.30
+      curvature_react_time_s: 0.75
     FollowPathCPU:
       plugin: nav2_mppi_controller::MPPIController
       motion_model: DiffDrive
@@ -290,7 +303,7 @@ behavior_server:
 velocity_smoother:
   ros__parameters:
     enable_stamped_cmd_vel: true
-    smoothing_frequency: 30.0
+    smoothing_frequency: 50.0
     feedback: OPEN_LOOP
     scale_velocities: false
     max_velocity: [0.80, 0.0, 0.50]

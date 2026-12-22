@@ -60,6 +60,9 @@ struct ExecutorConfig
   size_t max_breadcrumbs{500};
   int orbit_points_per_lap{12};
   int max_hold_return_retries{10};
+  double global_costmap_half_width_m{0.0};
+  double global_costmap_half_height_m{0.0};
+  double costmap_bounds_margin_m{2.0};
   ValidationConfig validation;
 };
 
@@ -178,6 +181,12 @@ private:
   void applyPendingTransition(double now_s);
   void requestStopAndTransition(PendingTransition next, double now_s);
   bool actionInFlight() const {return action_sent_;}
+  bool costmapBoundsEnabled() const;
+  bool isPoseWithinCostmap(
+    const Pose & pose, double & dx_out, double & dy_out,
+    double & lim_x_out, double & lim_y_out) const;
+  std::string formatOutOfBoundsError(
+    const std::string & label, double dx, double dy, double lim_x, double lim_y) const;
   double remainingHoldSeconds(double now_s) const;
   double currentHoldDistance() const;
 

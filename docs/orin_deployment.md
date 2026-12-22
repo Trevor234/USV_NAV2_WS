@@ -277,7 +277,7 @@ ros2 launch usv_nav2_bringup rosbag_record.launch.py rosbag_profile:=full
 | `light` | 在 `full` 的基础上排除 `/lidar/points`、全局与局部代价地图的 `costmap` 和 `costmap_updates`，保留滤波点云、扫描、雷达 IMU 和状态 |
 | `all` | 所有已发现且有发布者的非隐藏话题 |
 
-三个档位都排除 `/parameter_events` 和 `/events/write_split`。默认以 MCAP `zstd_fast` 写入 `~/usv_nav2_bags/<前缀>_<日期时间>`，每段达到 1024 MiB 或 600 秒时切分。可用 `rosbag_dir` 指定独立目录，用 `rosbag_name` 指定会话名。同名会话自动追加数字后缀。启动时可用空间低于 2 GiB 或目录创建失败，launch 日志会告警并跳过录制，导航继续启动。
+三个档位都排除 `/parameter_events` 和 `/events/write_split`。默认以 MCAP `zstd_fast` 写入 `~/usv_nav2_bags/<前缀>_<日期时间>`，每段达到 1024 MiB 或 300 秒时切分。可用 `rosbag_dir` 指定独立目录，用 `rosbag_name` 指定会话名。同名会话自动追加数字后缀。启动时可用空间低于 2 GiB 或目录创建失败，launch 日志会告警并跳过录制，导航继续启动。
 
 通过 `sudo systemctl edit usv-nav2.service` 添加下列覆盖，再在台架上重启服务。若已有 `lidar_port` 等启动参数，将其保留在同一条 `ExecStart` 中。录制目录默认位于服务用户的家目录，切换发布版本时仍可读取。
 

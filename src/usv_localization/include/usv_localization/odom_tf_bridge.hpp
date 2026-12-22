@@ -6,6 +6,8 @@
 #include <string>
 
 #include "geometry_msgs/msg/transform_stamped.hpp"
+#include "mavros_msgs/msg/estimator_status.hpp"
+#include "mavros_msgs/msg/mavlink.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "sensor_msgs/msg/imu.hpp"
 #include "sensor_msgs/msg/nav_sat_fix.hpp"
@@ -41,4 +43,24 @@ bool validImu(const sensor_msgs::msg::Imu & imu);
 bool validFix(const sensor_msgs::msg::NavSatFix & fix);
 bool rtkGateSatisfied(
   uint8_t fix_type, uint16_t yaw_cdeg, bool require_rtk_fixed, bool require_dual_antenna_yaw);
+
+// Decode ArduPilot EKF_STATUS_REPORT (MAVLink ID 193) from a raw MAVROS Mavlink
+// message into mavros_msgs::msg::EstimatorStatus. Returns nullopt for other frames.
+std::optional<mavros_msgs::msg::EstimatorStatus> decodeEkfStatusReport(
+  const mavros_msgs::msg::Mavlink & msg);
+
+struct GnssWarningConfig
+{
+  uint8_t min_fix_type{6};      // 6 = RTK_FIXED
+  uint8_t min_satellites{12};   // Below this emits low-satellite WARN
+};
+
+struct GnssWarningFlags
+{
+  bool rtk_degraded{false};
+  bool low_satellites{false};
+};
+
+GnssWarningFlags evaluateGnssQuality(
+  uint8_t fix_type, uint8_t satellites_visible, const GnssWarningConfig & config);
 }  // namespace usv_localization

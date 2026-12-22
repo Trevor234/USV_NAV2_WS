@@ -144,7 +144,7 @@ def generate_launch_description():
         DeclareLaunchArgument('rosbag_max_size_mb', default_value='',
                               description='Empty uses rosbag_record.yaml (shipped default 1024 MiB)'),
         DeclareLaunchArgument('rosbag_max_duration_s', default_value='',
-                              description='Empty uses rosbag_record.yaml (shipped default 600 s)'),
+                              description='Empty uses rosbag_record.yaml (shipped default 300 s)'),
         DeclareLaunchArgument('rosbag_min_free_gb', default_value='',
                               description='Empty uses rosbag_record.yaml (shipped default 2.0 GiB)'),
         DeclareLaunchArgument('rosbag_start_paused', default_value='false', choices=['false', 'true']),

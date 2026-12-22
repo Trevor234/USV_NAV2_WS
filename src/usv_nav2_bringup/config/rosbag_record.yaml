@@ -4,8 +4,8 @@ defaults:
   storage_id: mcap
   storage_preset_profile: zstd_fast
   max_bagfile_size_mb: 1024
-  max_bagfile_duration_s: 600
-  max_cache_size_bytes: 16777216
+  max_bagfile_duration_s: 300
+  max_cache_size_bytes: 4194304
   min_free_gb: 2.0
   topic_polling_interval_ms: 200
 

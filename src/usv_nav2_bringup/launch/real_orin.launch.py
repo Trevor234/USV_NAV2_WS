@@ -64,7 +64,7 @@ def configure(context):
     mavros_transport = mavros_config['/mavros_node']['ros__parameters']
     denylist = mavros_config['/mavros']['ros__parameters']['plugin_denylist']
     contract = vehicle['mavros_contract']
-    if denylist != contract['plugin_denylist'] or denylist != ['sys_time']:
+    if denylist != contract['plugin_denylist'] or 'sys_time' not in denylist:
         raise ValueError('MAVROS must deny sys_time on the /mavros UAS node')
     pwm_contract = (contract['rc_pwm_min'], contract['rc_pwm_center'], contract['rc_pwm_max'])
     thruster = vehicle['thruster']
@@ -91,6 +91,8 @@ def configure(context):
         profile.get('global_costmap', {}).get('global_costmap', {}).get('ros__parameters', {})
     )
     global_costmap_res = float(global_cm.get('resolution', 0.25))
+    global_costmap_width = float(global_cm.get('width', 120))
+    global_costmap_height = float(global_cm.get('height', 120))
 
     mapping_enabled = arg('enable_mapping') == 'true'
     shore_enabled = arg('enable_shore_map') == 'true'
@@ -121,6 +123,15 @@ def configure(context):
         'hold_timeout_s': 1.0,
         'wz_max': min(kinematic['r_max'], smoother['max_velocity'][2], -smoother['min_velocity'][2]),
     }
+    propulsion = vehicle.get('propulsion_monitor', {})
+    if propulsion:
+        bridge['propulsion_monitor_enabled'] = bool(propulsion.get('enabled', True))
+        bridge['propulsion_fault_triggers_failsafe'] = bool(
+            propulsion.get('fault_triggers_failsafe', True)
+        )
+        for key, value in propulsion.items():
+            if key not in ('enabled', 'fault_triggers_failsafe'):
+                bridge[f'propulsion_{key}'] = value
     if mode == 'mavros_rc_thrust':
         bridge.update(vehicle['rc_override'])
         bridge.update({key: vehicle['thruster'][key]
@@ -160,6 +171,8 @@ def configure(context):
         'geofence_center_x': safety['geofence_center_x'],
         'geofence_center_y': safety['geofence_center_y'],
         'geofence_radius': safety['geofence_radius'],
+        'global_costmap_half_width_m': global_costmap_width / 2.0,
+        'global_costmap_half_height_m': global_costmap_height / 2.0,
         'battery_low_v': safety['low_battery_v'],
         'battery_critical_v': safety['critical_battery_v'],
     })
@@ -185,6 +198,10 @@ def configure(context):
                 'publish_mapping_odom': True,
                 'publish_imu_stabilized_tf': True,
                 'publish_gated_gps_fix': shore_enabled,
+                'request_local_position_rate_hz': float(arg('local_position_rate_hz')),
+                'bridge_ekf_status_report': True,
+                'request_ekf_status_rate_hz': 2.0,
+                'enable_gnss_quality_warnings': True,
             }],
         ),
         include(
@@ -358,7 +375,8 @@ def generate_launch_description():
         DeclareLaunchArgument('planner_id', default_value='HybridAStar',
                               choices=['HybridAStar', 'GridAStar2D']),
         DeclareLaunchArgument('mppi_backend', default_value='auto', choices=['auto', 'cuda', 'cpu']),
-        DeclareLaunchArgument('auto_pull', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('local_position_rate_hz', default_value='20.0'),
+        DeclareLaunchArgument('auto_pull', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('mission_source', default_value='both',
                               choices=['both', 'json', 'mavros']),
         DeclareLaunchArgument('enable_ws_gateway', default_value='true',
@@ -386,7 +404,7 @@ def generate_launch_description():
         DeclareLaunchArgument('rosbag_max_size_mb', default_value='',
                               description='Empty uses rosbag_record.yaml (shipped default 1024 MiB)'),
         DeclareLaunchArgument('rosbag_max_duration_s', default_value='',
-                              description='Empty uses rosbag_record.yaml (shipped default 600 s)'),
+                              description='Empty uses rosbag_record.yaml (shipped default 300 s)'),
         DeclareLaunchArgument('rosbag_min_free_gb', default_value='',
                               description='Empty uses rosbag_record.yaml (shipped default 2.0 GiB)'),
         DeclareLaunchArgument('rosbag_start_paused', default_value='false', choices=['false', 'true']),

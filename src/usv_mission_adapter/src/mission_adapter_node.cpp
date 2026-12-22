@@ -108,7 +108,9 @@ bool isHardPauseReason(const std::string & reason)
          reason == "fcu_disconnected" ||
          reason == "geofence_breach" ||
          reason == "critical_battery" ||
-         reason == "overspeed";
+         reason == "overspeed" ||
+         reason == "propulsion_fouled" ||
+         reason == "propulsion_stalled";
 }
 
 std::string formatErrors(const std::vector<ValidationError> & errors)
@@ -181,6 +183,18 @@ public:
     cfg.heading_tolerance_rad = declare_parameter("heading_tolerance_rad", 0.15);
     cfg.spin_time_allowance_s = declare_parameter("spin_time_allowance_s", 30.0);
     cfg.backtrack_sample_spacing_m = declare_parameter("backtrack_sample_spacing_m", 5.0);
+    cfg.global_costmap_half_width_m = declare_parameter("global_costmap_half_width_m", 0.0);
+    cfg.global_costmap_half_height_m = declare_parameter("global_costmap_half_height_m", 0.0);
+    cfg.costmap_bounds_margin_m = declare_parameter("costmap_bounds_margin_m", 2.0);
+    if (!std::isfinite(cfg.global_costmap_half_width_m) ||
+      cfg.global_costmap_half_width_m < 0.0 ||
+      !std::isfinite(cfg.global_costmap_half_height_m) ||
+      cfg.global_costmap_half_height_m < 0.0 ||
+      !std::isfinite(cfg.costmap_bounds_margin_m) ||
+      cfg.costmap_bounds_margin_m < 0.0)
+    {
+      throw std::invalid_argument("Invalid global_costmap bounds parameters");
+    }
 
     auto & vc = cfg.validation;
     vc.max_payload_bytes = static_cast<size_t>(
@@ -1016,13 +1030,23 @@ private:
       last_logged_state_ = state_str;
       last_logged_index_ = st.current_index;
       last_logged_revision_ = st.revision;
-      RCLCPP_INFO(
-        get_logger(),
-        "Mission state -> %s (source=%s mission_id=%s wp=%d/%zu id=%lld mode=%s fcu_bridge=%s)",
-        state_str.c_str(), st.source.c_str(), st.mission_id.c_str(),
-        st.current_index, st.waypoint_count,
-        static_cast<long long>(st.current_waypoint_id),
-        st.current_mode.c_str(), st.fcu_bridge_state.c_str());
+      if (st.state == ExecutorState::Failed && !st.error.empty()) {
+        RCLCPP_WARN(
+          get_logger(),
+          "Mission state -> %s (source=%s mission_id=%s wp=%d/%zu id=%lld mode=%s error=%s)",
+          state_str.c_str(), st.source.c_str(), st.mission_id.c_str(),
+          st.current_index, st.waypoint_count,
+          static_cast<long long>(st.current_waypoint_id),
+          st.current_mode.c_str(), st.error.c_str());
+      } else {
+        RCLCPP_INFO(
+          get_logger(),
+          "Mission state -> %s (source=%s mission_id=%s wp=%d/%zu id=%lld mode=%s fcu_bridge=%s)",
+          state_str.c_str(), st.source.c_str(), st.mission_id.c_str(),
+          st.current_index, st.waypoint_count,
+          static_cast<long long>(st.current_waypoint_id),
+          st.current_mode.c_str(), st.fcu_bridge_state.c_str());
+      }
     }
 
     const bool state_changed = state_str != last_broadcast_state_ ||

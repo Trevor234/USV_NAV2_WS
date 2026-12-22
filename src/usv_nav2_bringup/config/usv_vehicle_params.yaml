@@ -80,8 +80,8 @@ kinematic_limits:
   r_max: 1.25                 # rad/s，实测 P99=1.22 rad/s
   du_max: 1.3                 # m/s²，实测 P99=1.23 m/s²
   dr_max: 1.25                # rad/s²，实测 P99=1.22 rad/s²
-  tau_u: 0.8                  # s，纵向速度一阶滞后时间常数
-  tau_r: 1.78                 # s，艏摇角速度一阶滞后时间常数
+  tau_u: 0.8                  # s，纵向速度一阶滞后时间常数（待导入飞控速度环补丁实测阶跃后回填）
+  tau_r: 0.40                 # s，艏摇角速度一阶滞后时间常数（2026-12-21 两场水试实测 0.15–0.25 s + 纯延时 0.15–0.20 s，方案 A 保守取 0.40 s；旧 mpc_params_A.yaml 追溯值为 1.78 s）
   legacy_mpc:
     scheme: A
     control_mode: kinematic
@@ -151,7 +151,7 @@ mavros_contract:
   require_fcu_state: true
   auto_arm: false
   auto_mode_switch: false
-  plugin_denylist: ["sys_time"]  # MicoAir743 SYSTEM_TIME 越界会导致 MAVROS abort
+  plugin_denylist: ["sys_time", "param"]  # sys_time 规避 MicoAir743 abort；param 避免启动拉取全量参数限流 /odom
   command_type: geometry_msgs/msg/TwistStamped
   command_frame_id: base_link
   rc_pwm_min: 1000             # µs，统一 PWM 契约下限
@@ -162,3 +162,38 @@ mavros_contract:
       allowed_fcu_modes: ["GUIDED"]
     mavros_rc_thrust:
       allowed_fcu_modes: ["MANUAL"]
+
+# 推进器缠绕（水草/渔线）与轴系/导流罩卡滞在线诊断标定参数。
+# 基于 2026-12-21 小湖（67.4 min 健康基线）与大湖（15:33 突发缠绕与残余拖拽）实船数据标定，
+# 离线回放实现健康段 0 误报、重度缠绕 4 s 内稳定检出。
+propulsion_monitor:
+  enabled: true
+  fault_triggers_failsafe: true       # true: Fault 级进入 FAILSAFE 零速保护电机/电调；false: 仅告警报告
+  esc_left_index: 0                   # SERVO1_FUNCTION=73 (ThrottleLeft)
+  esc_right_index: 2                  # SERVO3_FUNCTION=74 (ThrottleRight)
+  rc_out_left_channel: 0              # RC1 零基索引
+  rc_out_right_channel: 2             # RC3 零基索引
+  pwm_center: 1500                    # µs，推进器中位
+  forward_pwm_deadband: 20            # µs，超过 1520 µs 视为前向推力
+  nominal_voltage_v: 28.0             # V，7S 标称参考电压（用于转速效率电压归一化）
+  window_s: 3.0                       # s，滑动平均窗口
+  persist_s: 2.0                      # s，异常持续去抖时长
+  clear_s: 1.0                        # s，恢复正常消抖时长
+  esc_timeout_s: 3.0                  # s，ESC 遥测超时
+  min_rpm_for_kq: 1800.0              # rpm，计算 kQ 的最低转速门槛
+  min_pwm_delta_for_eta: 150.0        # µs，计算 eta_v 的最低油门偏置门槛
+  warn_min_current_a: 6.0             # A，过载 Warning 最低电流
+  warn_kq_threshold: 1.35             # A/krpm²，健康最大 1.21，缠绕中位 1.59
+  warn_min_pwm_delta_for_eta: 200.0   # µs，转速效率跌落 Warning 油门门槛
+  warn_eta_v_threshold: 8.8           # rpm/µs，健康最小 9.11，缠绕中位 8.05
+  fault_min_current_a: 8.0            # A，重度缠绕 Fault 最低电流
+  fault_kq_threshold: 1.40            # A/krpm²，联合 eta_v 判定重度缠绕
+  fault_eta_v_threshold: 9.0          # rpm/µs，与 fault_kq_threshold 联合判定
+  straight_max_yaw_rate_radps: 0.20   # rad/s，近直航不对称判定的最大艏摇角速度
+  warn_asym_current_diff_a: 4.5       # A，轻度/残余单侧缠绕电流差阈值
+  warn_asym_current_ratio: 3.0        # 无量纲，轻度/残余单侧缠绕电流比阈值
+  fault_asym_current_diff_a: 10.0     # A，重度单侧缠绕电流差阈值
+  fault_asym_current_ratio: 5.0       # 无量纲，重度单侧缠绕电流比阈值
+  stall_min_pwm_delta: 150.0          # µs，堵转判定最低油门偏置
+  stall_min_current_a: 4.0            # A，堵转判定最低电流
+  stall_max_rpm: 800.0                # rpm，堵转判定最高转速上限

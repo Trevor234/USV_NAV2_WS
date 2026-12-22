@@ -49,10 +49,10 @@ EXPECTED = {
         "steering_sign": -1.0, "throttle_sign": 1.0,
         "steering_gain": 0.4, "throttle_gain": 0.75,
     },
-    # mpc_params_A.yaml
+    # mpc_params_A.yaml (tau_r recalibrated 2026-12-21 to 0.40 s; legacy 1.78 s)
     "kinematic_limits": {
         "u_max": 3.3, "u_min": 0.0, "r_max": 1.25, "du_max": 1.3,
-        "dr_max": 1.25, "tau_u": 0.8, "tau_r": 1.78,
+        "dr_max": 1.25, "tau_u": 0.8, "tau_r": 0.40,
         "legacy_mpc": {
             "scheme": "A", "control_mode": "kinematic", "backend": "acados",
             "mpc_dt": 0.2, "horizon": 20, "publish_predicted": True,
@@ -90,13 +90,46 @@ EXPECTED = {
     # Milestone 0 contract and mpc_params_B.yaml's FCU state and MANUAL settings
     "mavros_contract": {
         "require_fcu_state": True, "auto_arm": False, "auto_mode_switch": False,
-        "plugin_denylist": ["sys_time"], "command_type": "geometry_msgs/msg/TwistStamped",
+        "plugin_denylist": ["sys_time", "param"], "command_type": "geometry_msgs/msg/TwistStamped",
         "command_frame_id": "base_link",
         "rc_pwm_min": 1000, "rc_pwm_center": 1500, "rc_pwm_max": 2000,
         "output_modes": {
             "mavros_guided_vel": {"allowed_fcu_modes": ["GUIDED"]},
             "mavros_rc_thrust": {"allowed_fcu_modes": ["MANUAL"]},
         },
+    },
+    # 2026-12-21 water-trial calibrated propulsion fouling / jamming monitor
+    "propulsion_monitor": {
+        "enabled": True,
+        "fault_triggers_failsafe": True,
+        "esc_left_index": 0,
+        "esc_right_index": 2,
+        "rc_out_left_channel": 0,
+        "rc_out_right_channel": 2,
+        "pwm_center": 1500,
+        "forward_pwm_deadband": 20,
+        "nominal_voltage_v": 28.0,
+        "window_s": 3.0,
+        "persist_s": 2.0,
+        "clear_s": 1.0,
+        "esc_timeout_s": 3.0,
+        "min_rpm_for_kq": 1800.0,
+        "min_pwm_delta_for_eta": 150.0,
+        "warn_min_current_a": 6.0,
+        "warn_kq_threshold": 1.35,
+        "warn_min_pwm_delta_for_eta": 200.0,
+        "warn_eta_v_threshold": 8.8,
+        "fault_min_current_a": 8.0,
+        "fault_kq_threshold": 1.40,
+        "fault_eta_v_threshold": 9.0,
+        "straight_max_yaw_rate_radps": 0.20,
+        "warn_asym_current_diff_a": 4.5,
+        "warn_asym_current_ratio": 3.0,
+        "fault_asym_current_diff_a": 10.0,
+        "fault_asym_current_ratio": 5.0,
+        "stall_min_pwm_delta": 150.0,
+        "stall_min_current_a": 4.0,
+        "stall_max_rpm": 800.0,
     },
 }
 

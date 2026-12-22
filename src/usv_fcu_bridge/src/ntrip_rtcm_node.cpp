@@ -180,10 +180,14 @@ public:
     connect_timeout_s_ =
       std::clamp(declare_parameter<double>("connect_timeout_s", 5.0), 1.0, 30.0);
     rtcm_timeout_s_ = std::clamp(declare_parameter<double>("rtcm_timeout_s", 15.0), 3.0, 120.0);
+    no_fix_rtcm_timeout_s_ = std::clamp(
+      declare_parameter<double>("no_fix_rtcm_timeout_s", 120.0), rtcm_timeout_s_, 600.0);
     reconnect_initial_s_ =
       std::clamp(declare_parameter<double>("reconnect_initial_s", 2.0), 0.5, 60.0);
     reconnect_max_s_ = std::clamp(
       declare_parameter<double>("reconnect_max_s", 30.0), reconnect_initial_s_, 300.0);
+    no_fix_reconnect_s_ = std::clamp(
+      declare_parameter<double>("no_fix_reconnect_s", 10.0), reconnect_initial_s_, 120.0);
     const int chunk_param =
       declare_parameter<int>("max_rtcm_chunk_bytes", static_cast<int>(kMavrosMaxRtcmBytes));
     max_rtcm_chunk_bytes_ = static_cast<std::size_t>(
@@ -313,10 +317,13 @@ private:
     return formatGpgga(fallback_fix_);
   }
 
-  bool sleepInterruptible(double seconds)
+  bool sleepInterruptible(double seconds, bool wake_on_gga = false)
   {
     const auto deadline = Steady::now() + std::chrono::duration<double>(seconds);
     while (!stop_.load() && rclcpp::ok() && Steady::now() < deadline) {
+      if (wake_on_gga && send_gga_ && !currentGgaSentence().empty()) {
+        return true;
+      }
       std::this_thread::sleep_for(50ms);
     }
     return !stop_.load() && rclcpp::ok();
@@ -471,6 +478,8 @@ private:
   void ioLoop()
   {
     double backoff_s = reconnect_initial_s_;
+    double next_sleep_s = reconnect_initial_s_;
+    bool wake_on_gga_next = false;
     bool first_attempt = true;
     Rtcm3Parser parser;
 
@@ -480,10 +489,12 @@ private:
           std::lock_guard<std::mutex> lock(state_mutex_);
           ++reconnects_;
         }
-        if (!sleepInterruptible(backoff_s)) {
+        if (!sleepInterruptible(next_sleep_s, wake_on_gga_next)) {
           break;
         }
         backoff_s = std::min(backoff_s * 2.0, reconnect_max_s_);
+        next_sleep_s = backoff_s;
+        wake_on_gga_next = false;
       }
       first_attempt = false;
 
@@ -554,6 +565,8 @@ private:
 
       // Connected cleanly.
       backoff_s = reconnect_initial_s_;
+      next_sleep_s = reconnect_initial_s_;
+      wake_on_gga_next = false;
       setState("streaming", true);
       RCLCPP_INFO(
         get_logger(), "NTRIP connected (%s:%d/%s, status='%s', chunked=%s)",
@@ -568,6 +581,7 @@ private:
       auto last_activity = Steady::now();
       auto last_gga_sent = Steady::time_point{};
       bool ever_sent_gga = false;
+      bool received_rtcm_this_conn = false;
 
       auto feedBodyBytes = [&](const std::uint8_t * bytes, std::size_t len,
         bool & stream_eof, std::string & stream_err) -> bool {
@@ -585,6 +599,7 @@ private:
             publishRtcmFrames(frames, now_steady);
             if (!frames.empty()) {
               last_activity = now_steady;
+              received_rtcm_this_conn = true;
             }
           }
         } else {
@@ -592,6 +607,7 @@ private:
           publishRtcmFrames(frames, now_steady);
           if (!frames.empty()) {
             last_activity = now_steady;
+            received_rtcm_this_conn = true;
           }
         }
         {
@@ -643,6 +659,10 @@ private:
                 stream_ok = false;
                 break;
               }
+              if (!ever_sent_gga) {
+                // Start the strict RTCM idle clock once the first GGA is sent.
+                last_activity = now_steady;
+              }
               last_gga_sent = now_steady;
               ever_sent_gga = true;
               std::lock_guard<std::mutex> lock(state_mutex_);
@@ -653,9 +673,14 @@ private:
           }
         }
 
+        const bool waiting_for_gnss_gga = send_gga_ && !ever_sent_gga && !received_rtcm_this_conn;
+        const double active_timeout_s = effectiveRtcmTimeoutS(
+          rtcm_timeout_s_, no_fix_rtcm_timeout_s_, waiting_for_gnss_gga);
         const double idle_s = std::chrono::duration<double>(now_steady - last_activity).count();
-        if (idle_s > rtcm_timeout_s_) {
-          err = "No valid RTCM3 frames received within rtcm_timeout_s";
+        if (idle_s > active_timeout_s) {
+          err = waiting_for_gnss_gga ?
+            "No GNSS fix yet for GGA and no RTCM3 frames received within no_fix_rtcm_timeout_s" :
+            "No valid RTCM3 frames received within rtcm_timeout_s";
           stream_ok = false;
           break;
         }
@@ -687,8 +712,21 @@ private:
 
       if (!stop_.load() && rclcpp::ok()) {
         const std::string reason = stream_eof ? "NTRIP chunked stream ended (EOF)" : err;
-        RCLCPP_WARN(get_logger(), "NTRIP stream interrupted: %s; reconnecting in %.1f s",
-          reason.c_str(), backoff_s);
+        const bool waiting_for_gnss_gga = send_gga_ && !ever_sent_gga && !received_rtcm_this_conn;
+        if (waiting_for_gnss_gga) {
+          next_sleep_s = std::max(backoff_s, no_fix_reconnect_s_);
+          wake_on_gga_next = true;
+          RCLCPP_INFO_THROTTLE(
+            get_logger(), *get_clock(), 30000,
+            "NTRIP waiting for GNSS fix before expecting RTCM3 (%s); retrying in %.1f s "
+            "(or immediately once GNSS fixes)",
+            reason.c_str(), next_sleep_s);
+        } else {
+          next_sleep_s = backoff_s;
+          wake_on_gga_next = false;
+          RCLCPP_WARN(get_logger(), "NTRIP stream interrupted: %s; reconnecting in %.1f s",
+            reason.c_str(), next_sleep_s);
+        }
         setState("disconnected", false, reason);
       }
     }
@@ -798,8 +836,10 @@ private:
   double gga_timeout_s_{10.0};
   double connect_timeout_s_{5.0};
   double rtcm_timeout_s_{15.0};
+  double no_fix_rtcm_timeout_s_{120.0};
   double reconnect_initial_s_{2.0};
   double reconnect_max_s_{30.0};
+  double no_fix_reconnect_s_{10.0};
   std::size_t max_rtcm_chunk_bytes_{kMavrosMaxRtcmBytes};
   GnssFix fallback_fix_;
 

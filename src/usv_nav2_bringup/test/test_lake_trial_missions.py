@@ -132,7 +132,7 @@ def test_nav2_params_lake_trials_overlay():
         global_costmap["width"],
         global_costmap["height"],
         global_costmap["resolution"],
-    ) == (200, 200, 0.25)
+    ) == (300, 300, 0.25)
 
     smoother = params["smoother_server"]["ros__parameters"]["ConstrainedSmoother"]
     assert smoother["minimum_turning_radius"] == 4.5
@@ -186,10 +186,105 @@ def test_real_usv_launch_declares_trial_profile_and_params_file():
     }
     assert "trial_profile" in declared
     assert "params_file" in declared
-    assert declared["trial_profile"].choices == ["real_safe", "lake_trials"]
+    assert declared["trial_profile"].choices == ["real_safe", "lake_trials", "large_lake"]
 
     context = LaunchContext()
     declared["trial_profile"].execute(context)
     declared["params_file"].execute(context)
     assert context.launch_configurations["trial_profile"] == "real_safe"
     assert context.launch_configurations["params_file"] == ""
+
+
+def test_nav2_params_large_lake_matches_lake_trials_except_turning_radii():
+    with (PACKAGE_DIR / "config" / "nav2_params_lake_trials.yaml").open(
+        encoding="utf-8"
+    ) as stream:
+        lake = yaml.load(stream, Loader=UniqueKeyLoader)
+    with (PACKAGE_DIR / "config" / "nav2_params_large_lake.yaml").open(
+        encoding="utf-8"
+    ) as stream:
+        large = yaml.load(stream, Loader=UniqueKeyLoader)
+
+    plan_r = large["planner_server"]["ros__parameters"]["HybridAStar"]["minimum_turning_radius"]
+    smooth_r = large["smoother_server"]["ros__parameters"]["ConstrainedSmoother"][
+        "minimum_turning_radius"
+    ]
+    assert (plan_r, smooth_r) == (3.8, 5.0)
+    assert smooth_r / plan_r <= 1.35
+
+    # Prevent silent parameter drift between small-lake and large-lake overlays.
+    large["planner_server"]["ros__parameters"]["HybridAStar"]["minimum_turning_radius"] = (
+        lake["planner_server"]["ros__parameters"]["HybridAStar"]["minimum_turning_radius"]
+    )
+    large["smoother_server"]["ros__parameters"]["ConstrainedSmoother"][
+        "minimum_turning_radius"
+    ] = lake["smoother_server"]["ros__parameters"]["ConstrainedSmoother"][
+        "minimum_turning_radius"
+    ]
+    assert large == lake
+
+
+@pytest.mark.parametrize(
+    "overlay_name",
+    ["nav2_params_real_safe.yaml", "nav2_params_lake_trials.yaml", "nav2_params_large_lake.yaml"],
+)
+def test_merged_nav2_profiles_enforce_inner_tight_outer_loose_limits(overlay_name):
+    def merge_dicts(base, overlay):
+        for key, value in overlay.items():
+            if isinstance(value, dict) and isinstance(base.get(key), dict):
+                merge_dicts(base[key], value)
+            else:
+                base[key] = value
+
+    with (PACKAGE_DIR / "config" / "nav2_params_base.yaml").open(encoding="utf-8") as stream:
+        params = yaml.load(stream, Loader=UniqueKeyLoader)
+    with (PACKAGE_DIR / "config" / overlay_name).open(encoding="utf-8") as stream:
+        overlay = yaml.load(stream, Loader=UniqueKeyLoader)
+    with (PACKAGE_DIR / "config" / "usv_vehicle_params.yaml").open(encoding="utf-8") as stream:
+        vehicle = yaml.load(stream, Loader=UniqueKeyLoader)
+
+    mppi_overlay = overlay.get("controller_server", {}).get("ros__parameters", {}).get(
+        "FollowPath", {}
+    )
+    assert "ax_max" not in mppi_overlay and "ax_min" not in mppi_overlay
+
+    merge_dicts(params, overlay)
+    kinematics = vehicle["kinematic_limits"]
+    cruise = vehicle["cruise_safe_limits"]
+    mppi = params["controller_server"]["ros__parameters"]["FollowPath"]
+    mppi.update({
+        "ax_min": -kinematics["du_max"],
+        "ax_max": kinematics["du_max"],
+        "az_max": kinematics["dr_max"],
+        "ax_min_cmd": -cruise["decel_max"],
+        "ax_max_cmd": cruise["accel_max"],
+        "az_max_cmd": kinematics["dr_max"],
+        "tau_u": kinematics["tau_u"],
+        "tau_r": kinematics["tau_r"],
+    })
+    for key in (
+        "vx_min", "vx_max", "wz_max", "ax_min", "ax_max",
+        "ax_min_cmd", "ax_max_cmd", "az_max_cmd",
+    ):
+        if key in mppi_overlay:
+            mppi[key] = mppi_overlay[key]
+
+    smoother = params["velocity_smoother"]["ros__parameters"]
+    assert smoother["smoothing_frequency"] == 50.0
+    assert mppi["ax_max"] == 1.3 and mppi["ax_min"] == -1.3
+    assert mppi["tau_r"] == 0.40
+    assert mppi["ax_max_cmd"] <= smoother["max_accel"][0]
+    assert abs(mppi["ax_min_cmd"]) <= abs(smoother["max_decel"][0])
+    assert mppi["az_max_cmd"] <= smoother["max_accel"][2]
+    assert abs(mppi["az_max_cmd"]) <= abs(smoother["max_decel"][2])
+
+
+def test_nav_to_pose_bt_has_simple_smoother_fallback():
+    tree = ElementTree.parse(PACKAGE_DIR / "behavior_trees" / "usv_nav_to_pose.xml")
+    smoother_fallbacks = [
+        fallback for fallback in tree.findall(".//Fallback")
+        if [child.tag for child in fallback] == ["SmoothPath", "SmoothPath"]
+    ]
+    assert len(smoother_fallbacks) == 1
+    smoother_ids = [child.attrib["smoother_id"] for child in smoother_fallbacks[0]]
+    assert smoother_ids == ["ConstrainedSmoother", "SimpleSmoother"]

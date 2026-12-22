@@ -25,7 +25,7 @@ find_package(std_msgs REQUIRED)
 
 add_library(odom_tf_bridge STATIC src/odom_tf_bridge.cpp)
 target_include_directories(odom_tf_bridge PUBLIC include)
-ament_target_dependencies(odom_tf_bridge nav_msgs sensor_msgs geometry_msgs tf2 tf2_geometry_msgs)
+ament_target_dependencies(odom_tf_bridge mavros_msgs nav_msgs sensor_msgs geometry_msgs tf2 tf2_geometry_msgs)
 add_executable(odom_tf_bridge_node src/odom_tf_bridge_node.cpp)
 target_link_libraries(odom_tf_bridge_node odom_tf_bridge)
 ament_target_dependencies(odom_tf_bridge_node rclcpp mavros_msgs sensor_msgs std_msgs tf2_ros)

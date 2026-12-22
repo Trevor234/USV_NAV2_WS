@@ -79,6 +79,11 @@ std::vector<std::vector<std::uint8_t>> splitRtcmForMavros(
   const std::vector<std::uint8_t> & frame,
   std::size_t max_chunk_bytes = kMavrosMaxRtcmBytes);
 
+// Returns the active RTCM idle timeout: relaxes to no_fix_rtcm_timeout_s while
+// waiting for the first valid GNSS GGA before any RTCM3 frames arrive.
+double effectiveRtcmTimeoutS(
+  double rtcm_timeout_s, double no_fix_rtcm_timeout_s, bool waiting_for_gnss_gga);
+
 class HttpChunkedDecoder
 {
 public:

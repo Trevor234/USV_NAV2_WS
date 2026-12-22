@@ -8,7 +8,9 @@
 #include <thread>
 
 #include "geometry_msgs/msg/vector3_stamped.hpp"
+#include "mavros_msgs/msg/esc_telemetry.hpp"
 #include "mavros_msgs/msg/override_rc_in.hpp"
+#include "mavros_msgs/msg/rc_out.hpp"
 #include "mavros_msgs/msg/state.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "rclcpp/create_timer.hpp"
@@ -20,6 +22,7 @@
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2_ros/buffer.hpp"
 #include "tf2_ros/transform_listener.hpp"
+#include "usv_fcu_bridge/propulsion_monitor.hpp"
 #include "usv_fcu_bridge/safety_monitor.hpp"
 
 namespace
@@ -82,6 +85,8 @@ constexpr std::pair<Reason, const char *> reason_names[] = {
   {Geofence, "geofence_breach"}, {Overspeed, "overspeed"}, {BatteryMissing, "battery_missing"},
   {BatteryTimeout, "battery_timeout"}, {LowBattery, "low_battery"},
   {CriticalBattery, "critical_battery"}, {MissionHold, "mission_hold"},
+  {PropulsionOverload, "propulsion_overload"}, {PropulsionAsymmetry, "propulsion_asymmetry"},
+  {PropulsionFouled, "propulsion_fouled"}, {PropulsionStalled, "propulsion_stalled"},
 };
 
 void jsonNumber(std::ostream & stream, const char * key, double value)
@@ -130,7 +135,62 @@ public:
     config.battery_timeout_s = declare_parameter("battery_timeout_s", config.battery_timeout_s);
     config.hold_timeout_s = declare_parameter("hold_timeout_s", config.hold_timeout_s);
     config.require_battery = declare_parameter("require_battery", config.require_battery);
+    config.propulsion_fault_triggers_failsafe = declare_parameter(
+      "propulsion_fault_triggers_failsafe", config.propulsion_fault_triggers_failsafe);
     monitor_ = std::make_unique<SafetyMonitor>(config, mode, modes);
+
+    PropulsionMonitorConfig pcfg;
+    pcfg.enabled = declare_parameter("propulsion_monitor_enabled", !vrx_);
+    pcfg.esc_left_index = declare_parameter("propulsion_esc_left_index", pcfg.esc_left_index);
+    pcfg.esc_right_index = declare_parameter("propulsion_esc_right_index", pcfg.esc_right_index);
+    pcfg.rc_out_left_channel = declare_parameter(
+      "propulsion_rc_out_left_channel", pcfg.rc_out_left_channel);
+    pcfg.rc_out_right_channel = declare_parameter(
+      "propulsion_rc_out_right_channel", pcfg.rc_out_right_channel);
+    pcfg.pwm_center = declare_parameter("propulsion_pwm_center", pcfg.pwm_center);
+    pcfg.forward_pwm_deadband = declare_parameter(
+      "propulsion_forward_pwm_deadband", pcfg.forward_pwm_deadband);
+    pcfg.nominal_voltage_v = declare_parameter(
+      "propulsion_nominal_voltage_v", pcfg.nominal_voltage_v);
+    pcfg.window_s = declare_parameter("propulsion_window_s", pcfg.window_s);
+    pcfg.persist_s = declare_parameter("propulsion_persist_s", pcfg.persist_s);
+    pcfg.clear_s = declare_parameter("propulsion_clear_s", pcfg.clear_s);
+    pcfg.esc_timeout_s = declare_parameter("propulsion_esc_timeout_s", pcfg.esc_timeout_s);
+    pcfg.min_rpm_for_kq = declare_parameter("propulsion_min_rpm_for_kq", pcfg.min_rpm_for_kq);
+    pcfg.min_pwm_delta_for_eta = declare_parameter(
+      "propulsion_min_pwm_delta_for_eta", pcfg.min_pwm_delta_for_eta);
+    pcfg.warn_min_current_a = declare_parameter(
+      "propulsion_warn_min_current_a", pcfg.warn_min_current_a);
+    pcfg.warn_kq_threshold = declare_parameter(
+      "propulsion_warn_kq_threshold", pcfg.warn_kq_threshold);
+    pcfg.warn_min_pwm_delta_for_eta = declare_parameter(
+      "propulsion_warn_min_pwm_delta_for_eta", pcfg.warn_min_pwm_delta_for_eta);
+    pcfg.warn_eta_v_threshold = declare_parameter(
+      "propulsion_warn_eta_v_threshold", pcfg.warn_eta_v_threshold);
+    pcfg.fault_min_current_a = declare_parameter(
+      "propulsion_fault_min_current_a", pcfg.fault_min_current_a);
+    pcfg.fault_kq_threshold = declare_parameter(
+      "propulsion_fault_kq_threshold", pcfg.fault_kq_threshold);
+    pcfg.fault_eta_v_threshold = declare_parameter(
+      "propulsion_fault_eta_v_threshold", pcfg.fault_eta_v_threshold);
+    pcfg.straight_max_yaw_rate_radps = declare_parameter(
+      "propulsion_straight_max_yaw_rate_radps", pcfg.straight_max_yaw_rate_radps);
+    pcfg.warn_asym_current_diff_a = declare_parameter(
+      "propulsion_warn_asym_current_diff_a", pcfg.warn_asym_current_diff_a);
+    pcfg.warn_asym_current_ratio = declare_parameter(
+      "propulsion_warn_asym_current_ratio", pcfg.warn_asym_current_ratio);
+    pcfg.fault_asym_current_diff_a = declare_parameter(
+      "propulsion_fault_asym_current_diff_a", pcfg.fault_asym_current_diff_a);
+    pcfg.fault_asym_current_ratio = declare_parameter(
+      "propulsion_fault_asym_current_ratio", pcfg.fault_asym_current_ratio);
+    pcfg.stall_min_pwm_delta = declare_parameter(
+      "propulsion_stall_min_pwm_delta", pcfg.stall_min_pwm_delta);
+    pcfg.stall_min_current_a = declare_parameter(
+      "propulsion_stall_min_current_a", pcfg.stall_min_current_a);
+    pcfg.stall_max_rpm = declare_parameter("propulsion_stall_max_rpm", pcfg.stall_max_rpm);
+    propulsion_cfg_ = pcfg;
+    propulsion_monitor_ = std::make_unique<PropulsionHealthMonitor>(pcfg);
+    steady_start_ = Steady::now();
 
     const double rate_hz = declare_parameter("control_rate_hz", vrx_ ? 50.0 : 20.0);
     if (!std::isfinite(rate_hz) || rate_hz < 1.0 || rate_hz > 1000.0) {
@@ -249,6 +309,50 @@ public:
             velocity_->setMaxSpeed(std::clamp(msg.data, 0.01, max_override_vx_));
           }
         });
+      if (propulsion_cfg_.enabled) {
+        esc_sub_ = create_subscription<mavros_msgs::msg::ESCTelemetry>(
+          "/mavros/esc_telemetry/telemetry", rclcpp::SensorDataQoS().keep_last(1),
+          [this](const mavros_msgs::msg::ESCTelemetry & msg) {
+            const auto l_idx = static_cast<std::size_t>(propulsion_cfg_.esc_left_index);
+            const auto r_idx = static_cast<std::size_t>(propulsion_cfg_.esc_right_index);
+            if (msg.esc_telemetry.size() <= std::max(l_idx, r_idx)) {
+              return;
+            }
+            const auto & left = msg.esc_telemetry[l_idx];
+            const auto & right = msg.esc_telemetry[r_idx];
+            if (left.count == 0U && right.count == 0U &&
+              left.voltage <= 1.0F && right.voltage <= 1.0F &&
+              left.rpm == 0 && right.rpm == 0)
+            {
+              return;
+            }
+            latest_esc_left_current_ = static_cast<double>(left.current);
+            latest_esc_right_current_ = static_cast<double>(right.current);
+            latest_esc_left_rpm_ = static_cast<double>(left.rpm);
+            latest_esc_right_rpm_ = static_cast<double>(right.rpm);
+            if (std::isfinite(left.voltage) && left.voltage > 1.0F &&
+              std::isfinite(right.voltage) && right.voltage > 1.0F)
+            {
+              latest_esc_voltage_ = 0.5 * (static_cast<double>(left.voltage) +
+                static_cast<double>(right.voltage));
+            }
+            esc_received_ = Steady::now();
+            has_esc_sample_ = true;
+          });
+        rc_out_sub_ = create_subscription<mavros_msgs::msg::RCOut>(
+          "/mavros/rc/out", rclcpp::SensorDataQoS().keep_last(1),
+          [this](const mavros_msgs::msg::RCOut & msg) {
+            const auto l_ch = static_cast<std::size_t>(propulsion_cfg_.rc_out_left_channel);
+            const auto r_ch = static_cast<std::size_t>(propulsion_cfg_.rc_out_right_channel);
+            if (msg.channels.size() <= std::max(l_ch, r_ch)) {
+              return;
+            }
+            latest_rc_left_pwm_ = static_cast<int>(msg.channels[l_ch]);
+            latest_rc_right_pwm_ = static_cast<int>(msg.channels[r_ch]);
+            rc_out_received_ = Steady::now();
+            has_rc_out_sample_ = true;
+          });
+      }
     }
 
     status_pub_ = create_publisher<std_msgs::msg::String>(
@@ -317,6 +421,7 @@ private:
     }
     inputs_.u = twist.linear.x;
     inputs_.v = twist.linear.y;
+    latest_yaw_rate_ = twist.angular.z;
     if (thrust_controller_) {
       thrust_controller_->setOdometry(
         twist.linear.x, twist.angular.z, odom_time_.source_ns, now().nanoseconds());
@@ -333,6 +438,67 @@ private:
     inputs_.cmd_age_s = sampleAge(cmd_time_, time, steady, use_sim_time_);
     inputs_.battery_age_s = sampleAge(battery_time_, time, steady, use_sim_time_);
     inputs_.hold_age_s = sampleAge(hold_time_, time, steady, use_sim_time_);
+
+    if (propulsion_monitor_ && propulsion_cfg_.enabled) {
+      const double now_s = std::chrono::duration<double>(steady - steady_start_).count();
+      PropulsionSample ps;
+      const bool esc_fresh = has_esc_sample_ &&
+        std::chrono::duration<double>(steady - esc_received_).count() <
+        propulsion_cfg_.esc_timeout_s;
+      const bool rc_fresh = has_rc_out_sample_ &&
+        std::chrono::duration<double>(steady - rc_out_received_).count() <
+        propulsion_cfg_.esc_timeout_s;
+      if (esc_fresh) {
+        ps.has_esc = true;
+        ps.left_current_a = latest_esc_left_current_;
+        ps.right_current_a = latest_esc_right_current_;
+        ps.left_rpm = latest_esc_left_rpm_;
+        ps.right_rpm = latest_esc_right_rpm_;
+      }
+      if (rc_fresh) {
+        ps.has_rc_out = true;
+        ps.left_pwm = latest_rc_left_pwm_;
+        ps.right_pwm = latest_rc_right_pwm_;
+      }
+      ps.bus_voltage_v = std::isfinite(inputs_.battery_v) ? inputs_.battery_v : latest_esc_voltage_;
+      ps.yaw_rate_radps = latest_yaw_rate_;
+      const auto next_prop = propulsion_monitor_->update(ps, now_s);
+      if (next_prop.state != propulsion_report_.state) {
+        if (next_prop.state == PropulsionState::Fault) {
+          RCLCPP_ERROR(
+            get_logger(),
+            "Propulsion FAULT detected (side=%s, fouled=%s, stalled=%s, "
+            "I=[%.1f, %.1f]A, rpm=[%.0f, %.0f], kQ=[%.2f, %.2f], etaV=[%.1f, %.1f])",
+            toString(next_prop.affected_side),
+            next_prop.fouled ? "true" : "false",
+            next_prop.stalled ? "true" : "false",
+            next_prop.left_current_a, next_prop.right_current_a,
+            next_prop.left_rpm, next_prop.right_rpm,
+            next_prop.left_k_q, next_prop.right_k_q,
+            next_prop.left_eta_v, next_prop.right_eta_v);
+        } else if (next_prop.state == PropulsionState::Warning) {
+          RCLCPP_WARN(
+            get_logger(),
+            "Propulsion WARNING detected (side=%s, overload=%s, asymmetry=%s, "
+            "I=[%.1f, %.1f]A, rpm=[%.0f, %.0f], kQ=[%.2f, %.2f], etaV=[%.1f, %.1f])",
+            toString(next_prop.affected_side),
+            next_prop.overload ? "true" : "false",
+            next_prop.asymmetry ? "true" : "false",
+            next_prop.left_current_a, next_prop.right_current_a,
+            next_prop.left_rpm, next_prop.right_rpm,
+            next_prop.left_k_q, next_prop.right_k_q,
+            next_prop.left_eta_v, next_prop.right_eta_v);
+        } else {
+          RCLCPP_INFO(get_logger(), "Propulsion health returned to normal");
+        }
+      }
+      propulsion_report_ = next_prop;
+      inputs_.propulsion_overload = propulsion_report_.overload;
+      inputs_.propulsion_asymmetry = propulsion_report_.asymmetry;
+      inputs_.propulsion_fouled = propulsion_report_.fouled;
+      inputs_.propulsion_stalled = propulsion_report_.stalled;
+    }
+
     const double elapsed = previous_tick_ > 0 ?
       static_cast<double>(time - previous_tick_) * 1e-9 : cycle_seconds_;
     previous_tick_ = time;
@@ -401,7 +567,19 @@ private:
     jsonNumber(json, "battery_v", inputs_.battery_v);
     jsonNumber(json, "odom_age_s", inputs_.odom_age_s);
     jsonNumber(json, "cmd_age_s", inputs_.cmd_age_s);
-    json << '}';
+    json << ",\"propulsion\":{\"available\":" << std::boolalpha
+         << propulsion_report_.telemetry_available
+         << ",\"state\":\"" << toString(propulsion_report_.state) << "\""
+         << ",\"affected_side\":\"" << toString(propulsion_report_.affected_side) << "\"";
+    jsonNumber(json, "left_current_a", propulsion_report_.left_current_a);
+    jsonNumber(json, "right_current_a", propulsion_report_.right_current_a);
+    jsonNumber(json, "left_rpm", propulsion_report_.left_rpm);
+    jsonNumber(json, "right_rpm", propulsion_report_.right_rpm);
+    jsonNumber(json, "left_k_q", propulsion_report_.left_k_q);
+    jsonNumber(json, "right_k_q", propulsion_report_.right_k_q);
+    jsonNumber(json, "left_eta_v", propulsion_report_.left_eta_v);
+    jsonNumber(json, "right_eta_v", propulsion_report_.right_eta_v);
+    json << "}}";
     std_msgs::msg::String message;
     message.data = json.str();
     status_pub_->publish(message);
@@ -415,6 +593,16 @@ private:
   int64_t previous_tick_{};
   SafetyInputs inputs_;
   SafetyReport report_;
+  PropulsionMonitorConfig propulsion_cfg_;
+  PropulsionReport propulsion_report_;
+  std::unique_ptr<PropulsionHealthMonitor> propulsion_monitor_;
+  Steady::time_point steady_start_{}, esc_received_{}, rc_out_received_{};
+  bool has_esc_sample_{false}, has_rc_out_sample_{false};
+  double latest_esc_left_current_{0.0}, latest_esc_right_current_{0.0};
+  double latest_esc_left_rpm_{0.0}, latest_esc_right_rpm_{0.0};
+  double latest_esc_voltage_{missing};
+  int latest_rc_left_pwm_{1500}, latest_rc_right_pwm_{1500};
+  double latest_yaw_rate_{0.0};
   SampleTime state_time_, odom_time_, cmd_time_, battery_time_, hold_time_;
   std::string fcu_mode_, odom_frame_, fence_frame_;
   Thrust thrust_demand_;
@@ -436,6 +624,8 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::BatteryState>::SharedPtr battery_sub_;
   rclcpp::Subscription<std_msgs::msg::Header>::SharedPtr hold_sub_;
   rclcpp::Subscription<std_msgs::msg::Float64>::SharedPtr speed_override_sub_;
+  rclcpp::Subscription<mavros_msgs::msg::ESCTelemetry>::SharedPtr esc_sub_;
+  rclcpp::Subscription<mavros_msgs::msg::RCOut>::SharedPtr rc_out_sub_;
   rclcpp::TimerBase::SharedPtr tick_, status_tick_;
 };
 }  // namespace usv_fcu_bridge

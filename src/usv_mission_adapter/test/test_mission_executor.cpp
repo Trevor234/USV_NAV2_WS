@@ -393,3 +393,75 @@ TEST(MissionExecutor, StartupEmptyMavrosDoesNotCancelSubsequentMission)
   EXPECT_EQ(ex.nextDirective().kind, NavActionKind::None);
   EXPECT_EQ(ex.status(1.5).state, ExecutorState::Navigating);
 }
+
+TEST(MissionExecutor, CostmapBoundsChunksLongLegAndContinues)
+{
+  ExecutorConfig cfg;
+  cfg.global_costmap_half_width_m = 60.0;
+  cfg.global_costmap_half_height_m = 60.0;
+  cfg.costmap_bounds_margin_m = 2.0;  // effective +/-58 m around boat
+  MissionExecutor ex(cfg);
+  ex.setOrigin(kOrigin);
+  ex.onOdometry({0.0, 0.0, 0.0}, 0.0);
+
+  // 3 waypoints heading north: ~33 m, ~55 m (inside), ~89 m (outside from y=0, inside from y=55)
+  const auto plan = parseOk(R"({
+    "type": "mission",
+    "version": 1,
+    "mission_id": "m-chunk",
+    "seq": 1,
+    "waypoints": [
+      {"id": 1, "lat": 30.89015, "lon": 121.89280, "mode": "normal"},
+      {"id": 2, "lat": 30.89035, "lon": 121.89280, "mode": "normal"},
+      {"id": 3, "lat": 30.89065, "lon": 121.89280, "mode": "normal"}
+    ]
+  })");
+
+  ASSERT_TRUE(ex.submitPlan(plan, 1.0).ok);
+
+  // Chunk 1 should only contain the first 2 waypoints within +/-58 m.
+  auto d1 = ex.nextDirective();
+  ASSERT_EQ(d1.kind, NavActionKind::SendThroughPoses);
+  ASSERT_EQ(d1.poses.size(), 2U);
+  ex.onActionSent();
+  ex.onActionAccepted();
+
+  // Boat reaches WP2 (~55.6 m north), chunk 1 completes -> chunk 2 dispatches WP3.
+  ex.onOdometry({0.0, 55.6, kPi / 2.0}, 20.0);
+  ex.onActionFinished(ActionResult::Succeeded, 20.0);
+  auto d2 = ex.nextDirective();
+  ASSERT_EQ(d2.kind, NavActionKind::SendThroughPoses);
+  ASSERT_EQ(d2.poses.size(), 1U);
+  ex.onActionSent();
+  ex.onActionAccepted();
+  ex.onActionFinished(ActionResult::Succeeded, 35.0);
+  EXPECT_EQ(ex.status(35.0).state, ExecutorState::Succeeded);
+}
+
+TEST(MissionExecutor, CostmapBoundsFailsFastWhenFirstGoalOutsideWindow)
+{
+  ExecutorConfig cfg;
+  cfg.global_costmap_half_width_m = 60.0;
+  cfg.global_costmap_half_height_m = 60.0;
+  cfg.costmap_bounds_margin_m = 2.0;
+  MissionExecutor ex(cfg);
+  ex.setOrigin(kOrigin);
+  ex.onOdometry({0.0, 0.0, 0.0}, 0.0);
+
+  // WP1 is ~89 m north (> 58 m limit, but inside 250 m geofence).
+  const auto plan = parseOk(R"({
+    "type": "mission",
+    "version": 1,
+    "mission_id": "m-oob",
+    "seq": 1,
+    "waypoints": [
+      {"id": 1, "lat": 30.89065, "lon": 121.89280, "mode": "normal"}
+    ]
+  })");
+
+  ASSERT_TRUE(ex.submitPlan(plan, 1.0).ok);
+  const auto st = ex.status(1.0);
+  EXPECT_EQ(st.state, ExecutorState::Failed);
+  EXPECT_NE(st.error.find("goal_outside_costmap"), std::string::npos);
+  EXPECT_EQ(ex.nextDirective().kind, NavActionKind::None);
+}

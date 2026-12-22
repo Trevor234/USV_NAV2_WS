@@ -24,7 +24,10 @@ void validate(const Settings & c)
   const float coupling = f.mass * f.xg - 0.5f * (f.Yr_dot + f.Nv_dot);
   const float values[] = {
     c.model_dt, c.control_dt, c.temperature, c.noise_corr_rho, c.noise_std.a, c.noise_std.b,
-    c.cruise_speed, c.lookahead, c.approach_distance, c.half_length, c.half_beam,
+    c.cruise_speed, c.lookahead, c.approach_distance, c.lookahead_time, c.min_lookahead,
+    c.max_lookahead, c.min_approach_speed, c.approach_stop_distance, c.path_align_huber_delta,
+    c.sideslip_coeff, c.lat_accel_max, c.curvature_wz_margin, c.min_curvature_speed,
+    c.curvature_decel_mps2, c.curvature_react_time_s, c.half_length, c.half_beam,
     c.costmap_weight, c.path_align_weight, c.path_follow_weight, c.path_angle_weight,
     c.goal_weight, c.goal_angle_weight, c.forward_weight, c.rate_weight, c.effort_weight,
     l.vx_min, l.vx_max, l.max_override_speed, l.wz_max, l.ax_min, l.ax_max, l.az_max, l.ax_min_cmd,
@@ -37,6 +40,11 @@ void validate(const Settings & c)
     c.fossen_substeps > 32 || c.control_dt <= 0 || c.model_dt < c.control_dt ||
     c.temperature <= 0 || std::abs(c.noise_corr_rho) >= 1 || c.noise_std.a < 0 ||
     c.noise_std.b < 0 || c.cruise_speed <= 0 || c.lookahead <= 0 || c.approach_distance <= 0 ||
+    c.lookahead_time < 0 || c.min_lookahead <= 0 || c.max_lookahead < c.min_lookahead ||
+    c.min_approach_speed < 0 || c.approach_stop_distance < 0 || c.path_align_huber_delta < 0 ||
+    c.sideslip_coeff < 0 || c.lat_accel_max <= 0 || c.curvature_wz_margin <= 0 ||
+    c.curvature_wz_margin > 1.0f || c.min_curvature_speed < 0 ||
+    c.curvature_decel_mps2 <= 0 || c.curvature_react_time_s < 0 ||
     c.half_length <= 0 || c.half_beam <= 0 || !std::isfinite(c.collision_cost) ||
     c.collision_cost <= 0 || l.vx_min > 0 || l.vx_max <= 0 || l.max_override_speed < 0 ||
     l.wz_max <= 0 ||
@@ -47,6 +55,31 @@ void validate(const Settings & c)
   {
     throw std::invalid_argument("Invalid USV MPPI solver configuration");
   }
+}
+
+float computeCurvatureSpeedCap(const Settings & c, const Problem & p, float ref_speed)
+{
+  const float ceiling = effectiveSpeedCeiling(c, p.speed_limit, p.speed_limit_override);
+  if (!c.curvature_speed_limit_enabled || c.model != MotionModel::lag_diffdrive ||
+    p.path.size < 7 || p.path.points[p.path.size - 1].s < 2.0f)
+  {
+    return ceiling;
+  }
+  const float u_ref = std::max(0.0f, ref_speed);
+  const float react_dist = c.curvature_react_time_s * u_ref;
+  float cap = ceiling;
+  for (int i = 0; i < p.path.size; ++i) {
+    const float kappa = p.path.points[i].kappa;
+    if (kappa <= 1.e-4f) {continue;}
+    const float u_lat = std::sqrt(c.lat_accel_max / kappa);
+    const float u_wz = (c.curvature_wz_margin * c.lag.wz_max) / kappa;
+    const float u_pt = std::max(c.min_curvature_speed, std::min(u_lat, u_wz));
+    const float brake_s = std::max(0.0f, p.path.points[i].s - react_dist);
+    const float u_env = std::sqrt(u_pt * u_pt + 2.0f * c.curvature_decel_mps2 * brake_s);
+    cap = std::min(cap, u_env);
+  }
+  // Outer min guarantees curvature limiting never raises an external lower speed limit.
+  return std::min(ceiling, cap);
 }
 
 std::array<std::uint32_t, 4> philox(
@@ -187,6 +220,32 @@ void preparePath(ReferencePath & path)
     b.s = a.s + std::sqrt(length_sq);
   }
   path.points[path.size - 1].heading = previous_heading;
+  const float local_end = path.points[path.size - 1].s;
+  if (!std::isfinite(path.total_remaining_s) || path.total_remaining_s < local_end) {
+    path.total_remaining_s = local_end;
+  }
+  for (int i = 0; i < path.size; ++i) {
+    path.points[i].kappa = 0.0f;
+  }
+  // Use a +/-3-point (~1.5 m) chord-span central difference so 5 deg HybridAStar
+  // heading discretization does not produce spurious curvature spikes.
+  if (path.size >= 7 && local_end >= 2.0f) {
+    constexpr int kSpan = 3;
+    for (int i = kSpan; i + kSpan < path.size; ++i) {
+      const float ds = path.points[i + kSpan].s - path.points[i - kSpan].s;
+      if (ds > 1.e-3f) {
+        const float dtheta = std::abs(
+          angle(path.points[i + kSpan].heading - path.points[i - kSpan].heading));
+        path.points[i].kappa = dtheta / ds;
+      }
+    }
+    for (int i = 0; i < kSpan; ++i) {
+      path.points[i].kappa = path.points[kSpan].kappa;
+    }
+    for (int i = path.size - kSpan; i < path.size; ++i) {
+      path.points[i].kappa = path.points[path.size - 1 - kSpan].kappa;
+    }
+  }
 }
 
 MotionModel parseMotionModel(const std::string & value)
@@ -249,7 +308,14 @@ void MppiSolver::makeGuide(const Problem & p)
   int cursor = 0;
   for (int t = 0; t < c.time_steps; ++t) {
     const auto projection = matchPath(p.path, s, cursor, t == 0);
-    const auto target = projection.progress + c.lookahead;
+    const float distance = std::hypot(s.x - p.path.goal.x, s.y - p.path.goal.y);
+    const float rem_s = std::max(0.0f, p.path.total_remaining_s - projection.progress);
+    const float d_eff = std::max(distance, rem_s);
+    const float target_v = approachSpeed(c, p, d_eff);
+    const float l_eff = (c.lookahead_time > 0.0f) ?
+      clamp(c.lookahead_time * std::max(s.u, target_v), c.min_lookahead, c.max_lookahead) :
+      c.lookahead;
+    const auto target = projection.progress + l_eff;
     int end = cursor + 1;
     while (end < p.path.size - 1 && p.path.points[end].s < target) {++end;}
     const auto & b = p.path.points[end < p.path.size ? end : 0];
@@ -261,11 +327,11 @@ void MppiSolver::makeGuide(const Problem & p)
       x = a.x + fraction * a.dx;
       y = a.y + fraction * a.dy;
     }
-    const float distance = std::hypot(s.x - p.path.goal.x, s.y - p.path.goal.y);
     const float heading = std::atan2(y - s.y, x - s.x);
-    const float near = 1.0f - clamp(distance / c.approach_distance, 0.0f, 1.0f);
-    const float error = angle(heading + square(near) * angle(p.path.goal.psi - heading) - s.psi);
-    const float u = approachSpeed(c, p, distance) * clamp(1.0f - 0.5f * std::abs(error), 0.25f, 1.0f);
+    const float near = 1.0f - clamp(d_eff / c.approach_distance, 0.0f, 1.0f);
+    const float angle_blend = p.ignore_goal_angle ? 0.0f : square(near);
+    const float error = angle(heading + angle_blend * angle(p.path.goal.psi - heading) - s.psi);
+    const float u = target_v * clamp(1.0f - 0.5f * std::abs(error), 0.25f, 1.0f);
     const float r = clamp(0.8f * error - 0.5f * s.r, -c.lag.wz_max, c.lag.wz_max);
     Control cmd{u, r};
     if (c.model == MotionModel::fossen_3dof) {
@@ -291,28 +357,39 @@ Solution MppiSolver::solve(const Problem & p, const Control * noise, std::size_t
   {
     throw std::invalid_argument("Invalid USV MPPI solve inputs");
   }
-  makeGuide(p);
+  Problem solved = p;
+  const float ref_speed = (previous_.a > 1.e-3f) ? previous_.a : std::max(0.0f, solved.state.u);
+  solved.curvature_speed_cap = std::min(
+    solved.curvature_speed_cap, computeCurvatureSpeedCap(c, solved, ref_speed));
+  makeGuide(solved);
   for (int i = 0; i < c.iteration_count; ++i) {
-    iterate(p, noise);
+    iterate(solved, noise);
     if (i + 1 < c.iteration_count) {
       std::copy_n(selected_.begin(), c.time_steps, nominal_.begin());
     }
   }
   const auto final = rollout(
-    c, p, previous_, 0, nullptr, nullptr, nullptr, selected_.data(), trajectory_.data());
+    c, solved, previous_, 0, nullptr, nullptr, nullptr, selected_.data(), trajectory_.data());
   Reduction best{std::numeric_limits<double>::infinity(), c.batch_size, 0};
   for (int k = 0; k < c.batch_size; ++k) {
     const auto & score = scores_[k];
     best = merge(best, {score.cost, k, score.collisions > 0});
   }
+  double sum_w = 0.0, sum_w2 = 0.0;
+  for (int k = 0; k < c.batch_size; ++k) {
+    const double w = weight(scores_[k].cost, best.cost, c.temperature);
+    sum_w += w;
+    sum_w2 += w * w;
+  }
+  const double ess = sum_w2 > 0.0 ? (sum_w * sum_w / sum_w2) : 0.0;
   const bool valid = final.collisions == 0 && std::isfinite(final.cost);
   const auto command = selected_[0];
   if (valid) {
     previous_ = command;
     std::copy_n(next_nominal_.begin(), c.time_steps, nominal_.begin());
   }
-  return {command, advance(c, p.state, command, c.control_dt), best.cost,
-    static_cast<double>(best.collided) / c.batch_size, valid};
+  return {command, advance(c, solved.state, command, c.control_dt), best.cost,
+    static_cast<double>(best.collided) / c.batch_size, ess, solved.curvature_speed_cap, valid};
 }
 
 }  // namespace usv_mppi_cuda

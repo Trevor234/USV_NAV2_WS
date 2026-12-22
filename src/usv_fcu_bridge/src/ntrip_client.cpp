@@ -451,6 +451,20 @@ std::vector<std::vector<std::uint8_t>> splitRtcmForMavros(
   return chunks;
 }
 
+double effectiveRtcmTimeoutS(
+  double rtcm_timeout_s, double no_fix_rtcm_timeout_s, bool waiting_for_gnss_gga)
+{
+  const double base = (std::isfinite(rtcm_timeout_s) && rtcm_timeout_s > 0.0) ?
+    rtcm_timeout_s : 15.0;
+  if (!waiting_for_gnss_gga) {
+    return base;
+  }
+  if (!std::isfinite(no_fix_rtcm_timeout_s) || no_fix_rtcm_timeout_s < base) {
+    return base;
+  }
+  return no_fix_rtcm_timeout_s;
+}
+
 void HttpChunkedDecoder::reset()
 {
   state_ = State::SizeLine;

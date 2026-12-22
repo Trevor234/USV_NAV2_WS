@@ -92,12 +92,21 @@ SafetyReport SafetyMonitor::evaluate(const SafetyInputs & in)
     out.reasons |= BatteryMissing;
   }
 
-  constexpr uint32_t immediate_faults = Geofence | Overspeed | CriticalBattery |
-    OdomInvalid | CommandInvalid;
+  if (in.propulsion_overload) {out.reasons |= PropulsionOverload;}
+  if (in.propulsion_asymmetry) {out.reasons |= PropulsionAsymmetry;}
+  if (in.propulsion_fouled) {out.reasons |= PropulsionFouled;}
+  if (in.propulsion_stalled) {out.reasons |= PropulsionStalled;}
+
+  const uint32_t propulsion_faults = config_.propulsion_fault_triggers_failsafe ?
+    (PropulsionFouled | PropulsionStalled) : 0U;
+  const uint32_t non_blocking_warnings = LowBattery | PropulsionOverload | PropulsionAsymmetry |
+    (config_.propulsion_fault_triggers_failsafe ? 0U : (PropulsionFouled | PropulsionStalled));
+  const uint32_t immediate_faults = Geofence | Overspeed | CriticalBattery |
+    OdomInvalid | CommandInvalid | propulsion_faults;
   constexpr uint32_t watchdogs = StateTimeout | OdomTimeout | CommandTimeout | BatteryTimeout;
   if ((out.reasons & immediate_faults) || (was_active_ && (out.reasons & watchdogs))) {
     out.state = SafetyState::Failsafe;
-  } else if ((out.reasons & ~LowBattery) == 0U) {
+  } else if ((out.reasons & ~non_blocking_warnings) == 0U) {
     out.state = SafetyState::Active;
     was_active_ = true;
   }

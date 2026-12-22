@@ -15,6 +15,7 @@
 #include "tf2/utils.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
+#include "usv_mppi_cuda/mppi_math.hpp"
 #include "usv_mppi_cuda/mppi_solver.hpp"
 #include "usv_mppi_cuda/path_projection.hpp"
 
@@ -92,7 +93,21 @@ public:
       number("noise_std_b", c.noise_std.b);
       number("cruise_speed", c.cruise_speed);
       number("lookahead", c.lookahead);
+      number("lookahead_time", c.lookahead_time);
+      number("min_lookahead", c.min_lookahead);
+      number("max_lookahead", c.max_lookahead);
       number("approach_distance", c.approach_distance);
+      number("min_approach_speed", c.min_approach_speed);
+      number("approach_stop_distance", c.approach_stop_distance);
+      number("path_align_huber_delta", c.path_align_huber_delta);
+      number("sideslip_coeff", c.sideslip_coeff);
+      c.curvature_speed_limit_enabled = param(
+        "curvature_speed_limit_enabled", c.curvature_speed_limit_enabled);
+      number("lat_accel_max", c.lat_accel_max);
+      number("curvature_wz_margin", c.curvature_wz_margin);
+      number("min_curvature_speed", c.min_curvature_speed);
+      number("curvature_decel_mps2", c.curvature_decel_mps2);
+      number("curvature_react_time_s", c.curvature_react_time_s);
       number("half_length", c.half_length);
       number("half_beam", c.half_beam);
       number("costmap_weight", c.costmap_weight);
@@ -303,7 +318,7 @@ public:
 
   geometry_msgs::msg::TwistStamped computeVelocityCommands(
     const geometry_msgs::msg::PoseStamped & pose, const geometry_msgs::msg::Twist & velocity,
-    nav2_core::GoalChecker *) override
+    nav2_core::GoalChecker * goal_checker) override
   {
     const std::lock_guard<std::mutex> lock(mutex_);
     if (!active_ || plan_.poses.empty() || plan_.header.frame_id.empty()) {
@@ -327,6 +342,15 @@ public:
     }
     problem_.speed_limit = speed_limit_;
     problem_.speed_limit_override = speed_limit_override_;
+    problem_.ignore_goal_angle = false;
+    if (goal_checker != nullptr) {
+      geometry_msgs::msg::Pose pose_tol;
+      geometry_msgs::msg::Twist vel_tol;
+      if (goal_checker->getTolerances(pose_tol, vel_tol)) {
+        problem_.ignore_goal_angle = std::abs(tf2::getYaw(pose_tol.orientation)) >= 2.8;
+      }
+    }
+    problem_.curvature_speed_cap = 1.e6f;
     updatePath(pathTransform(pose.header.stamp));
     copyCostmap();
 
@@ -457,20 +481,25 @@ private:
         entry = {static_cast<float>(point.x()), static_cast<float>(point.y())};
       };
     append(last);
-    const double spacing = std::max(0.25, prune_distance_ / (max_path_points - 2.0));
+    const float speed_ceiling = effectiveSpeedCeiling(
+      solver_->settings(), problem_.speed_limit, problem_.speed_limit_override);
+    const double effective_prune = std::max<double>(
+      prune_distance_,
+      6.0 * std::max<double>(std::max(0.0f, problem_.state.u), speed_ceiling));
+    const double spacing = std::max(0.25, effective_prune / (max_path_points - 2.0));
     double progress = 0.0;
     for (std::size_t i = start + 1; i < plan_.poses.size(); ++i) {
       const auto next = position(plan_.poses[i]);
       const double length = std::hypot(next.x() - last.x(), next.y() - last.y());
       if (length > 1.e-6) {
-        while (spacing * path.size <= std::min<double>(prune_distance_, progress + length) &&
+        while (spacing * path.size <= std::min<double>(effective_prune, progress + length) &&
           path.size < max_path_points - 1)
         {
           append(last.lerp(next, (spacing * path.size - progress) / length));
         }
-        if (progress + length >= prune_distance_) {
-          if (spacing * (path.size - 1) < prune_distance_ - 1.e-5) {
-            append(last.lerp(next, (prune_distance_ - progress) / length));
+        if (progress + length >= effective_prune) {
+          if (spacing * (path.size - 1) < effective_prune - 1.e-5) {
+            append(last.lerp(next, (effective_prune - progress) / length));
           }
           break;
         }
@@ -481,6 +510,19 @@ private:
       }
       last = next;
     }
+    // Accumulate true global remaining arc length directly in plan_ frame (rigid TF preserves length).
+    double total_remaining = 0.0;
+    if (start + 1 < plan_.poses.size()) {
+      const auto & p0 = plan_.poses[start].pose.position;
+      const auto & p1 = plan_.poses[start + 1].pose.position;
+      total_remaining += (1.0 - fraction) * std::hypot(p1.x - p0.x, p1.y - p0.y);
+      for (std::size_t i = start + 1; i + 1 < plan_.poses.size(); ++i) {
+        const auto & a = plan_.poses[i].pose.position;
+        const auto & b = plan_.poses[i + 1].pose.position;
+        total_remaining += std::hypot(b.x - a.x, b.y - a.y);
+      }
+    }
+    path.total_remaining_s = static_cast<float>(total_remaining);
     preparePath(path);
   }
 
@@ -544,7 +586,8 @@ private:
     status.data = nlohmann::json{
       {"backend", solver_->backend()}, {"motion_model", motionModelName(c.model)},
       {"batch_size", c.batch_size}, {"time_steps", c.time_steps}, {"solve_time_ms", sample.solve_ms},
-      {"min_cost", s.min_cost}, {"collision_ratio", s.collision_ratio},
+      {"min_cost", s.min_cost}, {"collision_ratio", s.collision_ratio}, {"ess", s.ess},
+      {"curvature_speed_cap", s.curvature_speed_cap},
       {"u_cmd", sample.u_cmd}, {"r_cmd", sample.r_cmd}}.dump();
     status_pub_->publish(status);
   }

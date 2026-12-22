@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
+#include <sstream>
 #include <utility>
 
 namespace usv_mission_adapter
@@ -472,6 +474,12 @@ void MissionExecutor::rebuildLeg(size_t start_order_pos)
     if (pos > start_order_pos && wp.nav_profile != leg_profile) {
       break;
     }
+    if (pos > start_order_pos && costmapBoundsEnabled()) {
+      double dx = 0.0, dy = 0.0, lim_x = 0.0, lim_y = 0.0;
+      if (!isPoseWithinCostmap(projected_waypoints_[wp_idx], dx, dy, lim_x, lim_y)) {
+        break;
+      }
+    }
     active_leg_indices_.push_back(wp_idx);
     active_leg_poses_.push_back(projected_waypoints_[wp_idx]);
     if (wp.mode != WaypointMode::Normal) {
@@ -500,6 +508,21 @@ void MissionExecutor::startNextLegFromCursor(double now_s)
   if (active_leg_poses_.empty()) {
     handleSequenceComplete(now_s);
     return;
+  }
+  if (costmapBoundsEnabled()) {
+    double dx = 0.0, dy = 0.0, lim_x = 0.0, lim_y = 0.0;
+    if (!isPoseWithinCostmap(active_leg_poses_.front(), dx, dy, lim_x, lim_y)) {
+      const size_t wp_idx = active_leg_indices_.front();
+      error_message_ = formatOutOfBoundsError(
+        "wp[" + std::to_string(wp_idx) + "]", dx, dy, lim_x, lim_y);
+      active_leg_indices_.clear();
+      active_leg_poses_.clear();
+      active_leg_subindex_ = 0;
+      state_ = ExecutorState::Failed;
+      need_send_ = false;
+      desired_send_kind_ = NavActionKind::None;
+      return;
+    }
   }
   state_ = ExecutorState::Navigating;
   desired_hold_goal_checker_ = false;
@@ -648,6 +671,19 @@ void MissionExecutor::enterOrbit(size_t wp_idx, double now_s)
   orbit_started_s_ = now_s;
 
   buildOrbitLapPoses(orbit_center_, orbit_radius_m_, orbit_dir_);
+  if (costmapBoundsEnabled()) {
+    for (size_t i = 0; i < orbit_lap_poses_.size(); ++i) {
+      double dx = 0.0, dy = 0.0, lim_x = 0.0, lim_y = 0.0;
+      if (!isPoseWithinCostmap(orbit_lap_poses_[i], dx, dy, lim_x, lim_y)) {
+        error_message_ = formatOutOfBoundsError(
+          "orbit[" + std::to_string(i) + "]", dx, dy, lim_x, lim_y);
+        state_ = ExecutorState::Failed;
+        need_send_ = false;
+        desired_send_kind_ = NavActionKind::None;
+        return;
+      }
+    }
+  }
   published_path_ = orbit_lap_poses_;
   state_ = ExecutorState::Orbiting;
   desired_hold_goal_checker_ = false;
@@ -668,6 +704,13 @@ bool MissionExecutor::startDirectRtl(
     return false;
   }
   Pose dest = project(*origin_, target);
+  if (costmapBoundsEnabled()) {
+    double dx = 0.0, dy = 0.0, lim_x = 0.0, lim_y = 0.0;
+    if (!isPoseWithinCostmap(dest, dx, dy, lim_x, lim_y)) {
+      err_out = formatOutOfBoundsError("rtl_target", dx, dy, lim_x, lim_y);
+      return false;
+    }
+  }
   if (boat_pose_) {
     const double dx = dest.east - boat_pose_->east;
     const double dy = dest.north - boat_pose_->north;
@@ -727,6 +770,16 @@ bool MissionExecutor::startBacktrackRtl(
   if (route.empty()) {
     err_out = "home_position_and_breadcrumbs_unavailable";
     return false;
+  }
+  if (costmapBoundsEnabled()) {
+    for (size_t i = 0; i < route.size(); ++i) {
+      double dx = 0.0, dy = 0.0, lim_x = 0.0, lim_y = 0.0;
+      if (!isPoseWithinCostmap(route[i], dx, dy, lim_x, lim_y)) {
+        err_out = formatOutOfBoundsError(
+          "backtrack_rtl[" + std::to_string(i) + "]", dx, dy, lim_x, lim_y);
+        return false;
+      }
+    }
   }
 
   orientPoses(route);
@@ -1148,6 +1201,44 @@ CommandOutcome MissionExecutor::handleCommand(const MissionCommand & cmd, double
   return outcome;
 }
 
+bool MissionExecutor::costmapBoundsEnabled() const
+{
+  return boat_pose_.has_value() &&
+         std::isfinite(config_.global_costmap_half_width_m) &&
+         std::isfinite(config_.global_costmap_half_height_m) &&
+         config_.global_costmap_half_width_m > 0.0 &&
+         config_.global_costmap_half_height_m > 0.0;
+}
+
+bool MissionExecutor::isPoseWithinCostmap(
+  const Pose & pose, double & dx_out, double & dy_out,
+  double & lim_x_out, double & lim_y_out) const
+{
+  if (!boat_pose_) {
+    dx_out = dy_out = lim_x_out = lim_y_out = 0.0;
+    return true;
+  }
+  const double margin = std::isfinite(config_.costmap_bounds_margin_m) ?
+    std::max(0.0, config_.costmap_bounds_margin_m) : 0.0;
+  lim_x_out = std::max(0.0, config_.global_costmap_half_width_m - margin);
+  lim_y_out = std::max(0.0, config_.global_costmap_half_height_m - margin);
+  dx_out = pose.east - boat_pose_->east;
+  dy_out = pose.north - boat_pose_->north;
+  return std::abs(dx_out) <= lim_x_out && std::abs(dy_out) <= lim_y_out;
+}
+
+std::string MissionExecutor::formatOutOfBoundsError(
+  const std::string & label, double dx, double dy, double lim_x, double lim_y) const
+{
+  std::ostringstream oss;
+  oss.imbue(std::locale::classic());
+  oss << std::fixed << std::setprecision(1)
+      << "goal_outside_costmap: " << label << " offset ("
+      << dx << ", " << dy << ")m exceeds rolling costmap +/-("
+      << lim_x << ", " << lim_y << ")m";
+  return oss.str();
+}
+
 double MissionExecutor::remainingHoldSeconds(double now_s) const
 {
   if (hold_duration_s_ <= 0.0) {
@@ -1175,6 +1266,16 @@ void MissionExecutor::tick(double now_s)
     }
     if (hold_type_ == HoldType::StationKeep && boat_pose_) {
       if (currentHoldDistance() > hold_radius_m_) {
+        if (costmapBoundsEnabled()) {
+          double dx = 0.0, dy = 0.0, lim_x = 0.0, lim_y = 0.0;
+          if (!isPoseWithinCostmap(hold_anchor_, dx, dy, lim_x, lim_y)) {
+            error_message_ = formatOutOfBoundsError("hold_anchor", dx, dy, lim_x, lim_y);
+            state_ = ExecutorState::Failed;
+            need_send_ = false;
+            desired_send_kind_ = NavActionKind::None;
+            return;
+          }
+        }
         state_ = ExecutorState::HoldReturning;
         desired_hold_goal_checker_ = true;
         desired_send_kind_ = NavActionKind::SendToPose;

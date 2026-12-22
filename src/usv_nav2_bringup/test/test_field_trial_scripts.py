@@ -395,3 +395,15 @@ def test_readiness_gates_pass_when_rtk_fixed_and_guided_armed():
         server.stop()
 
     assert [m['mission_id'] for m in server.received_missions] == ['small-r1-S1']
+
+
+def test_lake_scripts_default_to_expected_trial_profiles():
+    expected = {
+        'field_small_lake_test.sh': 'lake_trials',
+        'field_large_lake_test.sh': 'large_lake',
+    }
+    for script_name, profile in expected.items():
+        content = (SCRIPTS_DIR / script_name).read_text(encoding='utf-8')
+        assert f'TRIAL_PROFILE="{profile}"' in content, script_name
+        assert '"trial_profile:=${TRIAL_PROFILE}"' in content, script_name
+        assert '--trial-profile)' in content, script_name

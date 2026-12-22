@@ -30,6 +30,7 @@ def generate_launch_description():
     default_rviz_config = share / 'config' / 'real_usv.rviz'
     real_safe_params = share / 'config' / 'nav2_params_real_safe.yaml'
     lake_trials_params = share / 'config' / 'nav2_params_lake_trials.yaml'
+    large_lake_params = share / 'config' / 'nav2_params_large_lake.yaml'
     rosbag_arguments = [
         DeclareLaunchArgument('enable_rosbag', default_value='false', choices=['false', 'true']),
         DeclareLaunchArgument('rosbag_dir', default_value=''),
@@ -44,7 +45,7 @@ def generate_launch_description():
         DeclareLaunchArgument('rosbag_max_size_mb', default_value='',
                               description='Empty uses rosbag_record.yaml (shipped default 1024 MiB)'),
         DeclareLaunchArgument('rosbag_max_duration_s', default_value='',
-                              description='Empty uses rosbag_record.yaml (shipped default 600 s)'),
+                              description='Empty uses rosbag_record.yaml (shipped default 300 s)'),
         DeclareLaunchArgument('rosbag_min_free_gb', default_value='',
                               description='Empty uses rosbag_record.yaml (shipped default 2.0 GiB)'),
         DeclareLaunchArgument('rosbag_start_paused', default_value='false', choices=['false', 'true']),
@@ -119,8 +120,8 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'trial_profile',
             default_value='real_safe',
-            choices=['real_safe', 'lake_trials'],
-            description='Nav2 parameter overlay profile: real_safe or lake_trials',
+            choices=['real_safe', 'lake_trials', 'large_lake'],
+            description='Nav2 parameter overlay profile: real_safe, lake_trials, or large_lake',
         ),
         DeclareLaunchArgument(
             'params_file',
@@ -237,9 +238,12 @@ def generate_launch_description():
                 'mppi_backend': LaunchConfiguration('mppi_backend'),
                 'perception_backend': LaunchConfiguration('perception_backend'),
                 'params_file': PythonExpression([
-                    "'", LaunchConfiguration('params_file'), "' or ('",
-                    LaunchConfiguration('trial_profile'), "' == 'lake_trials' and '",
-                    str(lake_trials_params), "' or '", str(real_safe_params), "')",
+                    "'", LaunchConfiguration('params_file'), "' or (",
+                    "'", str(large_lake_params), "' if '",
+                    LaunchConfiguration('trial_profile'), "' == 'large_lake' else (",
+                    "'", str(lake_trials_params), "' if '",
+                    LaunchConfiguration('trial_profile'), "' == 'lake_trials' else '",
+                    str(real_safe_params), "'))",
                 ]),
                 'mission_source': LaunchConfiguration('mission_source'),
                 'enable_ws_gateway': 'true',

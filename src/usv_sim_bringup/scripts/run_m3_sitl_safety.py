@@ -516,7 +516,7 @@ def check_mavros_packet(packet):
 def system_time(run):
     pid = run.process.pid('mavros_node')
     denylist, = run.params('/mavros', ['plugin_denylist'])
-    check(list(denylist.string_array_value) == ['sys_time'], 'sys_time denylist was not applied')
+    check('sys_time' in list(denylist.string_array_value), 'sys_time denylist was not applied')
     log = run.process.log.read_text(encoding='utf-8', errors='replace')
     check('Plugin sys_time ignored' in log and 'Plugin sys_time initialized' not in log,
           'MAVROS log did not confirm sys_time was excluded')

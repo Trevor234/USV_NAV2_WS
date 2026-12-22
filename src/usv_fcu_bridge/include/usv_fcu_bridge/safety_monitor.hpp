@@ -23,6 +23,7 @@ struct SafetyConfig
   double battery_timeout_s{3.0};
   double hold_timeout_s{1.0};
   bool require_battery{false};
+  bool propulsion_fault_triggers_failsafe{true};
 };
 
 inline constexpr double missing = std::numeric_limits<double>::quiet_NaN(); // 数据缺失/尚未收到
@@ -41,6 +42,10 @@ struct SafetyInputs
   double battery_age_s{missing};
   double battery_v{missing};
   double hold_age_s{missing};
+  bool propulsion_overload{false};
+  bool propulsion_asymmetry{false};
+  bool propulsion_fouled{false};
+  bool propulsion_stalled{false};
 };
 
 enum class SafetyState {Active, Standby, Failsafe};
@@ -53,6 +58,8 @@ enum Reason : uint32_t
   Overspeed = 1U << 12, BatteryMissing = 1U << 13, BatteryTimeout = 1U << 14,
   LowBattery = 1U << 15, CriticalBattery = 1U << 16,
   MissionHold = 1U << 17,
+  PropulsionOverload = 1U << 18, PropulsionAsymmetry = 1U << 19,
+  PropulsionFouled = 1U << 20, PropulsionStalled = 1U << 21,
 };
 
 struct SafetyReport

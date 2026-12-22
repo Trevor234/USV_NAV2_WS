@@ -153,3 +153,63 @@ TEST(OdomTfBridge, ValidFixAndRtkGate)
   EXPECT_FALSE(usv_localization::rtkGateSatisfied(6, 36001, true, true));
   EXPECT_TRUE(usv_localization::rtkGateSatisfied(5, 0, false, false));
 }
+
+TEST(OdomTfBridge, DecodeEkfStatusReportAndGnssWarnings)
+{
+  mavros_msgs::msg::Mavlink raw;
+  raw.framing_status = mavros_msgs::msg::Mavlink::FRAMING_OK;
+  raw.magic = mavros_msgs::msg::Mavlink::MAVLINK_V20;
+  raw.msgid = 193U;
+  // flags at offset 20..21: attitude(0), vel_h(1), pos_h_rel(3), pos_h_abs(4), gps_glitch(15)
+  const uint16_t flags = (1U << 0) | (1U << 1) | (1U << 3) | (1U << 4) | (1U << 15);
+  std::array<uint8_t, 26> bytes{};
+  bytes[20] = static_cast<uint8_t>(flags & 0xFFU);
+  bytes[21] = static_cast<uint8_t>((flags >> 8U) & 0xFFU);
+  raw.len = 22U;
+  raw.payload64.resize(4U, 0ULL);
+  for (size_t i = 0; i < raw.len; ++i) {
+    raw.payload64[i / 8U] |= static_cast<uint64_t>(bytes[i]) << ((i % 8U) * 8U);
+  }
+
+  const auto est = usv_localization::decodeEkfStatusReport(raw);
+  ASSERT_TRUE(est.has_value());
+  EXPECT_TRUE(est->attitude_status_flag);
+  EXPECT_TRUE(est->velocity_horiz_status_flag);
+  EXPECT_FALSE(est->velocity_vert_status_flag);
+  EXPECT_TRUE(est->pos_horiz_rel_status_flag);
+  EXPECT_TRUE(est->pos_horiz_abs_status_flag);
+  EXPECT_FALSE(est->const_pos_mode_status_flag);
+  EXPECT_TRUE(est->gps_glitch_status_flag);
+
+  // MAVLink v2 zero-truncated packet (high flag byte 0x00 truncated -> len=21)
+  mavros_msgs::msg::Mavlink trunc = raw;
+  trunc.payload64.assign(4U, 0ULL);
+  trunc.payload64[2] = static_cast<uint64_t>(0x1BU) << 32U;  // offset 20 = 0x1B, offset 21 = 0x00
+  trunc.len = 21U;
+  const auto est_trunc = usv_localization::decodeEkfStatusReport(trunc);
+  ASSERT_TRUE(est_trunc.has_value());
+  EXPECT_TRUE(est_trunc->attitude_status_flag);
+  EXPECT_TRUE(est_trunc->pos_horiz_abs_status_flag);
+  EXPECT_FALSE(est_trunc->gps_glitch_status_flag);
+
+  // Non-193 or bad framing returns nullopt
+  raw.msgid = 32U;
+  EXPECT_FALSE(usv_localization::decodeEkfStatusReport(raw).has_value());
+  raw.msgid = 193U;
+  raw.framing_status = mavros_msgs::msg::Mavlink::FRAMING_BAD_CRC;
+  EXPECT_FALSE(usv_localization::decodeEkfStatusReport(raw).has_value());
+
+  // GNSS quality warnings
+  usv_localization::GnssWarningConfig cfg{6U, 12U};
+  auto ok = usv_localization::evaluateGnssQuality(6U, 30U, cfg);
+  EXPECT_FALSE(ok.rtk_degraded);
+  EXPECT_FALSE(ok.low_satellites);
+
+  auto deg = usv_localization::evaluateGnssQuality(3U, 7U, cfg);
+  EXPECT_TRUE(deg.rtk_degraded);
+  EXPECT_TRUE(deg.low_satellites);
+
+  auto unk_sats = usv_localization::evaluateGnssQuality(5U, 255U, cfg);
+  EXPECT_TRUE(unk_sats.rtk_degraded);
+  EXPECT_FALSE(unk_sats.low_satellites);
+}

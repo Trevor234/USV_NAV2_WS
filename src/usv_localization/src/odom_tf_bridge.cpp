@@ -196,4 +196,56 @@ bool rtkGateSatisfied(
   }
   return true;
 }
+
+std::optional<mavros_msgs::msg::EstimatorStatus> decodeEkfStatusReport(
+  const mavros_msgs::msg::Mavlink & msg)
+{
+  constexpr uint32_t kMsgIdEkfStatusReport = 193U;
+  constexpr size_t kMinV1Len = 22U;
+  constexpr size_t kMaxLen = 26U;
+  if (msg.framing_status != mavros_msgs::msg::Mavlink::FRAMING_OK ||
+    msg.msgid != kMsgIdEkfStatusReport ||
+    msg.len > kMaxLen ||
+    msg.payload64.size() * 8U < msg.len)
+  {
+    return std::nullopt;
+  }
+  if (msg.magic == mavros_msgs::msg::Mavlink::MAVLINK_V10 && msg.len < kMinV1Len) {
+    return std::nullopt;
+  }
+
+  // Unpack little-endian bytes with MAVLink v2 zero-extension up to 26 bytes.
+  std::array<uint8_t, kMaxLen> payload{};
+  for (size_t i = 0; i < msg.len; ++i) {
+    const uint64_t word = msg.payload64[i / 8U];
+    payload[i] = static_cast<uint8_t>((word >> ((i % 8U) * 8U)) & 0xFFU);
+  }
+  const uint16_t flags = static_cast<uint16_t>(
+    static_cast<uint16_t>(payload[20]) | (static_cast<uint16_t>(payload[21]) << 8U));
+
+  mavros_msgs::msg::EstimatorStatus out;
+  out.header = msg.header;
+  out.attitude_status_flag = (flags & (1U << 0)) != 0U;
+  out.velocity_horiz_status_flag = (flags & (1U << 1)) != 0U;
+  out.velocity_vert_status_flag = (flags & (1U << 2)) != 0U;
+  out.pos_horiz_rel_status_flag = (flags & (1U << 3)) != 0U;
+  out.pos_horiz_abs_status_flag = (flags & (1U << 4)) != 0U;
+  out.pos_vert_abs_status_flag = (flags & (1U << 5)) != 0U;
+  out.pos_vert_agl_status_flag = (flags & (1U << 6)) != 0U;
+  out.const_pos_mode_status_flag = (flags & (1U << 7)) != 0U;
+  out.pred_pos_horiz_rel_status_flag = (flags & (1U << 8)) != 0U;
+  out.pred_pos_horiz_abs_status_flag = (flags & (1U << 9)) != 0U;
+  out.gps_glitch_status_flag = (flags & (1U << 15)) != 0U;
+  out.accel_error_status_flag = false;
+  return out;
+}
+
+GnssWarningFlags evaluateGnssQuality(
+  uint8_t fix_type, uint8_t satellites_visible, const GnssWarningConfig & config)
+{
+  GnssWarningFlags flags;
+  flags.rtk_degraded = fix_type < config.min_fix_type;
+  flags.low_satellites = satellites_visible != 255U && satellites_visible < config.min_satellites;
+  return flags;
+}
 }  // namespace usv_localization

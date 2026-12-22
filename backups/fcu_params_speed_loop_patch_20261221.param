@@ -1,0 +1,19 @@
+# FCU Speed-Loop Calibration Patch (Mission Planner .param format)
+# Target Board: AET-H743-AIR-PRO | Firmware: ArduRover V4.7.3 | 7S LiPo/NMC
+# Base Backup: backups/fcu_params_AET-H743-AIR-PRO_4.7.3_7s25v2_20261210_163751.param
+# Calibrated from 2026-12-21 water trials (133641 small lake + 150941 large lake healthy cruise):
+#   - Steady straight-line throttle: 0.63 m/s -> 13.7%, 1.49 m/s -> 43.1-43.3%, 1.94 m/s -> 61.1%
+#   - Previous CRUISE_SPEED=10 / CRUISE_THROTTLE=35 gave only 3.5%/(m/s) FF (~8x too low),
+#     causing ~1.35-2.0 s surge lag and -0.245 m/s acceleration ramp droop.
+#   - New CRUISE_SPEED=1.5 / CRUISE_THROTTLE=43 gives 28.67%/(m/s) FF and projected
+#     speed_max = 1.5 / 0.43 = 3.49 m/s (with SPEED_MAX=0), without clamping 1.6-2.0 m/s GUIDED.
+# Usage: Mission Planner -> Config -> Full Parameter List -> Compare Params / Load from file
+#        (DO NOT overwrite compass/EKF/AHRS calibration parameters; apply ONLY these 7 entries.)
+# Field tuning & identification protocol: docs/fcu_speed_id_field_guide.md
+ATC_SPEED_FF,0
+ATC_SPEED_I,0.15
+ATC_SPEED_IMAX,0.5
+ATC_SPEED_P,0.25
+CRUISE_SPEED,1.5
+CRUISE_THROTTLE,43
+WP_SPEED,1.5

@@ -25,6 +25,7 @@ NTRIP_VERSION=""
 ENABLE_RVIZ="false"
 ENABLE_ROSBAG="true"
 ROSBAG_PROFILE="full"
+TRIAL_PROFILE="large_lake"
 MPPI_BACKEND="cuda"
 PERCEPTION_BACKEND="cuda"
 WS_PORT="8765"
@@ -75,6 +76,7 @@ usage() {
   --stop-on-failure            任意一条路径失败时立刻停止循环（默认记录告警并继续下一条）
   --no-rosbag                  关闭自动 rosbag2 录制（默认开启，前缀 large_lake）
   --rosbag-profile PROFILE     录包档位: full | light | all（默认: full）
+  --trial-profile PROFILE      Nav2 试验参数档位: large_lake | lake_trials | real_safe（默认: large_lake；窄航道/靠岸可切 lake_trials）
   --fcu-url URL                飞控串口 URL（默认: /dev/usv-fcu:921600）
   --output-mode MODE           飞控输出模式: mavros_guided_vel | mavros_rc_thrust
   --thrust-input-mode MODE     推力输入模式: inverse_dynamics | mppi_thrust
@@ -104,6 +106,7 @@ while (($# > 0)); do
         --stop-on-failure) STOP_ON_FAILURE=true; shift ;;
         --no-rosbag) ENABLE_ROSBAG="false"; shift ;;
         --rosbag-profile) ROSBAG_PROFILE="$2"; shift 2 ;;
+        --trial-profile) TRIAL_PROFILE="$2"; shift 2 ;;
         --fcu-url) FCU_URL="$2"; shift 2 ;;
         --output-mode) OUTPUT_MODE="$2"; shift 2 ;;
         --thrust-input-mode) THRUST_INPUT_MODE="$2"; shift 2 ;;
@@ -235,6 +238,7 @@ if [[ "${ATTACH_ONLY}" == "false" ]]; then
         "enable_rosbag:=${ENABLE_ROSBAG}"
         "rosbag_prefix:=large_lake"
         "rosbag_profile:=${ROSBAG_PROFILE}"
+        "trial_profile:=${TRIAL_PROFILE}"
         "mppi_backend:=${MPPI_BACKEND}"
         "perception_backend:=${PERCEPTION_BACKEND}"
         "ws_port:=${WS_PORT}"
@@ -246,7 +250,7 @@ if [[ "${ATTACH_ONLY}" == "false" ]]; then
         launch_args+=("ntrip_version:=${NTRIP_VERSION}")
     fi
 
-    echo "[START] [大湖测试] 正在启动 real_usv.launch.py（雷达=${ENABLE_LIDAR}, NTRIP=${ENABLE_NTRIP}, RViz=${ENABLE_RVIZ}, 录包=${ENABLE_ROSBAG}, 日志=${LAUNCH_LOG}）..."
+    echo "[START] [大湖测试] 正在启动 real_usv.launch.py（档位=${TRIAL_PROFILE}, 雷达=${ENABLE_LIDAR}, NTRIP=${ENABLE_NTRIP}, RViz=${ENABLE_RVIZ}, 录包=${ENABLE_ROSBAG}, 日志=${LAUNCH_LOG}）..."
     echo "[HINT] 请确认飞控已在遥控端切至 ${EXPECTED_FCU_MODE} 模式并完成安全解锁。"
     setsid ros2 launch usv_nav2_bringup real_usv.launch.py "${launch_args[@]}" >"${LAUNCH_LOG}" 2>&1 &
     LAUNCH_PID=$!

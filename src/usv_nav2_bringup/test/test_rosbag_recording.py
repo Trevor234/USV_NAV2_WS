@@ -28,7 +28,7 @@ MAVROS_TOPICS = {
     '/mavros/rc/out', '/mavros/rc/override', '/mavros/setpoint_velocity/cmd_vel',
     '/mavros/battery', '/mavros/global_position/global', '/mavros/global_position/gp_origin',
     '/mavros/gpsstatus/gps1/raw', '/mavros/gps_rtk/send_rtcm',
-    '/mavros/statustext/recv', '/mavros/esc_telemetry',
+    '/mavros/statustext/recv', '/mavros/esc_telemetry', '/mavros/estimator_status',
 }
 LIGHT_EXCLUDE = {
     '/usv/mapping/map', '/usv/mapping/path', '/usv/mapping/cloud',
@@ -124,7 +124,7 @@ def test_yaml_contract(bringup_share):
     defaults = {
         'default_dir': '~/usv_nav2_bags', 'node_name': 'usv_bag_recorder', 'storage_id': 'mcap',
         'storage_preset_profile': 'zstd_fast', 'max_bagfile_size_mb': 1024,
-        'max_bagfile_duration_s': 600, 'max_cache_size_bytes': 16777216, 'min_free_gb': 2.0,
+        'max_bagfile_duration_s': 300, 'max_cache_size_bytes': 4194304, 'min_free_gb': 2.0,
         'topic_polling_interval_ms': 200,
     }
     assert config['defaults'] == defaults
@@ -214,8 +214,8 @@ def test_recording_defaults(entry, launch_path, inspect_launch, launch_log, monk
         'storage.storage_id': 'mcap',
         'storage.storage_preset_profile': 'zstd_fast',
         'storage.max_bagfile_size': 1024 * MIB,
-        'storage.max_bagfile_duration': 600,
-        'storage.max_cache_size': 16 * MIB,
+        'storage.max_bagfile_duration': 300,
+        'storage.max_cache_size': 4 * MIB,
         'storage.snapshot_mode': False,
         'storage.custom_data': [f'{key}={value}' for key, value in expected_metadata.items()],
         'record.all_topics': False,
@@ -241,7 +241,7 @@ def test_recording_defaults(entry, launch_path, inspect_launch, launch_log, monk
     assert re.fullmatch(rf'{entry}_\d{{8}}_\d{{6}}', uri.name)
     assert uri.parent.is_dir() and not uri.exists()
     assert any(all(part in msg for part in (str(uri), 'profile=full', 'storage_id=mcap',
-                                           '1024 MiB', '600 s')) for msg in launch_log)
+                                           '1024 MiB', '300 s')) for msg in launch_log)
 
 
 @pytest.mark.parametrize('entry', ENTRY_POINTS)

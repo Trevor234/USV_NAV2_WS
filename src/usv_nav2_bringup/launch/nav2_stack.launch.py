@@ -5,7 +5,9 @@ from xml.etree import ElementTree
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction, RegisterEventHandler
+from launch.actions import (
+    DeclareLaunchArgument, LogInfo, OpaqueFunction, RegisterEventHandler,
+)
 from launch.event_handlers import OnShutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -91,7 +93,10 @@ def configure(context):
                 az_max_cmd=min(kinematics['dr_max'], 0.70),
             )
         # An operational profile may override speed/acceleration limits after hull mapping.
-        for key in ('vx_min', 'vx_max', 'wz_max', 'ax_min', 'ax_max', 'ax_min_cmd', 'ax_max_cmd'):
+        for key in (
+            'vx_min', 'vx_max', 'wz_max', 'ax_min', 'ax_max',
+            'ax_min_cmd', 'ax_max_cmd', 'az_max_cmd',
+        ):
             if key in mppi_overlay:
                 mppi[key] = mppi_overlay[key]
         if mppi_model:
@@ -145,7 +150,40 @@ def configure(context):
     }
     if not collision_monitor:
         remaps['velocity_smoother'].append(('cmd_vel_smoothed', '/cmd_vel'))
+    gcm = params['global_costmap']['global_costmap']['ros__parameters']
+    gcm_w = float(gcm.get('width', 120))
+    gcm_h = float(gcm.get('height', 120))
+    gcm_res = float(gcm.get('resolution', 0.25))
+    plan_r = (
+        params.get('planner_server', {})
+        .get('ros__parameters', {})
+        .get('HybridAStar', {})
+        .get('minimum_turning_radius', 'n/a')
+    )
+    smooth_r = (
+        params.get('smoother_server', {})
+        .get('ros__parameters', {})
+        .get('ConstrainedSmoother', {})
+        .get('minimum_turning_radius', 'n/a')
+    )
+    mppi_log = ''
+    if mppi:
+        mppi_log = (
+            f", MPPI cmd_acc=[{mppi.get('ax_min_cmd')}, {mppi.get('ax_max_cmd')}] m/s^2 "
+            f"az_cmd={mppi.get('az_max_cmd')} rad/s^2 tau=[{mppi.get('tau_u')}, {mppi.get('tau_r')}] s"
+        )
     actions = [
+        LogInfo(
+            msg=(
+                f'[nav2] Effective overlay={params_file or "<base>"}, '
+                f'global_costmap={gcm_w:g}x{gcm_h:g} m @ {gcm_res:g} m/cell '
+                f'(±{gcm_w / 2.0:g} x ±{gcm_h / 2.0:g} m), '
+                f'HybridAStar/ConstrainedSmoother R={plan_r}/{smooth_r} m, '
+                f'smoother={smoother_params.get("smoothing_frequency")} Hz '
+                f'acc={smoother_params.get("max_accel")} dec={smoother_params.get("max_decel")}'
+                f'{mppi_log}'
+            )
+        ),
         RegisterEventHandler(OnShutdown(on_shutdown=[
             OpaqueFunction(function=lambda _context: working_dir.cleanup()),
         ])),

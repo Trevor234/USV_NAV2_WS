@@ -26,8 +26,10 @@ ntrip_rtcm_node:
     gga_timeout_s: 10.0
     connect_timeout_s: 5.0
     rtcm_timeout_s: 15.0
+    no_fix_rtcm_timeout_s: 120.0
     reconnect_initial_s: 2.0
     reconnect_max_s: 30.0
+    no_fix_reconnect_s: 10.0
     max_rtcm_chunk_bytes: 720
     rtcm_topic: "/mavros/gps_rtk/send_rtcm"
     navsat_fix_topic: "/mavros/global_position/global"

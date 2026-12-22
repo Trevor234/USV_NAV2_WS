@@ -33,3 +33,6 @@ mission_adapter:
     cautious_controller_id: "FollowPathSafe"
     general_goal_checker_id: "general_goal_checker"
     hold_goal_checker_id: "hold_goal_checker"
+    global_costmap_half_width_m: 0.0
+    global_costmap_half_height_m: 0.0
+    costmap_bounds_margin_m: 2.0

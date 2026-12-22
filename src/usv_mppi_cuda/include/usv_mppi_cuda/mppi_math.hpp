@@ -112,10 +112,11 @@ USV_MPPI_HD inline State advance(const Settings & c, State s, Control cmd, float
     const auto start = lagAcceleration(c.lag, s.u, s.r, cmd);
     const float u = s.u + 0.5f * dt * start.u, r = s.r + 0.5f * dt * start.r;
     const auto mid = lagAcceleration(c.lag, u, r, cmd);
-    integratePose(s, dt, u, 0.0f, r);
+    const float v_mid = -c.sideslip_coeff * maxValue(0.0f, u) * r;
+    integratePose(s, dt, u, v_mid, r);
     s.u += dt * mid.u;
-    s.v = 0.0f;
     s.r += dt * mid.r;
+    s.v = -c.sideslip_coeff * maxValue(0.0f, s.u) * s.r;
     return s;
   }
   const float h = dt / c.fossen_substeps;
@@ -237,9 +238,16 @@ USV_MPPI_HD inline PathMatch matchPath(
 
 USV_MPPI_HD inline float approachSpeed(const Settings & c, const Problem & p, float distance)
 {
-  const float target_cruise = p.speed_limit_override ?
+  const float base_cruise = p.speed_limit_override ?
     effectiveSpeedCeiling(c, p.speed_limit, true) : minValue(p.speed_limit, c.cruise_speed);
-  return target_cruise * clamp(distance / c.approach_distance, 0.0f, 1.0f);
+  const float target_cruise = minValue(base_cruise, p.curvature_speed_cap);
+  const float linear_target = target_cruise * clamp(distance / c.approach_distance, 0.0f, 1.0f);
+  const float min_target = minValue(target_cruise, c.min_approach_speed);
+  if (c.approach_stop_distance > 1.e-4f && distance < c.approach_stop_distance) {
+    const float taper = clamp(distance / c.approach_stop_distance, 0.0f, 1.0f);
+    return minValue(target_cruise, maxValue(linear_target, min_target * taper));
+  }
+  return minValue(target_cruise, maxValue(min_target, linear_target));
 }
 
 USV_MPPI_HD inline float criticCost(
@@ -247,15 +255,27 @@ USV_MPPI_HD inline float criticCost(
   Control prior, PathMatch match, float desired_progress, int cell)
 {
   const float d = sqrtf(square(s.x - p.path.goal.x) + square(s.y - p.path.goal.y));
-  const float target = approachSpeed(c, p, d);
-  const float near = 1.0f - clamp(d / c.approach_distance, 0.0f, 1.0f);
-  const float angle_blend = square(near);
+  const float rem_s = maxValue(0.0f, p.path.total_remaining_s - match.progress);
+  const float d_eff = maxValue(d, rem_s);
+  const float target = approachSpeed(c, p, d_eff);
+  const float near = 1.0f - clamp(d_eff / c.approach_distance, 0.0f, 1.0f);
+  const float angle_blend = p.ignore_goal_angle ? 0.0f : square(near);
   const float control_scale = c.model == MotionModel::fossen_3dof ? 0.04f : 1.0f;
   const float inflation = minValue(static_cast<float>(cell), 252.0f) / 252.0f;
+  float align_loss = match.distance_sq;
+  if (c.path_align_huber_delta > 0.0f) {
+    const float delta_sq = square(c.path_align_huber_delta);
+    align_loss = 2.0f * delta_sq * (sqrtf(1.0f + match.distance_sq / delta_sq) - 1.0f);
+  }
+  float track_heading = s.psi;
+  if (s.u > 0.3f && fabsf(s.v) > 1.e-5f) {
+    const float cog_blend = clamp((s.u - 0.3f) / 0.3f, 0.0f, 1.0f);
+    track_heading = angle(s.psi + cog_blend * atan2f(s.v, s.u));
+  }
   return c.costmap_weight * inflation +
-         c.path_align_weight * match.distance_sq +
+         c.path_align_weight * align_loss +
          c.path_follow_weight * maxValue(0.0f, desired_progress - match.progress) +
-         c.path_angle_weight * (1.0f - angle_blend) * square(angle(s.psi - match.heading)) +
+         c.path_angle_weight * (1.0f - angle_blend) * square(angle(track_heading - match.heading)) +
          c.goal_weight * near * (0.25f * square(d) + square(s.u - target)) +
          c.goal_angle_weight * angle_blend * square(angle(s.psi - p.path.goal.psi)) +
          c.forward_weight * square(maxValue(0.0f, 0.8f * target - s.u)) +
@@ -301,7 +321,9 @@ USV_MPPI_HD inline SampleScore rollout(
   const float initial_progress = matchPath(p.path, s, cursor, true).progress;
   const float initial_distance =
     sqrtf(square(s.x - p.path.goal.x) + square(s.y - p.path.goal.y));
-  const float progress_step = c.model_dt * approachSpeed(c, p, initial_distance);
+  const float initial_d_eff = maxValue(
+    initial_distance, maxValue(0.0f, p.path.total_remaining_s - initial_progress));
+  const float progress_step = c.model_dt * approachSpeed(c, p, initial_d_eff);
   const float path_end = p.path.points[p.path.size - 1].s;
   if (trace) {trace[0] = s;}
   float running_cost = 0.0f;
