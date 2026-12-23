@@ -30,6 +30,37 @@ enum class ExecutorState
 
 const char * toString(ExecutorState state);
 
+enum class HoldSubMode
+{
+  None,
+  SpinToAlign,
+  Settling,
+  ReverseApproach,
+  ForwardApproach,
+  Nav2Fallback,
+};
+
+const char * toString(HoldSubMode mode);
+
+struct ReverseGuardFeedback
+{
+  bool received{false};
+  bool enabled{false};
+  bool permitted{false};
+  bool attitude_settled{true};
+  double cooldown_remaining_s{0.0};
+  uint64_t trip_seq{0};
+  std::string blocked_reason;
+};
+
+struct DirectHoldCommand
+{
+  bool active{false};
+  bool publish_reverse_permit{false};
+  double linear_x_mps{0.0};
+  double angular_z_radps{0.0};
+};
+
 enum class NavActionKind
 {
   None,
@@ -63,6 +94,37 @@ struct ExecutorConfig
   double global_costmap_half_width_m{0.0};
   double global_costmap_half_height_m{0.0};
   double costmap_bounds_margin_m{2.0};
+  bool enable_direct_hold_control{false};
+  bool hold_reverse_enabled{false};
+  double hold_stop_radius_m{0.70};
+  double hold_min_trigger_radius_m{0.80};
+  double hold_stop_ratio_of_trigger{0.55};
+  double hold_direct_max_distance_m{6.0};
+  double hold_reverse_max_distance_m{3.5};
+  double hold_reverse_max_speed_mps{0.20};
+  double hold_reverse_min_speed_mps{0.15};
+  double hold_reverse_max_accel_mps2{0.12};
+  double hold_reverse_max_duration_s{15.0};
+  double hold_forward_max_speed_mps{0.45};
+  double hold_forward_min_speed_mps{0.20};
+  double hold_spin_max_rate_radps{0.38};
+  double hold_spin_min_rate_radps{0.12};
+  double hold_align_enter_rad{0.21};
+  double hold_align_exit_rad{0.14};
+  double hold_reverse_cone_rad{0.61};
+  double hold_reverse_realign_rad{0.31};
+  double hold_reverse_no_realign_dist_m{1.2};
+  double hold_spin_to_reverse_settle_s{0.4};
+  double hold_trip_settle_min_s{1.2};
+  double hold_reverse_diverge_margin_m{0.5};
+  double hold_reverse_stall_window_s{4.0};
+  double hold_reverse_stall_min_progress_m{0.20};
+  double hold_collision_stop_timeout_s{1.5};
+  double hold_odom_timeout_s{0.4};
+  double hold_min_remaining_to_return_s{5.0};
+  double hold_min_remaining_to_respin_s{10.0};
+  double hold_post_return_grace_s{3.0};
+  int hold_reverse_max_realigns{2};
   ValidationConfig validation;
 };
 
@@ -105,6 +167,7 @@ struct ExecutorStatus
   std::string error;
   bool hold_heartbeat{false};
   bool use_hold_goal_checker{false};
+  HoldSubMode hold_sub_mode{HoldSubMode::None};
 };
 
 class MissionExecutor
@@ -116,6 +179,13 @@ public:
   bool setHomePosition(GeoPoint home);
   void onOdometry(Pose pose, double now_s);
   void onFcuBridgeState(const std::string & bridge_state, bool pause_trigger = false);
+  void onReverseGuardFeedback(const ReverseGuardFeedback & feedback);
+  void onCollisionMonitorState(bool stop_active, double now_s);
+
+  // Compute direct-hold velocity command (call at 20 Hz when running).
+  DirectHoldCommand computeDirectHoldCommand(double now_s);
+  bool isDirectHoldActive() const;
+  bool isNavActionInFlight() const {return action_sent_;}
 
   // Submit a validated JSON mission plan.
   CommandOutcome submitPlan(const MissionPlan & plan, double now_s);
@@ -189,14 +259,27 @@ private:
     const std::string & label, double dx, double dy, double lim_x, double lim_y) const;
   double remainingHoldSeconds(double now_s) const;
   double currentHoldDistance() const;
+  double effectiveHoldTriggerRadius() const;
+  double effectiveHoldStopRadius() const;
+  void clearDirectHoldState();
+  void enterDirectHoldReturn(double now_s);
+  void startReverseApproach(double now_s);
+  void startSettling(double now_s, double min_duration_s, bool wait_attitude, HoldSubMode next_mode);
+  void escalateHoldToNav2Fallback(double now_s);
+  void completeDirectHoldReturn(double now_s);
 
   ExecutorConfig config_;
 
   std::optional<GeoPoint> origin_;
   std::optional<GeoPoint> home_;
   std::optional<Pose> boat_pose_;
+  bool has_last_odom_s_{false};
+  double last_odom_s_{0.0};
   std::string fcu_bridge_state_{"UNKNOWN"};
   bool bridge_was_active_{false};
+  ReverseGuardFeedback reverse_guard_;
+  bool collision_stop_active_{false};
+  double collision_stop_since_s_{0.0};
 
   std::optional<MissionPlan> plan_;
   std::vector<Pose> projected_waypoints_;
@@ -222,6 +305,23 @@ private:
   std::optional<double> hold_target_yaw_rad_;
   bool hold_is_terminal_{false};
   int hold_return_retries_{0};
+  double hold_grace_until_s_{-1e9};
+  HoldSubMode hold_sub_mode_{HoldSubMode::None};
+  HoldSubMode settle_next_mode_{HoldSubMode::None};
+  bool hold_align_for_reverse_{false};
+  bool settle_wait_attitude_{false};
+  double settle_min_until_s_{0.0};
+  double submode_started_s_{0.0};
+  double hold_ref_yaw_rad_{0.0};
+  double reverse_started_s_{0.0};
+  double reverse_min_dist_m_{0.0};
+  double reverse_progress_stamp_s_{0.0};
+  double reverse_progress_dist_m_{0.0};
+  double reverse_cmd_u_{0.0};
+  double last_direct_cmd_s_{0.0};
+  bool has_last_direct_cmd_s_{false};
+  uint64_t reverse_entry_trip_seq_{0};
+  int reverse_realign_count_{0};
 
   // Orbit state
   Pose orbit_center_{};

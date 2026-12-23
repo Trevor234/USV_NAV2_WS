@@ -88,3 +88,17 @@
 5. **大偏差回切与 Softmax 健康度**：核对 `/mppi/status.ess` 分布（P5 / 中位数）及大偏差回切段 `wz` 是否平滑无正负蛇行。
 6. **规划平滑与大湖 profile**：确认 `field_large_lake_test.sh` 启动日志打印 `nav2_params_large_lake.yaml`、`R=3.8/5.0 m`、`smoother=50 Hz`、`ConstrainedSmoother` 失败次数大幅下降。
 7. **推进健康基线**：确认 `/usv/fcu_bridge/status.propulsion.state` 全程保持 `"normal"`，确保对比数据未受水草/缠绕干扰。
+
+---
+
+## 五、2026-12-22 追加：定点保持 `Spin` + 限速限转防上翘倒车与 BT 防旧路径根治
+
+针对 `14:08:42–14:09:28` 回位卡顿 68.2 s 毫秒级事件还原暴露的 5 项底层隐患及本船重心靠后倒车易船艏上翘的物理特性，追加以下全链路改造：
+
+| 模块 | 参数 / 机制变更 | 作用机制与影响 | 预期结果 |
+| :-- | :-- | :-- | :-- |
+| **唯一参数源** (`usv_vehicle_params.yaml`) | 新增 `hold_reverse` 段（`max_reverse_speed_mps: 0.20`, `min_reverse_speed_mps: 0.15`, `soft_derate_speed_mps: 0.10`, `max_reverse_accel_mps2: 0.12`, `max_reverse_rpm: 1500`, `min_reverse_pwm: 1360`, 上翘软限 `2.0°/3.0°`、硬停 `3.5°/4.5°@0.25s前瞻`, 冷却 `5.0s`, 回平 `1.5°/3°/s@1.0s`），常规 `u_min=0.0` 保持不变 | 按实船 FLU 符号（`pitch < 0` 上翘、`angular.y < 0` 加速上翘）以船艏上翘为主控模态，严控倒车动力与姿态红线 | 常规导航 100% 禁止倒车；定点仅作温和短距微调，避免压艉兜水与切零二次抬头 |
+| **安全桥接层** (`usv_fcu_bridge`) | 新增零分配 `HoldReverseGuard`（双钥匙许可 `/usv/mission/hold_reverse_permit` + 水面平稳态基线锁定与解锁重置 + 一级软限速/二级硬急停 + 20 Hz PWM / 4 Hz 新帧计数 ESC 双通道保护 + `mavros_rc_thrust` 同步截零 + `/usv/fcu_bridge/status.reverse_guard`） | 无许可或姿态/转速超限即刻切零并锁存 5 s 冷却与 `trip_seq`，不引发整船 `FAILSAFE`，输出 `attitude_settled` 供上游等待回平 | 岸上 `+6.75°` 搬运不污染基线；单帧 4 Hz ESC 毛刺不误杀；上翘提前 250 ms 柔和收速或急停 |
+| **平滑器与防撞链** (`usv_nav2_bringup`) | `stamped_velocity_smoother` 接入双钥匙门控与**许可失效瞬时负速归零**；`collision_monitor` 升级为 4 组方向感知 `VelocityPolygon`（`Slowdown`/`ReverseLimit`/`Stop`/`ReverseStop`，前向 `Stop` 保持 `min_points=2`，倒车 `ReverseStop`/`ReverseLimit` 分别 `min_points=3/4`，覆盖 `linear_max=3.5 m/s`，保持既有 `stop_polygon`/`slowdown_polygon` 话题名）；`hold_goal_checker: 0.70 m`、`spin: 0.40/0.12/0.60` | 倒车完整流经防撞链且不因尾部静态停区锁死靠岸出航；前向薄障碍物灵敏度不降级；许可撤销零拖尾；`ReverseLimit`（`limit=0.12`, `min_points=4`）防孤立水花误停与跌破 `ATC_STOP_SPEED` | 未来开启 LiDAR 后船尾避障自动生效且不锁死前向脱困 |
+| **BT 与 MPPI 兜底** (`usv_nav_to_pose.xml`, `mppi_math.hpp`) | 缓存复用新增 `GetPoseFromPath(index=-1)` + `ArePosesNear(0.5m)` 目标一致性校验；`ComputePathToPose → {path}` + 3 级 `<Fallback>`（`ConstrainedSmoother` → `SimpleSmoother` → `AlwaysSuccess`）；`Wait` 缩至 `0.30 s`；MPPI 过末端时 `path_angle` 转向终点方位 | 100% 消除 Recovery 后 45 s 复用上一目标旧 `{path}` 的架构 Bug，平滑失败直接沿已检碰撞原始路径执行 | 超过 6 m 升级 `Nav2Fallback` 或常规单点任务彻底杜绝旧路径死循环 |
+| **定点轻量子状态直控** (`usv_mission_adapter`) | 近距（无雷达 `≤6.0 m` / 有雷达 `≤3.5 m`）不再发 `NavigateToPose` 掉头圈，改由 20 Hz 闭环执行 `SpinToAlign` / `Settling` / `ReverseApproach`（≤3.5 m 轻柔保向阻尼 + CPA 停退 + 逆流 4 s 停滞切换） / `ForwardApproach`；向内迟滞 `stop_r = min(0.70, 0.55 * trigger_r)`；全保持态统一检查 `hold_s` 到期；`/odom` 断流 `>0.4 s` 归零；订阅 `/collision_monitor_state` 遇障脱困 | 14:08:42 同类场景直接原地后退 0.5 m（~4 s）完成回位；若遇上翘或强逆流则经 `Settling` 回平后自动切 `Spin + 前进`；保持时间到期不再拖死 68 s | 彻底消灭定点掉头圈、边界零迟滞抖动、`heading_hold` 死循环与假 `cmd_timeout` |

@@ -108,6 +108,19 @@ const char * toString(ExecutorState state)
   return "WAITING_MISSION";
 }
 
+const char * toString(HoldSubMode mode)
+{
+  switch (mode) {
+    case HoldSubMode::None: return "none";
+    case HoldSubMode::SpinToAlign: return "spin_to_align";
+    case HoldSubMode::Settling: return "settling";
+    case HoldSubMode::ReverseApproach: return "reverse_approach";
+    case HoldSubMode::ForwardApproach: return "forward_approach";
+    case HoldSubMode::Nav2Fallback: return "nav2_fallback";
+  }
+  return "none";
+}
+
 MissionExecutor::MissionExecutor(const ExecutorConfig & config)
 : config_(config) {}
 
@@ -148,15 +161,44 @@ bool MissionExecutor::setHomePosition(GeoPoint home)
   return true;
 }
 
-void MissionExecutor::onOdometry(Pose pose, double /*now_s*/)
+void MissionExecutor::onOdometry(Pose pose, double now_s)
 {
   if (!std::isfinite(pose.east) || !std::isfinite(pose.north) || !std::isfinite(pose.yaw)) {
     return;
   }
   boat_pose_ = pose;
+  if (std::isfinite(now_s)) {
+    last_odom_s_ = now_s;
+    has_last_odom_s_ = true;
+  }
   if (state_ == ExecutorState::Navigating || state_ == ExecutorState::Orbiting) {
     recordBreadcrumb(pose);
   }
+}
+
+void MissionExecutor::onReverseGuardFeedback(const ReverseGuardFeedback & feedback)
+{
+  reverse_guard_ = feedback;
+  reverse_guard_.received = true;
+}
+
+void MissionExecutor::onCollisionMonitorState(bool stop_active, double now_s)
+{
+  if (stop_active) {
+    if (!collision_stop_active_) {
+      collision_stop_active_ = true;
+      collision_stop_since_s_ = now_s;
+    }
+  } else {
+    collision_stop_active_ = false;
+  }
+}
+
+bool MissionExecutor::isDirectHoldActive() const
+{
+  return state_ == ExecutorState::HoldReturning &&
+         hold_sub_mode_ != HoldSubMode::None &&
+         hold_sub_mode_ != HoldSubMode::Nav2Fallback;
 }
 
 void MissionExecutor::onFcuBridgeState(const std::string & bridge_state, bool pause_trigger)
@@ -178,6 +220,7 @@ void MissionExecutor::onFcuBridgeState(const std::string & bridge_state, bool pa
       active_leg_poses_.clear();
       active_leg_subindex_ = 0;
     }
+    clearDirectHoldState();
     resume_state_ = (state_ == ExecutorState::HoldReturning) ? ExecutorState::Holding : state_;
     if (actionInFlight()) {
       requestStopAndTransition(PendingTransition::Pause, 0.0);
@@ -220,6 +263,8 @@ void MissionExecutor::resetMissionRuntime()
   hold_started_s_ = 0.0;
   hold_timer_started_ = false;
   hold_return_retries_ = 0;
+  hold_grace_until_s_ = -1e9;
+  clearDirectHoldState();
   hold_is_terminal_ = false;
   hold_target_yaw_rad_.reset();
   orbit_laps_completed_ = 0;
@@ -627,6 +672,8 @@ void MissionExecutor::enterHold(
   hold_target_yaw_rad_ = target_yaw_rad;
   hold_is_terminal_ = is_terminal_hold;
   hold_return_retries_ = 0;
+  hold_grace_until_s_ = -1e9;
+  clearDirectHoldState();
   state_ = ExecutorState::Holding;
   need_send_ = false;
   desired_send_kind_ = NavActionKind::None;
@@ -1021,6 +1068,7 @@ CommandOutcome MissionExecutor::handleCommand(const MissionCommand & cmd, double
       }
       if (state_ == ExecutorState::Holding || state_ == ExecutorState::HoldReturning) {
         hold_elapsed_before_pause_s_ += std::max(0.0, now_s - hold_started_s_);
+        clearDirectHoldState();
         resume_state_ = ExecutorState::Holding;
       } else if (state_ == ExecutorState::Navigating) {
         order_cursor_ += active_leg_subindex_;
@@ -1094,6 +1142,7 @@ CommandOutcome MissionExecutor::handleCommand(const MissionCommand & cmd, double
       if (state_ == ExecutorState::Navigating || state_ == ExecutorState::Spinning ||
         state_ == ExecutorState::HoldReturning || state_ == ExecutorState::Orbiting)
       {
+        clearDirectHoldState();
         if (state_ == ExecutorState::Navigating && !active_leg_indices_.empty()) {
           // Skip only the current waypoint within the leg.
           order_cursor_ += active_leg_subindex_ + 1;
@@ -1257,29 +1306,405 @@ double MissionExecutor::currentHoldDistance() const
   return std::hypot(boat_pose_->east - hold_anchor_.east, boat_pose_->north - hold_anchor_.north);
 }
 
-void MissionExecutor::tick(double now_s)
+double MissionExecutor::effectiveHoldTriggerRadius() const
 {
-  if (state_ == ExecutorState::Holding && pending_transition_ == PendingTransition::None) {
-    if (!hold_is_terminal_ && hold_duration_s_ > 0.0 && remainingHoldSeconds(now_s) <= 0.0) {
-      advancePastCurrentWaypoint(now_s);
+  return std::max(hold_radius_m_, config_.hold_min_trigger_radius_m);
+}
+
+double MissionExecutor::effectiveHoldStopRadius() const
+{
+  const double trigger_r = effectiveHoldTriggerRadius();
+  return std::min(config_.hold_stop_radius_m, config_.hold_stop_ratio_of_trigger * trigger_r);
+}
+
+void MissionExecutor::clearDirectHoldState()
+{
+  hold_sub_mode_ = HoldSubMode::None;
+  settle_next_mode_ = HoldSubMode::None;
+  hold_align_for_reverse_ = false;
+  settle_wait_attitude_ = false;
+  settle_min_until_s_ = 0.0;
+  submode_started_s_ = 0.0;
+  reverse_started_s_ = 0.0;
+  reverse_min_dist_m_ = 0.0;
+  reverse_progress_stamp_s_ = 0.0;
+  reverse_progress_dist_m_ = 0.0;
+  reverse_cmd_u_ = 0.0;
+  has_last_direct_cmd_s_ = false;
+  reverse_realign_count_ = 0;
+}
+
+void MissionExecutor::startReverseApproach(double now_s)
+{
+  hold_sub_mode_ = HoldSubMode::ReverseApproach;
+  submode_started_s_ = now_s;
+  reverse_started_s_ = now_s;
+  const double dist = currentHoldDistance();
+  reverse_min_dist_m_ = dist;
+  reverse_progress_stamp_s_ = now_s;
+  reverse_progress_dist_m_ = dist;
+  reverse_cmd_u_ = 0.0;
+  has_last_direct_cmd_s_ = false;
+  reverse_entry_trip_seq_ = reverse_guard_.trip_seq;
+  if (boat_pose_) {
+    hold_ref_yaw_rad_ = boat_pose_->yaw;
+  }
+}
+
+void MissionExecutor::startSettling(
+  double now_s, double min_duration_s, bool wait_attitude, HoldSubMode next_mode)
+{
+  hold_sub_mode_ = HoldSubMode::Settling;
+  submode_started_s_ = now_s;
+  settle_min_until_s_ = now_s + std::max(0.0, min_duration_s);
+  settle_wait_attitude_ = wait_attitude;
+  settle_next_mode_ = next_mode;
+  reverse_cmd_u_ = 0.0;
+  has_last_direct_cmd_s_ = false;
+}
+
+void MissionExecutor::escalateHoldToNav2Fallback(double /*now_s*/)
+{
+  clearDirectHoldState();
+  if (costmapBoundsEnabled()) {
+    double dx = 0.0, dy = 0.0, lim_x = 0.0, lim_y = 0.0;
+    if (!isPoseWithinCostmap(hold_anchor_, dx, dy, lim_x, lim_y)) {
+      error_message_ = formatOutOfBoundsError("hold_anchor", dx, dy, lim_x, lim_y);
+      state_ = ExecutorState::Failed;
+      need_send_ = false;
+      desired_send_kind_ = NavActionKind::None;
       return;
     }
-    if (hold_type_ == HoldType::StationKeep && boat_pose_) {
-      if (currentHoldDistance() > hold_radius_m_) {
-        if (costmapBoundsEnabled()) {
-          double dx = 0.0, dy = 0.0, lim_x = 0.0, lim_y = 0.0;
-          if (!isPoseWithinCostmap(hold_anchor_, dx, dy, lim_x, lim_y)) {
-            error_message_ = formatOutOfBoundsError("hold_anchor", dx, dy, lim_x, lim_y);
-            state_ = ExecutorState::Failed;
-            need_send_ = false;
-            desired_send_kind_ = NavActionKind::None;
-            return;
+  }
+  state_ = ExecutorState::HoldReturning;
+  hold_sub_mode_ = HoldSubMode::Nav2Fallback;
+  desired_hold_goal_checker_ = true;
+  desired_send_kind_ = NavActionKind::SendToPose;
+  need_send_ = true;
+}
+
+void MissionExecutor::enterDirectHoldReturn(double now_s)
+{
+  clearDirectHoldState();
+  state_ = ExecutorState::HoldReturning;
+  need_send_ = false;
+  desired_send_kind_ = NavActionKind::None;
+  desired_hold_goal_checker_ = true;
+
+  if (!boat_pose_) {
+    escalateHoldToNav2Fallback(now_s);
+    return;
+  }
+
+  const double dist = currentHoldDistance();
+  const double bearing = std::atan2(
+    hold_anchor_.north - boat_pose_->north, hold_anchor_.east - boat_pose_->east);
+  const double alpha_fwd = wrapAngle(bearing - boat_pose_->yaw);
+  const double alpha_rev = wrapAngle(bearing - (boat_pose_->yaw + kPi));
+
+  const bool guard_allows_reverse =
+    !reverse_guard_.received ||
+    (reverse_guard_.enabled && reverse_guard_.cooldown_remaining_s <= 0.0 &&
+    reverse_guard_.attitude_settled &&
+    reverse_guard_.blocked_reason != "disabled" &&
+    reverse_guard_.blocked_reason != "baseline_invalid" &&
+    reverse_guard_.blocked_reason != "odom_invalid");
+
+  const bool can_reverse = config_.hold_reverse_enabled &&
+    dist <= config_.hold_reverse_max_distance_m && guard_allows_reverse;
+
+  const bool prefer_reverse = can_reverse &&
+    (std::abs(alpha_rev) <= config_.hold_reverse_cone_rad ||
+    (hold_target_yaw_rad_.has_value() && (std::abs(alpha_rev) + 0.15 < std::abs(alpha_fwd))));
+
+  if (prefer_reverse) {
+    if (std::abs(alpha_rev) <= config_.hold_align_enter_rad) {
+      startReverseApproach(now_s);
+    } else {
+      hold_sub_mode_ = HoldSubMode::SpinToAlign;
+      hold_align_for_reverse_ = true;
+      submode_started_s_ = now_s;
+    }
+  } else {
+    if (std::abs(alpha_fwd) <= config_.hold_align_enter_rad) {
+      hold_sub_mode_ = HoldSubMode::ForwardApproach;
+      submode_started_s_ = now_s;
+    } else {
+      hold_sub_mode_ = HoldSubMode::SpinToAlign;
+      hold_align_for_reverse_ = false;
+      submode_started_s_ = now_s;
+    }
+  }
+}
+
+void MissionExecutor::completeDirectHoldReturn(double now_s)
+{
+  clearDirectHoldState();
+  hold_return_retries_ = 0;
+  hold_grace_until_s_ = now_s + config_.hold_post_return_grace_s;
+  if (!hold_is_terminal_ && hold_duration_s_ > 0.0 && hold_timer_started_ &&
+    remainingHoldSeconds(now_s) <= 0.0)
+  {
+    advancePastCurrentWaypoint(now_s);
+    return;
+  }
+  const bool enough_time_to_respin = hold_is_terminal_ || hold_duration_s_ <= 0.0 ||
+    remainingHoldSeconds(now_s) > config_.hold_min_remaining_to_respin_s;
+  if (enough_time_to_respin && hold_target_yaw_rad_ && boat_pose_) {
+    const double delta = wrapAngle(*hold_target_yaw_rad_ - boat_pose_->yaw);
+    if (std::abs(delta) > config_.heading_tolerance_rad) {
+      state_ = ExecutorState::Spinning;
+      desired_send_kind_ = NavActionKind::SendSpin;
+      desired_spin_delta_rad_ = delta;
+      need_send_ = true;
+      return;
+    }
+  }
+  state_ = ExecutorState::Holding;
+  need_send_ = false;
+  desired_send_kind_ = NavActionKind::None;
+}
+
+DirectHoldCommand MissionExecutor::computeDirectHoldCommand(double now_s)
+{
+  DirectHoldCommand out;
+  if (!isDirectHoldActive() || pending_transition_ != PendingTransition::None) {
+    return out;
+  }
+  out.active = true;
+
+  // Guard against stale /odom: immediately zero velocity and revoke reverse permit.
+  if (!boat_pose_ || !has_last_odom_s_ || !std::isfinite(now_s) ||
+    (now_s - last_odom_s_) > config_.hold_odom_timeout_s)
+  {
+    reverse_cmd_u_ = 0.0;
+    return out;
+  }
+
+  // Global hold-timer expiry check during direct hold.
+  if (!hold_is_terminal_ && hold_duration_s_ > 0.0 && hold_timer_started_ &&
+    remainingHoldSeconds(now_s) <= 0.0)
+  {
+    clearDirectHoldState();
+    advancePastCurrentWaypoint(now_s);
+    out.active = false;
+    return out;
+  }
+
+  const double dist = currentHoldDistance();
+  const double stop_r = effectiveHoldStopRadius();
+  if (dist <= stop_r) {
+    completeDirectHoldReturn(now_s);
+    out.active = false;
+    return out;
+  }
+
+  // Obstacle STOP escalation from collision_monitor.
+  if (collision_stop_active_ &&
+    (now_s - collision_stop_since_s_) >= config_.hold_collision_stop_timeout_s)
+  {
+    if (hold_sub_mode_ == HoldSubMode::ReverseApproach) {
+      startSettling(now_s, config_.hold_spin_to_reverse_settle_s, false, HoldSubMode::SpinToAlign);
+      return out;
+    }
+    escalateHoldToNav2Fallback(now_s);
+    out.active = false;
+    return out;
+  }
+
+  const double bearing = std::atan2(
+    hold_anchor_.north - boat_pose_->north, hold_anchor_.east - boat_pose_->east);
+  const double dt = has_last_direct_cmd_s_ ?
+    std::clamp(now_s - last_direct_cmd_s_, 0.005, 0.25) : 0.05;
+  last_direct_cmd_s_ = now_s;
+  has_last_direct_cmd_s_ = true;
+
+  switch (hold_sub_mode_) {
+    case HoldSubMode::SpinToAlign: {
+        if ((now_s - submode_started_s_) > config_.spin_time_allowance_s) {
+          escalateHoldToNav2Fallback(now_s);
+          out.active = false;
+          return out;
+        }
+        const double target_yaw = hold_align_for_reverse_ ? wrapAngle(bearing - kPi) : bearing;
+        const double err = wrapAngle(target_yaw - boat_pose_->yaw);
+        if (std::abs(err) <= config_.hold_align_exit_rad) {
+          if (hold_align_for_reverse_) {
+            startSettling(
+              now_s, config_.hold_spin_to_reverse_settle_s, false, HoldSubMode::ReverseApproach);
+          } else {
+            hold_sub_mode_ = HoldSubMode::ForwardApproach;
+            submode_started_s_ = now_s;
+          }
+          return out;
+        }
+        const double rate = std::clamp(
+          1.2 * std::abs(err), config_.hold_spin_min_rate_radps, config_.hold_spin_max_rate_radps);
+        out.angular_z_radps = (err >= 0.0) ? rate : -rate;
+        return out;
+      }
+
+    case HoldSubMode::Settling: {
+        const bool min_done = now_s >= settle_min_until_s_ - 1e-6;
+        const bool att_done = !settle_wait_attitude_ || reverse_guard_.attitude_settled ||
+          (now_s - submode_started_s_) >= 6.0;
+        if (min_done && att_done) {
+          if (settle_next_mode_ == HoldSubMode::ReverseApproach) {
+            const bool guard_ok = !reverse_guard_.received ||
+              (reverse_guard_.enabled && reverse_guard_.cooldown_remaining_s <= 0.0 &&
+              reverse_guard_.attitude_settled &&
+              reverse_guard_.blocked_reason != "disabled" &&
+              reverse_guard_.blocked_reason != "baseline_invalid");
+            if (guard_ok && config_.hold_reverse_enabled &&
+              dist <= config_.hold_reverse_max_distance_m)
+            {
+              startReverseApproach(now_s);
+            } else {
+              hold_sub_mode_ = HoldSubMode::SpinToAlign;
+              hold_align_for_reverse_ = false;
+              submode_started_s_ = now_s;
+            }
+          } else {
+            hold_sub_mode_ = HoldSubMode::SpinToAlign;
+            hold_align_for_reverse_ = false;
+            submode_started_s_ = now_s;
           }
         }
-        state_ = ExecutorState::HoldReturning;
-        desired_hold_goal_checker_ = true;
-        desired_send_kind_ = NavActionKind::SendToPose;
-        need_send_ = true;
+        return out;
+      }
+
+    case HoldSubMode::ReverseApproach: {
+        // Check reverse guard trip or hard block from fcu_bridge.
+        const bool guard_tripped =
+          reverse_guard_.trip_seq > reverse_entry_trip_seq_ ||
+          reverse_guard_.blocked_reason == "reverse_attitude_limit" ||
+          reverse_guard_.blocked_reason == "reverse_rpm_limit" ||
+          reverse_guard_.blocked_reason == "reverse_pwm_limit" ||
+          reverse_guard_.blocked_reason == "baseline_invalid" ||
+          reverse_guard_.blocked_reason == "disabled";
+        if (guard_tripped) {
+          startSettling(now_s, config_.hold_trip_settle_min_s, true, HoldSubMode::SpinToAlign);
+          return out;
+        }
+
+        // Closest-point-of-approach stop: anchor crossed ahead of bow (d_along >= 0).
+        const double d_along =
+          (hold_anchor_.east - boat_pose_->east) * std::cos(boat_pose_->yaw) +
+          (hold_anchor_.north - boat_pose_->north) * std::sin(boat_pose_->yaw);
+        if (d_along >= 0.0) {
+          startSettling(now_s, config_.hold_spin_to_reverse_settle_s, false, HoldSubMode::SpinToAlign);
+          return out;
+        }
+
+        // Divergence / duration / stall watchdog against headwind or current > max reverse speed.
+        reverse_min_dist_m_ = std::min(reverse_min_dist_m_, dist);
+        const bool diverged = dist > (reverse_min_dist_m_ + config_.hold_reverse_diverge_margin_m);
+        const bool timed_out = (now_s - reverse_started_s_) >= config_.hold_reverse_max_duration_s;
+        bool stalled = false;
+        if ((now_s - reverse_progress_stamp_s_) >= config_.hold_reverse_stall_window_s) {
+          if ((reverse_progress_dist_m_ - dist) < config_.hold_reverse_stall_min_progress_m) {
+            stalled = true;
+          } else {
+            reverse_progress_stamp_s_ = now_s;
+            reverse_progress_dist_m_ = dist;
+          }
+        }
+        if (diverged || timed_out || stalled) {
+          startSettling(now_s, config_.hold_spin_to_reverse_settle_s, false, HoldSubMode::SpinToAlign);
+          return out;
+        }
+
+        // Heading realignment check (suppressed near anchor < 1.2 m to avoid stop-spin-reverse chatter).
+        const double alpha_rev = wrapAngle(bearing - (boat_pose_->yaw + kPi));
+        if (dist >= config_.hold_reverse_no_realign_dist_m &&
+          std::abs(alpha_rev) > config_.hold_reverse_realign_rad)
+        {
+          if (reverse_realign_count_ < config_.hold_reverse_max_realigns) {
+            ++reverse_realign_count_;
+            hold_sub_mode_ = HoldSubMode::SpinToAlign;
+            hold_align_for_reverse_ = true;
+            submode_started_s_ = now_s;
+            reverse_cmd_u_ = 0.0;
+          } else {
+            startSettling(
+              now_s, config_.hold_spin_to_reverse_settle_s, false, HoldSubMode::SpinToAlign);
+          }
+          return out;
+        }
+
+        const double target_mag = std::clamp(
+          0.18 * dist, config_.hold_reverse_min_speed_mps, config_.hold_reverse_max_speed_mps);
+        const double target_u = -target_mag;
+        const double max_step = config_.hold_reverse_max_accel_mps2 * dt;
+        reverse_cmd_u_ += std::clamp(target_u - reverse_cmd_u_, -max_step, max_step);
+        reverse_cmd_u_ = std::clamp(reverse_cmd_u_, -config_.hold_reverse_max_speed_mps, 0.0);
+
+        const double yaw_err = wrapAngle(hold_ref_yaw_rad_ - boat_pose_->yaw);
+        out.publish_reverse_permit = true;
+        out.linear_x_mps = reverse_cmd_u_;
+        out.angular_z_radps = std::clamp(0.4 * yaw_err, -0.10, 0.10);
+        return out;
+      }
+
+    case HoldSubMode::ForwardApproach: {
+        if (dist > config_.hold_direct_max_distance_m + 1.5) {
+          escalateHoldToNav2Fallback(now_s);
+          out.active = false;
+          return out;
+        }
+        const double alpha_fwd = wrapAngle(bearing - boat_pose_->yaw);
+        if (dist >= config_.hold_reverse_no_realign_dist_m && std::abs(alpha_fwd) > 0.65) {
+          hold_sub_mode_ = HoldSubMode::SpinToAlign;
+          hold_align_for_reverse_ = false;
+          submode_started_s_ = now_s;
+          return out;
+        }
+        const double speed_scale = std::clamp(1.0 - 0.5 * std::abs(alpha_fwd), 0.35, 1.0);
+        const double target_u = std::clamp(
+          0.30 * dist, config_.hold_forward_min_speed_mps, config_.hold_forward_max_speed_mps) *
+          speed_scale;
+        out.linear_x_mps = std::max(config_.hold_forward_min_speed_mps * 0.75, target_u);
+        out.angular_z_radps = std::clamp(0.8 * alpha_fwd, -0.25, 0.25);
+        return out;
+      }
+
+    default:
+      out.active = false;
+      return out;
+  }
+}
+
+void MissionExecutor::tick(double now_s)
+{
+  // Enforce global hold countdown expiry across ALL non-terminal hold-related states.
+  if (pending_transition_ == PendingTransition::None &&
+    !hold_is_terminal_ && hold_duration_s_ > 0.0 && hold_timer_started_ &&
+    (state_ == ExecutorState::Holding || state_ == ExecutorState::HoldReturning ||
+    state_ == ExecutorState::Spinning) &&
+    remainingHoldSeconds(now_s) <= 0.0)
+  {
+    clearDirectHoldState();
+    if (actionInFlight()) {
+      requestStopAndTransition(PendingTransition::Skip, now_s);
+    } else {
+      advancePastCurrentWaypoint(now_s);
+    }
+    return;
+  }
+
+  if (state_ == ExecutorState::Holding && pending_transition_ == PendingTransition::None) {
+    if (hold_type_ == HoldType::StationKeep && boat_pose_) {
+      const double dist = currentHoldDistance();
+      const double trigger_r = effectiveHoldTriggerRadius();
+      const bool too_little_time_left = !hold_is_terminal_ && hold_duration_s_ > 0.0 &&
+        remainingHoldSeconds(now_s) < config_.hold_min_remaining_to_return_s;
+      const bool in_grace = now_s < hold_grace_until_s_ && dist <= (trigger_r + 1.0);
+      if (dist > trigger_r && !too_little_time_left && !in_grace) {
+        if (config_.enable_direct_hold_control && dist <= config_.hold_direct_max_distance_m) {
+          enterDirectHoldReturn(now_s);
+        } else {
+          escalateHoldToNav2Fallback(now_s);
+        }
       }
     }
   } else if (state_ == ExecutorState::Orbiting && pending_transition_ == PendingTransition::None) {
@@ -1426,6 +1851,13 @@ void MissionExecutor::onActionFinished(ActionResult result, double now_s)
 
   if (result == ActionResult::Aborted) {
     if (state_ == ExecutorState::HoldReturning) {
+      clearDirectHoldState();
+      if (!hold_is_terminal_ && hold_duration_s_ > 0.0 && hold_timer_started_ &&
+        remainingHoldSeconds(now_s) <= 0.0)
+      {
+        advancePastCurrentWaypoint(now_s);
+        return;
+      }
       ++hold_return_retries_;
       if (hold_return_retries_ <= config_.max_hold_return_retries) {
         state_ = ExecutorState::Holding;
@@ -1473,10 +1905,21 @@ void MissionExecutor::onActionFinished(ActionResult result, double now_s)
       return;
 
     case ExecutorState::HoldReturning:
+      clearDirectHoldState();
       hold_return_retries_ = 0;
+      hold_grace_until_s_ = now_s + config_.hold_post_return_grace_s;
+      if (!hold_is_terminal_ && hold_duration_s_ > 0.0 && hold_timer_started_ &&
+        remainingHoldSeconds(now_s) <= 0.0)
+      {
+        advancePastCurrentWaypoint(now_s);
+        return;
+      }
       if (hold_target_yaw_rad_ && boat_pose_) {
+        const bool enough_time_to_respin = !config_.enable_direct_hold_control ||
+          hold_is_terminal_ || hold_duration_s_ <= 0.0 ||
+          remainingHoldSeconds(now_s) > config_.hold_min_remaining_to_respin_s;
         const double delta = wrapAngle(*hold_target_yaw_rad_ - boat_pose_->yaw);
-        if (std::abs(delta) > config_.heading_tolerance_rad) {
+        if (enough_time_to_respin && std::abs(delta) > config_.heading_tolerance_rad) {
           state_ = ExecutorState::Spinning;
           desired_send_kind_ = NavActionKind::SendSpin;
           desired_spin_delta_rad_ = delta;
@@ -1526,6 +1969,7 @@ ExecutorStatus MissionExecutor::status(double now_s) const
   s.orbit_lap = orbit_laps_completed_;
   s.use_hold_goal_checker = desired_hold_goal_checker_ &&
     (state_ == ExecutorState::HoldReturning);
+  s.hold_sub_mode = hold_sub_mode_;
 
   if (plan_) {
     s.source = plan_->source;

@@ -84,7 +84,7 @@ controller_server:
       stateful: false
     hold_goal_checker:
       plugin: nav2_controller::SimpleGoalChecker
-      xy_goal_tolerance: 1.0
+      xy_goal_tolerance: 0.7
       yaw_goal_tolerance: 3.14159
       stateful: false
     FollowPath:
@@ -295,9 +295,9 @@ behavior_server:
       plugin: nav2_behaviors::Wait
     spin:
       plugin: nav2_behaviors::Spin
-      max_rotational_vel: 0.45
+      max_rotational_vel: 0.40
       min_rotational_vel: 0.12
-      rotational_acc_lim: 0.70
+      rotational_acc_lim: 0.60
       simulate_ahead_time: 2.0
 
 velocity_smoother:
@@ -324,22 +324,110 @@ collision_monitor:
     source_timeout: 0.6
     base_shift_correction: true
     stop_pub_timeout: 1.0
-    polygons: [Slowdown, Stop]
+    polygons: [Slowdown, ReverseLimit, Stop, ReverseStop]
     Slowdown:
-      type: polygon
-      points: "[[2.0, 0.75], [2.0, -0.75], [-0.75, -0.75], [-0.75, 0.75]]"
+      type: velocity_polygon
       action_type: slowdown
       min_points: 2
       slowdown_ratio: 0.45
       visualize: true
       polygon_pub_topic: slowdown_polygon
+      holonomic: false
+      velocity_polygons: [translation_forward, other]
+      translation_forward:
+        points: "[[2.0, 0.75], [2.0, -0.75], [-0.68, -0.75], [-0.68, 0.75]]"
+        linear_min: 0.02
+        linear_max: 3.5
+        theta_min: -1.5
+        theta_max: 1.5
+      other:
+        # Interior hull blind zone so forward slowdown_ratio (0.45) never drops reverse below ATC_STOP_SPEED.
+        points: "[[0.25, 0.15], [0.25, -0.15], [-0.25, -0.15], [-0.25, 0.15]]"
+        linear_min: -5.0
+        linear_max: 5.0
+        theta_min: -5.0
+        theta_max: 5.0
+    ReverseLimit:
+      type: velocity_polygon
+      action_type: limit
+      min_points: 4
+      linear_limit: 0.12
+      angular_limit: 0.45
+      visualize: true
+      polygon_pub_topic: reverse_limit_polygon
+      holonomic: false
+      velocity_polygons: [translation_backward, other]
+      translation_backward:
+        points: "[[0.68, 0.65], [0.68, -0.65], [-1.80, -0.65], [-1.80, 0.65]]"
+        linear_min: -1.0
+        linear_max: -0.02
+        theta_min: -1.5
+        theta_max: 1.5
+      other:
+        points: "[[0.25, 0.15], [0.25, -0.15], [-0.25, -0.15], [-0.25, 0.15]]"
+        linear_min: -5.0
+        linear_max: 5.0
+        theta_min: -5.0
+        theta_max: 5.0
     Stop:
-      type: polygon
-      points: "[[0.95, 0.48], [0.95, -0.48], [-0.72, -0.48], [-0.72, 0.48]]"
+      type: velocity_polygon
       action_type: stop
       min_points: 2
       visualize: true
       polygon_pub_topic: stop_polygon
+      holonomic: false
+      velocity_polygons: [translation_forward, rotation_left, rotation_right, stopped, other]
+      translation_forward:
+        points: "[[0.95, 0.48], [0.95, -0.48], [-0.68, -0.48], [-0.68, 0.48]]"
+        linear_min: 0.02
+        linear_max: 3.5
+        theta_min: -1.5
+        theta_max: 1.5
+      rotation_left:
+        points: "[[0.78, 0.55], [0.78, -0.55], [-0.78, -0.55], [-0.78, 0.55]]"
+        linear_min: -0.02
+        linear_max: 0.02
+        theta_min: 0.05
+        theta_max: 1.5
+      rotation_right:
+        points: "[[0.78, 0.55], [0.78, -0.55], [-0.78, -0.55], [-0.78, 0.55]]"
+        linear_min: -0.02
+        linear_max: 0.02
+        theta_min: -1.5
+        theta_max: -0.05
+      stopped:
+        points: "[[0.70, 0.40], [0.70, -0.40], [-0.70, -0.40], [-0.70, 0.40]]"
+        linear_min: -0.02
+        linear_max: 0.02
+        theta_min: -0.05
+        theta_max: 0.05
+      other:
+        # Backward motion is governed by ReverseStop (higher min_points for stern spray immunity).
+        points: "[[0.25, 0.15], [0.25, -0.15], [-0.25, -0.15], [-0.25, 0.15]]"
+        linear_min: -5.0
+        linear_max: 5.0
+        theta_min: -5.0
+        theta_max: 5.0
+    ReverseStop:
+      type: velocity_polygon
+      action_type: stop
+      min_points: 3
+      visualize: true
+      polygon_pub_topic: reverse_stop_polygon
+      holonomic: false
+      velocity_polygons: [translation_backward, other]
+      translation_backward:
+        points: "[[0.68, 0.48], [0.68, -0.48], [-1.10, -0.48], [-1.10, 0.48]]"
+        linear_min: -1.0
+        linear_max: -0.02
+        theta_min: -1.5
+        theta_max: 1.5
+      other:
+        points: "[[0.25, 0.15], [0.25, -0.15], [-0.25, -0.15], [-0.25, 0.15]]"
+        linear_min: -5.0
+        linear_max: 5.0
+        theta_min: -5.0
+        theta_max: 5.0
     observation_sources: [scan]
     scan:
       type: scan

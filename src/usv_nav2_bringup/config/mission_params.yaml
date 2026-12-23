@@ -36,3 +36,18 @@ mission_adapter:
     global_costmap_half_width_m: 0.0
     global_costmap_half_height_m: 0.0
     costmap_bounds_margin_m: 2.0
+    enable_direct_hold_control: true
+    hold_reverse_enabled: true
+    hold_stop_radius_m: 0.70
+    hold_direct_max_distance_m: 6.0
+    hold_reverse_max_distance_m: 3.5
+    hold_reverse_max_speed_mps: 0.20
+    hold_reverse_min_speed_mps: 0.15
+    hold_reverse_max_accel_mps2: 0.12
+    hold_reverse_max_duration_s: 15.0
+    hold_min_remaining_to_return_s: 5.0
+    hold_min_remaining_to_respin_s: 10.0
+    hold_post_return_grace_s: 3.0
+    hold_reverse_permit_topic: "/usv/mission/hold_reverse_permit"
+    direct_hold_cmd_vel_topic: "/cmd_vel_nav"
+    collision_monitor_state_topic: "/collision_monitor_state"

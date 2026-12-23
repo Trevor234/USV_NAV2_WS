@@ -274,3 +274,22 @@ TEST(SafetyMonitor, AllowsDisablingPropulsionFaultFailsafeTrigger)
   EXPECT_EQ(report.state, SafetyState::Active);
   EXPECT_EQ(report.reasons, PropulsionFouled | PropulsionStalled);
 }
+
+TEST(SafetyMonitor, ReverseGuardReasonsDoNotBlockActiveAndGuidedSupportsMinSpeed)
+{
+  SafetyMonitor monitor({}, "mavros_guided_vel", {"GUIDED"});
+  auto in = ready();
+  in.reverse_not_permitted = true;
+  in.reverse_attitude_limit = true;
+  in.reverse_rpm_limit = true;
+  const auto report = monitor.evaluate(in);
+  EXPECT_EQ(report.state, SafetyState::Active);
+  EXPECT_EQ(report.reasons, ReverseNotPermitted | ReverseAttitudeLimit | ReverseRpmLimit);
+
+  GuidedVelocity guided(0.0, 0.8, 0.45);
+  EXPECT_DOUBLE_EQ(guided.output({SafetyState::Active}, {-0.20, 0.10}).u, 0.0);
+  guided.setMinSpeed(-0.20);
+  EXPECT_DOUBLE_EQ(guided.output({SafetyState::Active}, {-0.25, 0.10}).u, -0.20);
+  guided.setMinSpeed(0.0);
+  EXPECT_DOUBLE_EQ(guided.output({SafetyState::Active}, {-0.20, 0.10}).u, 0.0);
+}

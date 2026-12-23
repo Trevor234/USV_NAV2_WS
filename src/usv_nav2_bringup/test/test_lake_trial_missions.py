@@ -279,12 +279,50 @@ def test_merged_nav2_profiles_enforce_inner_tight_outer_loose_limits(overlay_nam
     assert abs(mppi["az_max_cmd"]) <= abs(smoother["max_decel"][2])
 
 
-def test_nav_to_pose_bt_has_simple_smoother_fallback():
+def test_nav_to_pose_bt_has_goal_consistency_and_three_tier_smoother_fallback():
     tree = ElementTree.parse(PACKAGE_DIR / "behavior_trees" / "usv_nav_to_pose.xml")
+    assert tree.find(".//GetPoseFromPath") is not None
+    assert tree.find(".//ArePosesNear") is not None
     smoother_fallbacks = [
         fallback for fallback in tree.findall(".//Fallback")
-        if [child.tag for child in fallback] == ["SmoothPath", "SmoothPath"]
+        if [child.tag for child in fallback] == ["SmoothPath", "SmoothPath", "AlwaysSuccess"]
     ]
     assert len(smoother_fallbacks) == 1
-    smoother_ids = [child.attrib["smoother_id"] for child in smoother_fallbacks[0]]
+    smoother_ids = [
+        child.attrib["smoother_id"] for child in smoother_fallbacks[0] if child.tag == "SmoothPath"
+    ]
     assert smoother_ids == ["ConstrainedSmoother", "SimpleSmoother"]
+
+
+def test_collision_monitor_velocity_polygons_and_hold_reverse_contracts():
+    with (PACKAGE_DIR / "config" / "nav2_params_base.yaml").open(encoding="utf-8") as stream:
+        base = yaml.load(stream, Loader=UniqueKeyLoader)
+    with (PACKAGE_DIR / "config" / "usv_vehicle_params.yaml").open(encoding="utf-8") as stream:
+        vehicle = yaml.load(stream, Loader=UniqueKeyLoader)
+
+    ctrl = base["controller_server"]["ros__parameters"]
+    assert ctrl["hold_goal_checker"]["xy_goal_tolerance"] == 0.7
+    assert ctrl["hold_goal_checker"]["xy_goal_tolerance"] > ctrl["FollowPath"]["approach_stop_distance"]
+
+    cm = base["collision_monitor"]["ros__parameters"]
+    assert cm["polygons"] == ["Slowdown", "ReverseLimit", "Stop", "ReverseStop"]
+    assert cm["Slowdown"]["polygon_pub_topic"] == "slowdown_polygon"
+    assert cm["Stop"]["polygon_pub_topic"] == "stop_polygon"
+    assert cm["Stop"]["min_points"] == 2
+    assert cm["ReverseStop"]["action_type"] == "stop"
+    assert cm["ReverseStop"]["min_points"] >= 3
+    assert cm["ReverseLimit"]["action_type"] == "limit"
+    assert cm["ReverseLimit"]["linear_limit"] > 0.10  # Must exceed ArduRover ATC_STOP_SPEED
+    for name in ("Slowdown", "ReverseLimit", "Stop", "ReverseStop"):
+        assert cm[name]["type"] == "velocity_polygon"
+        assert cm[name]["holonomic"] is False
+    # High-speed forward override ceiling must stay within velocity_polygon bounds.
+    assert cm["Stop"]["translation_forward"]["linear_max"] >= vehicle["kinematic_limits"]["u_max"]
+    assert cm["Slowdown"]["translation_forward"]["linear_max"] >= vehicle["kinematic_limits"]["u_max"]
+
+    # Regular navigation velocity bounds remain strictly non-negative.
+    assert base["velocity_smoother"]["ros__parameters"]["min_velocity"][0] == 0.0
+    assert vehicle["kinematic_limits"]["u_min"] == 0.0
+    hr = vehicle["hold_reverse"]
+    assert hr["max_reverse_accel_mps2"] < hr["smoother_reverse_accel_mps2"]
+    assert hr["smoother_reverse_decel_mps2"] < 0.0

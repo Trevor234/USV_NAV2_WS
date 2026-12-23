@@ -132,6 +132,22 @@ def configure(context):
         for key, value in propulsion.items():
             if key not in ('enabled', 'fault_triggers_failsafe'):
                 bridge[f'propulsion_{key}'] = value
+    hold_reverse = vehicle.get('hold_reverse', {})
+    if hold_reverse:
+        bridge['hold_reverse_enabled'] = bool(hold_reverse.get('enabled', False))
+        for key in (
+            'max_reverse_speed_mps', 'min_reverse_speed_mps', 'soft_derate_speed_mps',
+            'max_reverse_rpm', 'min_reverse_pwm', 'permit_timeout_s', 'pitch_lead_s',
+            'soft_pitch_nose_up_delta_deg', 'soft_pitch_nose_up_pred_deg',
+            'max_pitch_nose_up_delta_deg', 'max_pitch_nose_up_pred_deg',
+            'max_pitch_nose_down_delta_deg', 'max_abs_nose_up_pitch_deg',
+            'max_abs_nose_down_pitch_deg', 'max_abs_roll_deg',
+            'baseline_min_pitch_deg', 'baseline_max_pitch_deg',
+            'attitude_trip_persist_s', 'attitude_cooldown_s',
+            'settle_pitch_delta_deg', 'settle_pitch_rate_degps', 'settle_duration_s',
+        ):
+            if key in hold_reverse:
+                bridge[f'hold_reverse_{key}'] = hold_reverse[key]
     if mode == 'mavros_rc_thrust':
         bridge.update(vehicle['rc_override'])
         bridge.update({key: vehicle['thruster'][key]
@@ -176,6 +192,26 @@ def configure(context):
         'battery_low_v': safety['low_battery_v'],
         'battery_critical_v': safety['critical_battery_v'],
     })
+    lidar_enabled = arg('enable_lidar') == 'true'
+    if hold_reverse:
+        mission['enable_direct_hold_control'] = True
+        mission['hold_reverse_enabled'] = bool(hold_reverse.get('enabled', False))
+        mission['hold_reverse_max_speed_mps'] = float(
+            hold_reverse.get('max_reverse_speed_mps', 0.20)
+        )
+        mission['hold_reverse_min_speed_mps'] = float(
+            hold_reverse.get('min_reverse_speed_mps', 0.15)
+        )
+        mission['hold_reverse_max_accel_mps2'] = float(
+            hold_reverse.get('max_reverse_accel_mps2', 0.12)
+        )
+        mission['hold_reverse_max_duration_s'] = float(
+            hold_reverse.get('max_reverse_duration_s', 15.0)
+        )
+        base_rev_dist = float(hold_reverse.get('max_reverse_distance_m', 3.5))
+        base_direct_dist = float(hold_reverse.get('max_direct_hold_distance_m', 6.0))
+        mission['hold_reverse_max_distance_m'] = min(base_rev_dist, 3.0) if lidar_enabled else base_rev_dist
+        mission['hold_direct_max_distance_m'] = min(base_direct_dist, 3.5) if lidar_enabled else base_direct_dist
 
     actions = [
         # Keep the internal ROS node names used in mavros_orin.yaml.

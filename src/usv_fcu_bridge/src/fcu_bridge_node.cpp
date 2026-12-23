@@ -19,9 +19,11 @@
 #include "std_msgs/msg/float64.hpp"
 #include "std_msgs/msg/header.hpp"
 #include "std_msgs/msg/string.hpp"
+#include "tf2/LinearMath/Matrix3x3.h"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2_ros/buffer.hpp"
 #include "tf2_ros/transform_listener.hpp"
+#include "usv_fcu_bridge/hold_reverse_guard.hpp"
 #include "usv_fcu_bridge/propulsion_monitor.hpp"
 #include "usv_fcu_bridge/safety_monitor.hpp"
 
@@ -87,6 +89,8 @@ constexpr std::pair<Reason, const char *> reason_names[] = {
   {CriticalBattery, "critical_battery"}, {MissionHold, "mission_hold"},
   {PropulsionOverload, "propulsion_overload"}, {PropulsionAsymmetry, "propulsion_asymmetry"},
   {PropulsionFouled, "propulsion_fouled"}, {PropulsionStalled, "propulsion_stalled"},
+  {ReverseNotPermitted, "reverse_not_permitted"}, {ReverseAttitudeLimit, "reverse_attitude_limit"},
+  {ReverseRpmLimit, "reverse_rpm_limit"},
 };
 
 void jsonNumber(std::ostream & stream, const char * key, double value)
@@ -190,6 +194,56 @@ public:
     pcfg.stall_max_rpm = declare_parameter("propulsion_stall_max_rpm", pcfg.stall_max_rpm);
     propulsion_cfg_ = pcfg;
     propulsion_monitor_ = std::make_unique<PropulsionHealthMonitor>(pcfg);
+
+    HoldReverseConfig hcfg;
+    hcfg.enabled = declare_parameter("hold_reverse_enabled", false);
+    hcfg.max_reverse_speed_mps = declare_parameter(
+      "hold_reverse_max_reverse_speed_mps", hcfg.max_reverse_speed_mps);
+    hcfg.min_reverse_speed_mps = declare_parameter(
+      "hold_reverse_min_reverse_speed_mps", hcfg.min_reverse_speed_mps);
+    hcfg.soft_derate_speed_mps = declare_parameter(
+      "hold_reverse_soft_derate_speed_mps", hcfg.soft_derate_speed_mps);
+    hcfg.max_reverse_rpm = declare_parameter("hold_reverse_max_reverse_rpm", hcfg.max_reverse_rpm);
+    hcfg.min_reverse_pwm = declare_parameter("hold_reverse_min_reverse_pwm", hcfg.min_reverse_pwm);
+    hcfg.reverse_pwm_threshold = declare_parameter(
+      "hold_reverse_pwm_threshold", hcfg.reverse_pwm_threshold);
+    hcfg.permit_timeout_s = declare_parameter(
+      "hold_reverse_permit_timeout_s", hcfg.permit_timeout_s);
+    hcfg.pitch_lead_s = declare_parameter("hold_reverse_pitch_lead_s", hcfg.pitch_lead_s);
+    hcfg.soft_pitch_nose_up_delta_deg = declare_parameter(
+      "hold_reverse_soft_pitch_nose_up_delta_deg", hcfg.soft_pitch_nose_up_delta_deg);
+    hcfg.soft_pitch_nose_up_pred_deg = declare_parameter(
+      "hold_reverse_soft_pitch_nose_up_pred_deg", hcfg.soft_pitch_nose_up_pred_deg);
+    hcfg.max_pitch_nose_up_delta_deg = declare_parameter(
+      "hold_reverse_max_pitch_nose_up_delta_deg", hcfg.max_pitch_nose_up_delta_deg);
+    hcfg.max_pitch_nose_up_pred_deg = declare_parameter(
+      "hold_reverse_max_pitch_nose_up_pred_deg", hcfg.max_pitch_nose_up_pred_deg);
+    hcfg.max_pitch_nose_down_delta_deg = declare_parameter(
+      "hold_reverse_max_pitch_nose_down_delta_deg", hcfg.max_pitch_nose_down_delta_deg);
+    hcfg.max_abs_nose_up_pitch_deg = declare_parameter(
+      "hold_reverse_max_abs_nose_up_pitch_deg", hcfg.max_abs_nose_up_pitch_deg);
+    hcfg.max_abs_nose_down_pitch_deg = declare_parameter(
+      "hold_reverse_max_abs_nose_down_pitch_deg", hcfg.max_abs_nose_down_pitch_deg);
+    hcfg.max_abs_roll_deg = declare_parameter(
+      "hold_reverse_max_abs_roll_deg", hcfg.max_abs_roll_deg);
+    hcfg.baseline_min_pitch_deg = declare_parameter(
+      "hold_reverse_baseline_min_pitch_deg", hcfg.baseline_min_pitch_deg);
+    hcfg.baseline_max_pitch_deg = declare_parameter(
+      "hold_reverse_baseline_max_pitch_deg", hcfg.baseline_max_pitch_deg);
+    hcfg.attitude_trip_persist_s = declare_parameter(
+      "hold_reverse_attitude_trip_persist_s", hcfg.attitude_trip_persist_s);
+    hcfg.attitude_cooldown_s = declare_parameter(
+      "hold_reverse_attitude_cooldown_s", hcfg.attitude_cooldown_s);
+    hcfg.settle_pitch_delta_deg = declare_parameter(
+      "hold_reverse_settle_pitch_delta_deg", hcfg.settle_pitch_delta_deg);
+    hcfg.settle_pitch_rate_degps = declare_parameter(
+      "hold_reverse_settle_pitch_rate_degps", hcfg.settle_pitch_rate_degps);
+    hcfg.settle_duration_s = declare_parameter(
+      "hold_reverse_settle_duration_s", hcfg.settle_duration_s);
+    hold_reverse_permit_topic_ = declare_parameter<std::string>(
+      "hold_reverse_permit_topic", "/usv/mission/hold_reverse_permit");
+    hold_reverse_cfg_ = hcfg;
+    hold_reverse_guard_ = std::make_unique<HoldReverseGuard>(hcfg);
     steady_start_ = Steady::now();
 
     const double rate_hz = declare_parameter("control_rate_hz", vrx_ ? 50.0 : 20.0);
@@ -210,6 +264,7 @@ public:
       const auto max_u = declare_parameter("vx_max", 0.8);
       const auto max_r = declare_parameter("wz_max", 0.45);
       const auto max_override_u = declare_parameter("max_override_vx", 0.0);
+      default_vx_min_ = min_u;
       default_vx_max_ = max_u;
       max_override_vx_ = max_override_u > max_u ?
         std::min(max_override_u, config.max_speed_mps) : max_u;
@@ -297,6 +352,14 @@ public:
             hold_time_ = {stamp, Steady::now()};
           }
         });
+      reverse_permit_sub_ = create_subscription<std_msgs::msg::Header>(
+        hold_reverse_permit_topic_, 1,
+        [this](const std_msgs::msg::Header & msg) {
+          const auto stamp = stampNs(msg.stamp);
+          if (stamp > 0) {
+            reverse_permit_time_ = {stamp, Steady::now()};
+          }
+        });
       speed_override_sub_ = create_subscription<std_msgs::msg::Float64>(
         "/usv/mission/speed_limit_override", 10,
         [this](const std_msgs::msg::Float64 & msg) {
@@ -309,7 +372,7 @@ public:
             velocity_->setMaxSpeed(std::clamp(msg.data, 0.01, max_override_vx_));
           }
         });
-      if (propulsion_cfg_.enabled) {
+      if (propulsion_cfg_.enabled || hold_reverse_cfg_.enabled) {
         esc_sub_ = create_subscription<mavros_msgs::msg::ESCTelemetry>(
           "/mavros/esc_telemetry/telemetry", rclcpp::SensorDataQoS().keep_last(1),
           [this](const mavros_msgs::msg::ESCTelemetry & msg) {
@@ -337,6 +400,8 @@ public:
                 static_cast<double>(right.voltage));
             }
             esc_received_ = Steady::now();
+            esc_stamp_ns_ = stampNs(msg.header.stamp) > 0 ? stampNs(msg.header.stamp) : now().nanoseconds();
+            ++esc_sample_seq_;
             has_esc_sample_ = true;
           });
         rc_out_sub_ = create_subscription<mavros_msgs::msg::RCOut>(
@@ -350,6 +415,7 @@ public:
             latest_rc_left_pwm_ = static_cast<int>(msg.channels[l_ch]);
             latest_rc_right_pwm_ = static_cast<int>(msg.channels[r_ch]);
             rc_out_received_ = Steady::now();
+            rc_out_stamp_ns_ = stampNs(msg.header.stamp) > 0 ? stampNs(msg.header.stamp) : now().nanoseconds();
             has_rc_out_sample_ = true;
           });
       }
@@ -401,9 +467,13 @@ private:
     const auto finite_covariance = [](const auto & entries) {
         return std::all_of(entries.begin(), entries.end(), [](double v) {return std::isfinite(v);});
       };
+    const double q_norm = std::hypot(
+      std::hypot(pose.orientation.x, pose.orientation.y),
+      std::hypot(pose.orientation.z, pose.orientation.w));
     inputs_.odom_valid = msg.header.frame_id == odom_frame_ && msg.child_frame_id == "base_link" &&
       odom_time_.source_ns > 0 && finite(pose.position) && finite(pose.orientation) &&
-      std::isfinite(pose.orientation.w) && finite(twist.linear) && finite(twist.angular) &&
+      std::isfinite(pose.orientation.w) && std::isfinite(q_norm) && q_norm >= 1e-6 &&
+      finite(twist.linear) && finite(twist.angular) &&
       finite_covariance(msg.pose.covariance) && finite_covariance(msg.twist.covariance);
     if (!inputs_.odom_valid) {
       return;
@@ -419,6 +489,14 @@ private:
       inputs_.odom_valid = false;
       return;
     }
+    const tf2::Quaternion q(
+      pose.orientation.x / q_norm, pose.orientation.y / q_norm,
+      pose.orientation.z / q_norm, pose.orientation.w / q_norm);
+    double roll = 0.0, pitch = 0.0, yaw = 0.0;
+    tf2::Matrix3x3(q).getRPY(roll, pitch, yaw);
+    latest_roll_rad_ = roll;
+    latest_pitch_rad_ = pitch;
+    latest_pitch_rate_radps_ = twist.angular.y;
     inputs_.u = twist.linear.x;
     inputs_.v = twist.linear.y;
     latest_yaw_rate_ = twist.angular.z;
@@ -499,11 +577,91 @@ private:
       inputs_.propulsion_stalled = propulsion_report_.stalled;
     }
 
+    bool reverse_status_changed = false;
+    if (!vrx_ && hold_reverse_guard_ && velocity_) {
+      const double guard_now_s = use_sim_time_ ?
+        (static_cast<double>(time) * 1e-9) :
+        std::chrono::duration<double>(steady - steady_start_).count();
+      const double permit_age = sampleAge(reverse_permit_time_, time, steady, use_sim_time_);
+      const bool permit_fresh = std::isfinite(permit_age) && permit_age >= 0.0 &&
+        permit_age < hold_reverse_cfg_.permit_timeout_s;
+      const bool esc_fresh = has_esc_sample_ && (use_sim_time_ ?
+        (static_cast<double>(time - esc_stamp_ns_) * 1e-9 < propulsion_cfg_.esc_timeout_s) :
+        (std::chrono::duration<double>(steady - esc_received_).count() <
+        propulsion_cfg_.esc_timeout_s));
+      const bool rc_fresh = has_rc_out_sample_ && (use_sim_time_ ?
+        (static_cast<double>(time - rc_out_stamp_ns_) * 1e-9 < propulsion_cfg_.esc_timeout_s) :
+        (std::chrono::duration<double>(steady - rc_out_received_).count() <
+        propulsion_cfg_.esc_timeout_s));
+
+      HoldReverseInput h_in;
+      h_in.now_s = guard_now_s;
+      h_in.connected = inputs_.connected;
+      h_in.armed = inputs_.armed;
+      h_in.odom_valid = inputs_.odom_valid && std::isfinite(inputs_.odom_age_s) &&
+        inputs_.odom_age_s >= 0.0 && inputs_.odom_age_s < 1.0;
+      h_in.u_mps = inputs_.u;
+      h_in.r_radps = latest_yaw_rate_;
+      h_in.roll_rad = latest_roll_rad_;
+      h_in.pitch_rad = latest_pitch_rad_;
+      h_in.pitch_rate_radps = latest_pitch_rate_radps_;
+      h_in.cmd_u_mps = (std::isfinite(inputs_.cmd_age_s) && inputs_.cmd_age_s >= 0.0 &&
+        inputs_.cmd_age_s < 0.5) ? velocity_demand_.u : 0.0;
+      h_in.permit_fresh = permit_fresh;
+      h_in.has_rc_out = rc_fresh;
+      h_in.left_pwm = latest_rc_left_pwm_;
+      h_in.right_pwm = latest_rc_right_pwm_;
+      h_in.has_esc = esc_fresh;
+      h_in.esc_sample_seq = esc_sample_seq_;
+      h_in.left_rpm = latest_esc_left_rpm_;
+      h_in.right_rpm = latest_esc_right_rpm_;
+
+      const auto next_rev = hold_reverse_guard_->update(h_in);
+      if (hold_reverse_cfg_.enabled) {
+        velocity_->setMinSpeed(next_rev.effective_min_u);
+        if (velocity_demand_.u < velocity_->minSpeed()) {
+          velocity_demand_.u = velocity_->minSpeed();
+          if (thrust_controller_ && cmd_time_.source_ns > 0) {
+            geometry_msgs::msg::TwistStamped clamped;
+            clamped.header.stamp = now();
+            clamped.header.frame_id = "base_link";
+            clamped.twist.linear.x = velocity_demand_.u;
+            clamped.twist.angular.z = velocity_demand_.r;
+            thrust_controller_->setCommand(clamped, time);
+          }
+        }
+      } else {
+        velocity_->setMinSpeed(default_vx_min_);
+      }
+
+      if (next_rev.trip_seq != hold_reverse_report_.trip_seq) {
+        RCLCPP_WARN(
+          get_logger(),
+          "Hold reverse TRIPPED (%s, seq=%llu): pitch=%.1f deg (base=%.1f, up=%.1f, pred=%.1f, "
+          "q=%.1f deg/s), roll=%.1f deg, cooldown=%.1f s",
+          toString(next_rev.blocked_reason),
+          static_cast<unsigned long long>(next_rev.trip_seq),
+          next_rev.pitch_deg, next_rev.pitch_baseline_deg,
+          next_rev.pitch_up_delta_deg, next_rev.pitch_up_pred_deg,
+          next_rev.pitch_rate_degps, next_rev.roll_deg, next_rev.cooldown_remaining_s);
+      }
+      reverse_status_changed =
+        next_rev.blocked_reason != hold_reverse_report_.blocked_reason ||
+        next_rev.trip_seq != hold_reverse_report_.trip_seq ||
+        next_rev.permitted != hold_reverse_report_.permitted ||
+        next_rev.attitude_settled != hold_reverse_report_.attitude_settled;
+      hold_reverse_report_ = next_rev;
+      inputs_.reverse_not_permitted = hold_reverse_report_.reverse_not_permitted;
+      inputs_.reverse_attitude_limit = hold_reverse_report_.attitude_tripped;
+      inputs_.reverse_rpm_limit = hold_reverse_report_.rpm_tripped;
+    }
+
     const double elapsed = previous_tick_ > 0 ?
       static_cast<double>(time - previous_tick_) * 1e-9 : cycle_seconds_;
     previous_tick_ = time;
     const auto next = monitor_->evaluate(inputs_);
-    const bool changed = next.state != report_.state || next.reasons != report_.reasons;
+    const bool changed = next.state != report_.state || next.reasons != report_.reasons ||
+      reverse_status_changed;
     report_ = next;
     publishOutput(report_, vrx_ ? elapsed : std::min(elapsed, cycle_seconds_));
     if (changed) {
@@ -579,6 +737,21 @@ private:
     jsonNumber(json, "right_k_q", propulsion_report_.right_k_q);
     jsonNumber(json, "left_eta_v", propulsion_report_.left_eta_v);
     jsonNumber(json, "right_eta_v", propulsion_report_.right_eta_v);
+    json << "},\"reverse_guard\":{\"enabled\":" << std::boolalpha << hold_reverse_report_.enabled
+         << ",\"permitted\":" << hold_reverse_report_.permitted
+         << ",\"soft_derated\":" << hold_reverse_report_.soft_derated
+         << ",\"attitude_settled\":" << hold_reverse_report_.attitude_settled
+         << ",\"blocked_reason\":\"" << toString(hold_reverse_report_.blocked_reason) << "\""
+         << ",\"trip_seq\":" << hold_reverse_report_.trip_seq;
+    jsonNumber(json, "effective_min_u", hold_reverse_report_.effective_min_u);
+    jsonNumber(json, "cooldown_remaining_s", hold_reverse_report_.cooldown_remaining_s);
+    jsonNumber(json, "pitch_deg", hold_reverse_report_.pitch_deg);
+    jsonNumber(json, "pitch_baseline_deg", hold_reverse_report_.pitch_baseline_deg);
+    jsonNumber(json, "pitch_delta_deg", hold_reverse_report_.pitch_delta_deg);
+    jsonNumber(json, "pitch_up_delta_deg", hold_reverse_report_.pitch_up_delta_deg);
+    jsonNumber(json, "pitch_up_pred_deg", hold_reverse_report_.pitch_up_pred_deg);
+    jsonNumber(json, "pitch_rate_degps", hold_reverse_report_.pitch_rate_degps);
+    jsonNumber(json, "roll_deg", hold_reverse_report_.roll_deg);
     json << "}}";
     std_msgs::msg::String message;
     message.data = json.str();
@@ -589,21 +762,28 @@ private:
   tf2_ros::TransformListener tf_listener_;
   bool vrx_{}, direct_thrust_{}, use_sim_time_{};
   double cycle_seconds_{};
-  double default_vx_max_{0.8}, max_override_vx_{0.8};
+  double default_vx_min_{0.0}, default_vx_max_{0.8}, max_override_vx_{0.8};
   int64_t previous_tick_{};
   SafetyInputs inputs_;
   SafetyReport report_;
   PropulsionMonitorConfig propulsion_cfg_;
   PropulsionReport propulsion_report_;
   std::unique_ptr<PropulsionHealthMonitor> propulsion_monitor_;
+  HoldReverseConfig hold_reverse_cfg_;
+  HoldReverseReport hold_reverse_report_;
+  std::unique_ptr<HoldReverseGuard> hold_reverse_guard_;
+  std::string hold_reverse_permit_topic_{"/usv/mission/hold_reverse_permit"};
   Steady::time_point steady_start_{}, esc_received_{}, rc_out_received_{};
+  int64_t esc_stamp_ns_{0}, rc_out_stamp_ns_{0};
+  uint64_t esc_sample_seq_{0};
   bool has_esc_sample_{false}, has_rc_out_sample_{false};
   double latest_esc_left_current_{0.0}, latest_esc_right_current_{0.0};
   double latest_esc_left_rpm_{0.0}, latest_esc_right_rpm_{0.0};
   double latest_esc_voltage_{missing};
   int latest_rc_left_pwm_{1500}, latest_rc_right_pwm_{1500};
+  double latest_roll_rad_{missing}, latest_pitch_rad_{missing}, latest_pitch_rate_radps_{0.0};
   double latest_yaw_rate_{0.0};
-  SampleTime state_time_, odom_time_, cmd_time_, battery_time_, hold_time_;
+  SampleTime state_time_, odom_time_, cmd_time_, battery_time_, hold_time_, reverse_permit_time_;
   std::string fcu_mode_, odom_frame_, fence_frame_;
   Thrust thrust_demand_;
   Velocity velocity_demand_;
@@ -623,6 +803,7 @@ private:
   rclcpp::Subscription<mavros_msgs::msg::State>::SharedPtr state_sub_;
   rclcpp::Subscription<sensor_msgs::msg::BatteryState>::SharedPtr battery_sub_;
   rclcpp::Subscription<std_msgs::msg::Header>::SharedPtr hold_sub_;
+  rclcpp::Subscription<std_msgs::msg::Header>::SharedPtr reverse_permit_sub_;
   rclcpp::Subscription<std_msgs::msg::Float64>::SharedPtr speed_override_sub_;
   rclcpp::Subscription<mavros_msgs::msg::ESCTelemetry>::SharedPtr esc_sub_;
   rclcpp::Subscription<mavros_msgs::msg::RCOut>::SharedPtr rc_out_sub_;

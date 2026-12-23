@@ -197,3 +197,39 @@ propulsion_monitor:
   stall_min_pwm_delta: 150.0          # µs，堵转判定最低油门偏置
   stall_min_current_a: 4.0            # A，堵转判定最低电流
   stall_max_rpm: 800.0                # rpm，堵转判定最高转速上限
+
+# 定点保持（HOLD_RETURNING）专用限速限转防上翘小幅倒车参数。
+# 仅在双钥匙许可（/usv/mission/hold_reverse_permit）新鲜有效时临时生效；
+# 常规导航全线保持 kinematic_limits.u_min=0.0 严禁倒车。
+# 针对本船重心靠后特性（FLU 约定：pitch < 0 为船艏上翘/船艉下蹲，q=angular.y < 0 为加速上翘）：
+# 采用陀螺 0.25 s 前瞻 + 一级软限速 + 二级硬急停 + 冷却锁存 + 回平等待。
+hold_reverse:
+  enabled: true
+  max_reverse_speed_mps: 0.20          # m/s，抑制压艉与切零时 ATC_BRAKE 正向刹车抬头
+  min_reverse_speed_mps: 0.15          # m/s，越过飞控 ATC_STOP_SPEED=0.10 死区
+  soft_derate_speed_mps: 0.10          # m/s，一级上翘软限速底速
+  max_reverse_accel_mps2: 0.12         # m/s²，上游指令柔和起退斜率
+  smoother_reverse_accel_mps2: 0.15    # m/s²，平滑器放宽 ~25% 保持内紧外松
+  smoother_reverse_decel_mps2: -0.25   # m/s²，负值，支持平顺收零
+  max_reverse_rpm: 1500.0              # rpm，4 Hz ESC 转速硬红线（连续 >=2 新帧去抖）
+  min_reverse_pwm: 1360                # µs（-28%），20 Hz rc/out 快速反推油门护栏
+  max_reverse_distance_m: 3.5          # m，近距小幅倒退最大距离（开雷达可收至 3.0 m）
+  max_direct_hold_distance_m: 6.0      # m，无雷达近距直控上限（开雷达收至 3.5 m）
+  max_reverse_duration_s: 15.0         # s，单次倒车最长时限
+  permit_timeout_s: 0.5                # s，双钥匙许可看门狗
+  pitch_lead_s: 0.25                   # s，陀螺俯仰角速度前瞻时长
+  soft_pitch_nose_up_delta_deg: 2.0    # deg，一级软限速触发角（静态上翘）
+  soft_pitch_nose_up_pred_deg: 3.0     # deg，一级软限速触发角（前瞻上翘）
+  max_pitch_nose_up_delta_deg: 3.5     # deg，二级硬急停主控（相对上翘）
+  max_pitch_nose_up_pred_deg: 4.5      # deg，二级硬急停主控（前瞻上翘）
+  max_pitch_nose_down_delta_deg: 6.0   # deg，相对埋首兜底（次要）
+  max_abs_nose_up_pitch_deg: -15.0     # deg，非对称绝对上翘红线（水面 Level 校准后收紧至 -9.0）
+  max_abs_nose_down_pitch_deg: 12.0    # deg，绝对埋首红线
+  max_abs_roll_deg: 10.0               # deg，绝对横倾红线
+  baseline_min_pitch_deg: -13.0        # deg，允许倒车的静水基线合法下限
+  baseline_max_pitch_deg: 4.0          # deg，允许倒车的静水基线合法上限（防岸上 +6.75° 污染）
+  attitude_trip_persist_s: 0.10        # s，硬急停防抖（2 帧 @ 20 Hz）
+  attitude_cooldown_s: 5.0             # s，急停冷却锁定时长
+  settle_pitch_delta_deg: 1.5          # deg，回平判据：上翘回落至 1.5° 内
+  settle_pitch_rate_degps: 3.0         # deg/s，回平判据：|q| < 3°/s
+  settle_duration_s: 1.0               # s，回平保持时长（杜绝急停后二次抬头）

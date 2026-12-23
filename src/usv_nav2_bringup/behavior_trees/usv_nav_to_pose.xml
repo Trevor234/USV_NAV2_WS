@@ -12,20 +12,23 @@
         <RateController hz="2.0">
           <Fallback>
             <ReactiveSequence>
-              <Inverter><PathExpiringTimer seconds="45.0" path="{path}"/></Inverter>
+              <Inverter><PathExpiringTimer seconds="20.0" path="{path}"/></Inverter>
               <Inverter><GlobalUpdatedGoal/></Inverter>
+              <GetPoseFromPath path="{path}" index="-1" pose="{path_end}"/>
+              <ArePosesNear ref_pose="{path_end}" target_pose="{goal}" tolerance="0.5"/>
               <IsPathValid path="{path}"/>
             </ReactiveSequence>
             <Sequence>
-              <ComputePathToPose goal="{goal}" path="{raw_path}" planner_id="{planner_id}"
+              <ComputePathToPose goal="{goal}" path="{path}" planner_id="{planner_id}"
                                  error_code_id="{compute_path_error_code}"/>
               <Fallback>
-                <SmoothPath unsmoothed_path="{raw_path}" smoothed_path="{path}"
+                <SmoothPath unsmoothed_path="{path}" smoothed_path="{path}"
                             smoother_id="ConstrainedSmoother" max_smoothing_duration="0.6"
                             check_for_collisions="true" error_code_id="{smoother_error_code}"/>
-                <SmoothPath unsmoothed_path="{raw_path}" smoothed_path="{path}"
+                <SmoothPath unsmoothed_path="{path}" smoothed_path="{path}"
                             smoother_id="SimpleSmoother" max_smoothing_duration="0.3"
                             check_for_collisions="true" error_code_id="{smoother_error_code}"/>
+                <AlwaysSuccess/>
               </Fallback>
             </Sequence>
           </Fallback>
@@ -39,7 +42,7 @@
         <Sequence>
           <ClearEntireCostmap service_name="local_costmap/clear_entirely_local_costmap"/>
           <ClearEntireCostmap service_name="global_costmap/clear_entirely_global_costmap"/>
-          <Wait wait_duration="2.0"/>
+          <Wait wait_duration="0.3"/>
         </Sequence>
       </ReactiveFallback>
     </RecoveryNode>

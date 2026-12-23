@@ -96,10 +96,15 @@ SafetyReport SafetyMonitor::evaluate(const SafetyInputs & in)
   if (in.propulsion_asymmetry) {out.reasons |= PropulsionAsymmetry;}
   if (in.propulsion_fouled) {out.reasons |= PropulsionFouled;}
   if (in.propulsion_stalled) {out.reasons |= PropulsionStalled;}
+  if (in.reverse_not_permitted) {out.reasons |= ReverseNotPermitted;}
+  if (in.reverse_attitude_limit) {out.reasons |= ReverseAttitudeLimit;}
+  if (in.reverse_rpm_limit) {out.reasons |= ReverseRpmLimit;}
 
   const uint32_t propulsion_faults = config_.propulsion_fault_triggers_failsafe ?
     (PropulsionFouled | PropulsionStalled) : 0U;
+  // Reverse guard reasons clamp negative velocity to zero without locking out Spin/Forward.
   const uint32_t non_blocking_warnings = LowBattery | PropulsionOverload | PropulsionAsymmetry |
+    ReverseNotPermitted | ReverseAttitudeLimit | ReverseRpmLimit |
     (config_.propulsion_fault_triggers_failsafe ? 0U : (PropulsionFouled | PropulsionStalled));
   const uint32_t immediate_faults = Geofence | Overspeed | CriticalBattery |
     OdomInvalid | CommandInvalid | propulsion_faults;
@@ -118,6 +123,13 @@ GuidedVelocity::GuidedVelocity(double min_u, double max_u, double max_r)
 {
   if (!std::isfinite(min_u) || min_u > 0.0 || !positive(max_u) || !positive(max_r)) {
     throw std::invalid_argument("Invalid guided velocity limits");
+  }
+}
+
+void GuidedVelocity::setMinSpeed(double min_u)
+{
+  if (std::isfinite(min_u) && min_u <= 0.0) {
+    min_u_ = min_u;
   }
 }
 

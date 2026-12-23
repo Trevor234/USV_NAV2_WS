@@ -272,10 +272,14 @@ USV_MPPI_HD inline float criticCost(
     const float cog_blend = clamp((s.u - 0.3f) / 0.3f, 0.0f, 1.0f);
     track_heading = angle(s.psi + cog_blend * atan2f(s.v, s.u));
   }
+  // If the boat has overshot the end of the path while still outside the stop core,
+  // align path_angle toward the goal bearing rather than locking onto a stale backward tangent.
+  const float ref_heading = (rem_s <= 0.05f && d > maxValue(c.approach_stop_distance, 0.5f)) ?
+    atan2f(p.path.goal.y - s.y, p.path.goal.x - s.x) : match.heading;
   return c.costmap_weight * inflation +
          c.path_align_weight * align_loss +
          c.path_follow_weight * maxValue(0.0f, desired_progress - match.progress) +
-         c.path_angle_weight * (1.0f - angle_blend) * square(angle(track_heading - match.heading)) +
+         c.path_angle_weight * (1.0f - angle_blend) * square(angle(track_heading - ref_heading)) +
          c.goal_weight * near * (0.25f * square(d) + square(s.u - target)) +
          c.goal_angle_weight * angle_blend * square(angle(s.psi - p.path.goal.psi)) +
          c.forward_weight * square(maxValue(0.0f, 0.8f * target - s.u)) +

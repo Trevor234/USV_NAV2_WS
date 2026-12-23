@@ -125,6 +125,24 @@ def configure(context):
     smoother_params['max_override_vx'] = min(
         vehicle['kinematic_limits']['u_max'], vehicle['safety']['max_speed_mps'],
     )
+    hold_reverse = vehicle.get('hold_reverse', {})
+    if hold_reverse and bool(hold_reverse.get('enabled', False)) and not sim_time:
+        smoother_params['hold_reverse_enabled'] = True
+        smoother_params['hold_reverse_min_vx'] = -abs(
+            float(hold_reverse.get('max_reverse_speed_mps', 0.20))
+        )
+        smoother_params['hold_reverse_max_accel'] = float(
+            hold_reverse.get('smoother_reverse_accel_mps2', 0.15)
+        )
+        smoother_params['hold_reverse_max_decel'] = -abs(
+            float(hold_reverse.get('smoother_reverse_decel_mps2', -0.25))
+        )
+        smoother_params['hold_reverse_permit_timeout_s'] = float(
+            hold_reverse.get('permit_timeout_s', 0.5)
+        )
+    else:
+        smoother_params['hold_reverse_enabled'] = False
+        smoother_params['hold_reverse_min_vx'] = 0.0
     with (share / 'config/nav2_velocity_contract.yaml').open(encoding='utf-8') as stream:
         contract = yaml.safe_load(stream)
     for name in contract.keys() & NAV2_NODES.keys():

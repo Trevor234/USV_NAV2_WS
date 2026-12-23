@@ -46,6 +46,9 @@ struct SafetyInputs
   bool propulsion_asymmetry{false};
   bool propulsion_fouled{false};
   bool propulsion_stalled{false};
+  bool reverse_not_permitted{false};
+  bool reverse_attitude_limit{false};
+  bool reverse_rpm_limit{false};
 };
 
 enum class SafetyState {Active, Standby, Failsafe};
@@ -60,6 +63,8 @@ enum Reason : uint32_t
   MissionHold = 1U << 17,
   PropulsionOverload = 1U << 18, PropulsionAsymmetry = 1U << 19,
   PropulsionFouled = 1U << 20, PropulsionStalled = 1U << 21,
+  ReverseNotPermitted = 1U << 22, ReverseAttitudeLimit = 1U << 23,
+  ReverseRpmLimit = 1U << 24,
 };
 
 struct SafetyReport
@@ -95,7 +100,9 @@ class GuidedVelocity
 {
 public:
   GuidedVelocity(double min_u, double max_u, double max_r);
+  void setMinSpeed(double min_u);
   void setMaxSpeed(double max_u);
+  double minSpeed() const {return min_u_;}
   double maxSpeed() const {return max_u_;}
   Velocity output(const SafetyReport & safety, Velocity demand) const;
 

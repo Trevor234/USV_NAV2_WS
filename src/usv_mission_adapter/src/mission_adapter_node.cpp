@@ -17,6 +17,7 @@
 
 #include "geographic_msgs/msg/geo_point_stamped.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
+#include "geometry_msgs/msg/twist_stamped.hpp"
 #include "mavros_msgs/msg/gpsraw.hpp"
 #include "mavros_msgs/msg/home_position.hpp"
 #include "mavros_msgs/msg/state.hpp"
@@ -25,6 +26,7 @@
 #include "nav2_msgs/action/navigate_through_poses.hpp"
 #include "nav2_msgs/action/navigate_to_pose.hpp"
 #include "nav2_msgs/action/spin.hpp"
+#include "nav2_msgs/msg/collision_monitor_state.hpp"
 #include "nav2_msgs/msg/speed_limit.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "nav_msgs/msg/path.hpp"
@@ -186,6 +188,33 @@ public:
     cfg.global_costmap_half_width_m = declare_parameter("global_costmap_half_width_m", 0.0);
     cfg.global_costmap_half_height_m = declare_parameter("global_costmap_half_height_m", 0.0);
     cfg.costmap_bounds_margin_m = declare_parameter("costmap_bounds_margin_m", 2.0);
+    cfg.enable_direct_hold_control = declare_parameter("enable_direct_hold_control", true);
+    cfg.hold_reverse_enabled = declare_parameter("hold_reverse_enabled", false);
+    cfg.hold_stop_radius_m = declare_parameter("hold_stop_radius_m", cfg.hold_stop_radius_m);
+    cfg.hold_direct_max_distance_m = declare_parameter(
+      "hold_direct_max_distance_m", cfg.hold_direct_max_distance_m);
+    cfg.hold_reverse_max_distance_m = declare_parameter(
+      "hold_reverse_max_distance_m", cfg.hold_reverse_max_distance_m);
+    cfg.hold_reverse_max_speed_mps = declare_parameter(
+      "hold_reverse_max_speed_mps", cfg.hold_reverse_max_speed_mps);
+    cfg.hold_reverse_min_speed_mps = declare_parameter(
+      "hold_reverse_min_speed_mps", cfg.hold_reverse_min_speed_mps);
+    cfg.hold_reverse_max_accel_mps2 = declare_parameter(
+      "hold_reverse_max_accel_mps2", cfg.hold_reverse_max_accel_mps2);
+    cfg.hold_reverse_max_duration_s = declare_parameter(
+      "hold_reverse_max_duration_s", cfg.hold_reverse_max_duration_s);
+    cfg.hold_min_remaining_to_return_s = declare_parameter(
+      "hold_min_remaining_to_return_s", cfg.hold_min_remaining_to_return_s);
+    cfg.hold_min_remaining_to_respin_s = declare_parameter(
+      "hold_min_remaining_to_respin_s", cfg.hold_min_remaining_to_respin_s);
+    cfg.hold_post_return_grace_s = declare_parameter(
+      "hold_post_return_grace_s", cfg.hold_post_return_grace_s);
+    const auto hold_reverse_permit_topic = declare_parameter<std::string>(
+      "hold_reverse_permit_topic", "/usv/mission/hold_reverse_permit");
+    const auto direct_hold_cmd_vel_topic = declare_parameter<std::string>(
+      "direct_hold_cmd_vel_topic", "/cmd_vel_nav");
+    const auto collision_monitor_state_topic = declare_parameter<std::string>(
+      "collision_monitor_state_topic", "/collision_monitor_state");
     if (!std::isfinite(cfg.global_costmap_half_width_m) ||
       cfg.global_costmap_half_width_m < 0.0 ||
       !std::isfinite(cfg.global_costmap_half_height_m) ||
@@ -280,6 +309,9 @@ public:
     goal_checker_selector_pub_ = create_publisher<std_msgs::msg::String>(
       "/goal_checker_selector", rclcpp::QoS(1).transient_local());
     hold_pub_ = create_publisher<std_msgs::msg::Header>("/usv/mission/hold", 1);
+    reverse_permit_pub_ = create_publisher<std_msgs::msg::Header>(hold_reverse_permit_topic, 1);
+    direct_cmd_vel_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>(
+      direct_hold_cmd_vel_topic, 1);
     telemetry_pub_ = create_publisher<std_msgs::msg::String>("/usv/telemetry", 10);
 
     origin_sub_ = create_subscription<geographic_msgs::msg::GeoPointStamped>(
@@ -313,6 +345,13 @@ public:
     bridge_status_sub_ = create_subscription<std_msgs::msg::String>(
       "/usv/fcu_bridge/status", rclcpp::QoS(1),
       [this](const std_msgs::msg::String & msg) {onBridgeStatus(msg);});
+
+    collision_state_sub_ = create_subscription<nav2_msgs::msg::CollisionMonitorState>(
+      collision_monitor_state_topic, rclcpp::QoS(1),
+      [this](const nav2_msgs::msg::CollisionMonitorState & msg) {
+        executor_->onCollisionMonitorState(
+          msg.action_type == nav2_msgs::msg::CollisionMonitorState::STOP, steadySeconds());
+      });
 
     fcu_state_sub_ = create_subscription<mavros_msgs::msg::State>(
       "/mavros/state", rclcpp::SensorDataQoS().keep_last(1),
@@ -446,6 +485,7 @@ public:
     hold_timer_ = create_wall_timer(
       std::chrono::duration<double>(1.0 / hold_hz), [this]() {publishHoldHeartbeat();});
     ws_drain_timer_ = create_wall_timer(20ms, [this]() {drainWsInbound();});
+    direct_hold_timer_ = create_wall_timer(50ms, [this]() {onDirectHoldTick();});
     advance_timer_ = create_wall_timer(100ms, [this]() {advance();});
     ws_status_timer_ = create_wall_timer(1000ms, [this]() {publishStatus(true);});
     if (enable_telemetry && telemetry_rate_hz > 0.0) {
@@ -540,7 +580,28 @@ private:
         reason == "no_state" || reason.rfind("wrong_mode(", 0) == 0;
       reasons.push_back(reason);
     }
+    if (doc.contains("reverse_guard") && doc["reverse_guard"].is_object()) {
+      const auto & rg = doc["reverse_guard"];
+      ReverseGuardFeedback fb;
+      fb.received = true;
+      fb.enabled = rg.value("enabled", false);
+      fb.permitted = rg.value("permitted", false);
+      fb.attitude_settled = rg.value("attitude_settled", true);
+      if (rg.contains("cooldown_remaining_s") && rg["cooldown_remaining_s"].is_number()) {
+        fb.cooldown_remaining_s = rg["cooldown_remaining_s"].get<double>();
+      }
+      if (rg.contains("trip_seq") && rg["trip_seq"].is_number_unsigned()) {
+        fb.trip_seq = rg["trip_seq"].get<uint64_t>();
+      }
+      if (rg.contains("blocked_reason") && rg["blocked_reason"].is_string()) {
+        fb.blocked_reason = rg["blocked_reason"].get<std::string>();
+      }
+      executor_->onReverseGuardFeedback(fb);
+    }
     executor_->onFcuBridgeState(state, hard_pause);
+    if (!executor_->isDirectHoldActive() && direct_hold_was_active_) {
+      stopDirectHoldOutput();
+    }
 
     SafetySample safety;
     safety.bridge_state = state;
@@ -591,6 +652,9 @@ private:
     accepted_out = outcome.ok && errors.empty();
 
     if (accepted_out) {
+      if (!executor_->isDirectHoldActive() && direct_hold_was_active_) {
+        stopDirectHoldOutput();
+      }
       publishPath();
       advance();
     }
@@ -763,6 +827,45 @@ private:
       ov.data = effective_speed;
       speed_override_pub_->publish(ov);
       last_speed_limit_published_ = effective_speed;
+    }
+  }
+
+  void stopDirectHoldOutput()
+  {
+    direct_hold_was_active_ = false;
+    geometry_msgs::msg::TwistStamped zero;
+    zero.header.stamp = now();
+    zero.header.frame_id = "base_link";
+    direct_cmd_vel_pub_->publish(zero);
+  }
+
+  void onDirectHoldTick()
+  {
+    const double t = steadySeconds();
+    executor_->tick(t);
+    if (executor_->isDirectHoldActive() && !executor_->isNavActionInFlight()) {
+      action_in_flight_status_.clear();
+      const auto cmd = executor_->computeDirectHoldCommand(t);
+      if (cmd.active) {
+        if (cmd.publish_reverse_permit) {
+          std_msgs::msg::Header permit;
+          permit.stamp = now();
+          permit.frame_id = "base_link";
+          reverse_permit_pub_->publish(permit);
+        }
+        geometry_msgs::msg::TwistStamped vel;
+        vel.header.stamp = now();
+        vel.header.frame_id = "base_link";
+        vel.twist.linear.x = cmd.linear_x_mps;
+        vel.twist.angular.z = cmd.angular_z_radps;
+        direct_cmd_vel_pub_->publish(vel);
+        direct_hold_was_active_ = true;
+        return;
+      }
+    }
+    if (direct_hold_was_active_) {
+      stopDirectHoldOutput();
+      advance();
     }
   }
 
@@ -976,6 +1079,7 @@ private:
     doc["nav_profile"] = toString(st.nav_profile);
     doc["hold_remaining_s"] = st.hold_remaining_s;
     doc["hold_distance_m"] = st.hold_distance_m;
+    doc["hold_sub_mode"] = toString(st.hold_sub_mode);
     doc["orbit_lap"] = st.orbit_lap;
     doc["loop_iteration"] = st.loop_iteration;
     if (st.speed_limit_mps) {
@@ -1103,6 +1207,7 @@ private:
 
   nav_msgs::msg::Path path_;
   std::string action_in_flight_status_;
+  bool direct_hold_was_active_{false};
   uint64_t goal_revision_{}, goals_sent_{}, goals_accepted_{}, goals_canceled_{}, clears_sent_{};
   unsigned clear_requests_in_flight_{};
   std::optional<int64_t> pull_request_;
@@ -1113,6 +1218,7 @@ private:
   rclcpp::Subscription<mavros_msgs::msg::HomePosition>::SharedPtr home_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr bridge_status_sub_;
+  rclcpp::Subscription<nav2_msgs::msg::CollisionMonitorState>::SharedPtr collision_state_sub_;
   rclcpp::Subscription<mavros_msgs::msg::State>::SharedPtr fcu_state_sub_;
   rclcpp::Subscription<sensor_msgs::msg::NavSatFix>::SharedPtr global_pos_sub_;
   rclcpp::Subscription<mavros_msgs::msg::GPSRAW>::SharedPtr gnss_raw_sub_;
@@ -1128,6 +1234,8 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr controller_selector_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr goal_checker_selector_pub_;
   rclcpp::Publisher<std_msgs::msg::Header>::SharedPtr hold_pub_;
+  rclcpp::Publisher<std_msgs::msg::Header>::SharedPtr reverse_permit_pub_;
+  rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr direct_cmd_vel_pub_;
 
   rclcpp::Service<srv::SubmitMissionJson>::SharedPtr submit_srv_;
   rclcpp::Client<Pull>::SharedPtr pull_;
@@ -1137,7 +1245,7 @@ private:
   rclcpp_action::ClientGoalHandle<Through>::SharedPtr through_goal_;
   rclcpp_action::ClientGoalHandle<Single>::SharedPtr single_goal_;
   rclcpp_action::ClientGoalHandle<Spin>::SharedPtr spin_goal_;
-  rclcpp::TimerBase::SharedPtr pull_timer_, advance_timer_, hold_timer_,
+  rclcpp::TimerBase::SharedPtr pull_timer_, advance_timer_, hold_timer_, direct_hold_timer_,
     ws_drain_timer_, ws_status_timer_, ws_telemetry_timer_;
 };
 

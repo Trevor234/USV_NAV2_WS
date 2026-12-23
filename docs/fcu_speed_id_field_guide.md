@@ -106,7 +106,11 @@ source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ### 实验 D：验证回归航线与安全参数
 
 1. 在小湖或大湖标准测试航线（如 `small-r1-S1..S4`）分别以 **`0.7 m/s`、`1.5 m/s`、`1.9 m/s`** 各跑 1 轮，便于与 2026-12-21 基线直接做横向 A/B 对比。
-2. 试验结束上岸前，导出最新飞控全量参数保存至 `backups/fcu_params_AET-H743-AIR-PRO_4.7.3_<日期>_<时间>.param` 留档。
+2. **定点 `Spin` + 防上翘小幅倒车专项验收（浅水开阔区，2–3 分钟）**：
+   - **D1 倒车响应与 `ATC_BRAKE` 核查**：进入 `HOLDING` 静止 ≥ 3 s（确认 `/usv/fcu_bridge/status.reverse_guard.pitch_baseline_deg` 稳定锁定在静水基线附近），轻推船离开锚点 1.2–1.5 m 并使锚点位于船艉正后方 → 确认 `mission_adapter` 切入 `hold_sub_mode = "reverse_approach"`（不触发 `NavigateToPose` 掉头圈），以 `-0.15 ~ -0.20 m/s` 平稳退回停船圆内；重点观察切零瞬间 `rc/out` 正向刹车脉冲与 `pitch` 峰值无明显二次上翘。
+   - **D2 船艏上翘保护与降级切态**：在低速倒车过程中，人工轻抬船艏 `> 4°`（或快速抬升触发前瞻 `> 4.5°`）→ 确认 `fcu_bridge` 在 `≤ 0.15 s` 内切断倒车并上报 `reverse_attitude_limit`（冷却 5 s），`mission_adapter` 先在 `settling` 等待船体自然回平（`attitude_settled = true`），再自动切换 `spin_to_align` + `forward_approach` 回位。
+   - **D3 常规导航防误倒车拦截**：在常规 `NAVIGATING` 期间强行向 `/cmd_vel_nav` 注入负速度，确认被 `stamped_velocity_smoother` 与 `fcu_bridge` 双重截零并记录 `reverse_not_permitted`，绝不驱动双桨反转。
+3. 试验结束上岸前，导出最新飞控全量参数保存至 `backups/fcu_params_AET-H743-AIR-PRO_4.7.3_<日期>_<时间>.param` 留档。
 
 ---
 
