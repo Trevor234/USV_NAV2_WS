@@ -10,7 +10,7 @@ from .route_horizon import horizon_goals
 
 _SEARCH_BATCH = 5000
 _CLEARANCE_M = 1.5
-# Deployed real-boat footprint from config/nav2_params_real.yaml (metres).
+# Deployed footprint in usv_nav2_bringup/config/usv_vehicle_params.yaml (metres).
 _DEFAULT_HULL_RADIUS_M = math.hypot(0.605, 0.31)
 
 

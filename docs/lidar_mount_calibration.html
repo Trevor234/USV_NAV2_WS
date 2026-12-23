@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>无人船 · L1 雷达安装标定</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:950px;padding:2.3rem 5%;background:#f4f6f7;color:#183347;font:16px/1.72 "Noto Sans CJK SC","Microsoft YaHei",sans-serif}
+header{border-top:5px solid #007f79;padding-top:20px}h1,h2,h3,p{margin:.45em 0}h1{font-size:clamp(26px,5vw,36px)}h2{font-size:21px;margin-top:1.45em}h3{font-size:16px;color:#006c65}
+b,strong,a,small{color:#006962}small{letter-spacing:1px}code,pre{font: .93em/1.7 monospace;overflow-wrap:anywhere}code{background:#e3ecee;border-radius:4px;padding:2px 4px}
+pre{background:#102f43;color:#f5feff;white-space:pre-wrap;margin:.6em 0;padding:12px 15px;border-radius:8px}
+section,.figure{background:white;padding:1em 1.3em;border:1px solid #d6e4e6;border-radius:12px;margin:1em 0}
+ul,ol{padding-left:1.4em;margin:.4em 0}li{margin:.35em 0}.note{border-left:4px solid #bd661c;background:#fff2e4;color:#723c12;padding:9px 14px;margin:15px 0}
+.figure{display:flex;align-items:center;padding:.5em}.figure svg{width:50%;height:auto;display:block}
+[hidden]{display:none!important}label{display:block;font-size:14px;color:#375469}input,select{font:inherit;display:block;padding:.43em 6px;border-radius:5px;background:white;border:1px solid #91aaae;width:100%;color:#153848}
+.grid{display:grid;gap:.7em;grid-template-columns:1fr 1fr;margin:.8em 0}.grid.three{grid-template-columns:repeat(3,1fr)}
+#message{font-size:15px;color:#006962}button{font:inherit;cursor:pointer;background:#00746e;border:none;color:white;border-radius:5px;padding:5px 12px}
+@media(max-width:690px){.figure{flex-direction:column}.figure svg{width:100%}.grid,.grid.three{grid-template-columns:1fr}}
+@media print{body{font-size:12px;max-width:none;padding:0;background:white}section,.figure,pre,li,h2{break-inside:avoid}h2{break-after:avoid}button{display:none}pre,code{background:white;color:black;border:1px solid #ccd}a{color:inherit}}
+</style>
+<header>
+<small>USV_NAV2_WS　/　岸上标定</small>
+<h1>测出 L1 雷达在船上的位置和朝向</h1>
+<p>只需要 Jetson、固定好的雷达、卷尺、水平尺和两面互相垂直的墙。无需飞控、定位信号或建图。整个过程只生成候选参数，实船配置保持原样。</p>
+</header>
+<h2>1　选场地、调水平、对正船头</h2>
+<p>在干燥、平整的水平地面支稳船体，断开推进动力，关闭导航、雷达预览和其他占用串口的程序。用船体上已知水平的结构基准分别调平纵向和横向。船头正对前墙，船体纵轴平行于侧墙。</p>
+<div class="figure">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 330" role="img" aria-label="俯视，正前墙和左墙的距离都从中心 O 量起">
+<rect x="0" y="0" width="380" height="330" fill="white"/>
+<g font-family="Noto Sans CJK SC,sans-serif" font-size="14" fill="#15384d">
+<text x="16" y="24" font-weight="bold">俯视　以左墙为例</text>
+<path d="M41 298 V54 H359" stroke="#66808f" stroke-width="9" fill="none"/>
+<text x="179" y="44">前墙</text><text x="11" y="138">左</text><text x="11" y="157">墙</text>
+<path d="M174 275 V176 L202 148 L230 176 V275 Z" fill="#daf2f0" stroke="#00766d" stroke-width="2"/>
+<path d="M202 275 V144" stroke="#4e9393" stroke-dasharray="4 4"/>
+<path d="M202 212 V59 M46 212 H202" fill="none" stroke="#006962" stroke-width="2.2"/>
+<path fill="#006962" d="M202 58 l-6 11 h12 Z M46 212 l11 6 v-12 Z"/>
+<circle cx="202" cy="212" r="5" fill="#0b2e42"/><text x="210" y="230">O</text>
+<text x="213" y="105" fill="#006962">F　中心到前墙</text><text x="64" y="201" fill="#006962">S　中心到侧墙</text>
+<text x="236" y="164">船头 +X</text><text x="101" y="234">左舷 +Y</text><text x="185" y="299">船尾</text>
+<circle cx="191" cy="212" r="4.5" fill="#bc5016"/><path d="M191 218 L169 251 H117" stroke="#bc5016" fill="none"/>
+<text x="78" y="256" fill="#a44313">雷达</text><text x="238" y="212">船体中心 O</text>
+</g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 330" role="img" aria-label="侧视，H 是船底中心基准至水平地面的净高度">
+<rect x="0" y="0" width="380" height="330" fill="white"/>
+<g font-family="Noto Sans CJK SC,sans-serif" font-size="14" fill="#15384d">
+<text x="16" y="24" font-weight="bold">侧视　船头向右</text>
+<path d="M37 176 H340 L301 217 H61 Z" stroke="#00766d" stroke-width="2" fill="#daf2f0"/>
+<path d="M168 176 V95 H202 V176" fill="#e7edf0" stroke="#6c8797" stroke-width="1.5"/>
+<path d="M79 221 V281 H100 V221 Z M265 221 V281 H286 V221 Z" fill="#93a9b1"/>
+<path d="M23 285 H358" stroke="#66808f" stroke-width="8"/>
+<path d="M185 90 V217" stroke="#345f74" stroke-dasharray="4 4" fill="none"/>
+<circle cx="185" cy="90" r="5" fill="#0b2e42"/>
+<text x="198" y="82">base_link</text><text x="198" y="102">固定高度基准</text>
+<text x="45" y="139">0.86667 m</text><path d="M138 90 h-7 V217 h7 M131 90 H183" stroke="#345f74" fill="none"/>
+<circle cx="185" cy="217" r="4" fill="#0b2e42"/><text x="159" y="203">boat_bottom</text>
+<path d="M185 222 V279" stroke="#006962" stroke-width="2.2"/>
+<path fill="#006962" d="M185 221 l-6 10 h12 Z M185 280 l-6 -10 h12 Z"/>
+<text x="108" y="256" fill="#006962">H　离地</text><text x="295" y="255">支架</text><text x="266" y="309">水平地面</text>
+</g></svg>
+</div>
+<p>从船尾面向船头分左右。沿船体同一侧选两个距中线相同、前后分开的点，量它们到侧墙的垂距，调整到两数相同。再按同样的方法检查左右对称点到前墙的距离。两墙各留一片雷达看得见的平坦区域，建议至少 1.5 m × 1.5 m，正对雷达、高度覆盖雷达中心。选用地面作为高度基准时，周围地面也要有足够回波。</p>
+<p>只有地面和一面墙时，沿墙方向的位置无法确定。可在缺墙的一侧竖直架一块平整硬板，板面平行船体纵轴。避开玻璃、强反光面、踢脚线和走动的人。</p>
+<h2>2　记录墙距和高度，全部用米</h2>
+<ul>
+<li><b>F 和 S</b> 从船体几何包络中心 O 量到正前墙和一面侧墙，均取正数，推荐 2 至 3 m。用吊线把 O 投到地面，沿与墙垂直的方向量。不要从雷达、质心、Jetson 或墙角起量。</li>
+<li><b>H</b> 从船体中心处的船底基准 <code>boat_bottom</code> 垂直量到地面。支架把船底抬高的部分要计入，基准贴地才填 0。这里不使用吃水值，也不填雷达高度。</li>
+</ul>
+<section>
+<h3>用实测值生成采集命令</h3>
+<p>这台正装 L1 在本次室内实测中没有地面回波。推荐量雷达测距中心离地高度，或用卷尺测水平天花板净高。两面墙必须竖直且相互垂直。用实测雷达高度时，Z 直接由卷尺确定，点云用于测两面墙和安装朝向。请勿为了看地面而转动安装支架。</p>
+<p>如果卷尺只能量船头最前端和侧舷最外沿，先确认实际包络确为 1.21 × 0.62 m，再选择外沿模式。它会分别加上半长 0.605 m 和半宽 0.310 m。直接从中心测量时无需换算。</p>
+<div class="grid">
+<label>量距起点<select id="origin"><option value="center">中心 O</option><option value="edge">船头与侧舷最外沿</option></select></label>
+<label>侧墙所在方向<select id="side"><option value="left">左墙</option><option value="right">右墙</option></select></label>
+</div>
+<div class="grid three">
+<label><span id="fromFront">中心到前墙</span>（m）<input id="front" type="number" min="0" step="any"></label>
+<label><span id="fromSide">中心到侧墙</span>（m）<input id="distance" type="number" min="0" step="any"></label>
+<label>船底离地 H（m）<input id="gap" type="number" min="0" max="2" step="any"></label>
+</div>
+<div class="grid">
+<label>高度测量方式<select id="method"><option value="laser">实测雷达中心离地高度</option><option value="ceiling">实测水平天花板离地净高</option><option value="floor">已确认点云能看见地面</option></select></label>
+<label id="heightLabel">所选高度（m）<input id="vertical" type="number" min="0" step="any"></label>
+</div>
+<p id="message" aria-live="polite">填完测量值后会显示命令。此页面不会访问设备。</p>
+<pre hidden id="command"></pre>
+<button id="copy" type="button" hidden>复制命令</button>
+</section>
+<h2>3　启动标定，静止采集 6 秒</h2>
+<p>在 Jetson 上打开终端。可先运行自测，确认程序能用。模拟结果不能用于实船。</p>
+<pre>cd ~/USV_NAV2_WS
+./标定雷达.sh --demo</pre>
+<p>接好 L1 后，在同一终端运行下面的命令，按提示输入 F、侧墙方向（L 左或 R 右）、S 和 H。上面已生成完整命令时，执行生成的命令即可，两种方式任选一种。</p>
+<pre>./标定雷达.sh --start-driver</pre>
+<p>上面这条简写仅用于点云可见地面的情况。看不到地面时请用表单生成的完整命令，或在命令后追加 <code>--lidar-height 实测雷达中心离地米数</code> 或 <code>--ceiling-height 实测天花板离地米数</code>。复测和离线重算时也要带上相应高度参数。首帧可等待 35 秒预热，正式采集时间另计。</p>
+<p>该模式只临时启动 L1 驱动，使用本机 ROS 域 216。听到雷达转动后继续保持静止，等到程序退出。设备别名无法自动识别时，核实串口后再追加 <code>--port /dev/unilidar-l1</code> 或实际的雷达串口。缺少安装文件时先运行 <code>./build_real_boat.sh</code>。</p>
+<p>如果已有独立雷达驱动在本机发布 <code>/lidar/points</code>，在相同 ROS 域执行 <code>./标定雷达.sh --listen</code>，避免重复打开串口。输入必须是 <code>lidar_link</code> 下的原始点云。采集后已有驱动仍由原程序管理。</p>
+<p>若当前 TF 与墙面方向明显不符，先用船头前方的独立竖直标靶确认雷达 X 轴方向，确认后可用 <code>--yaw-guess-deg 角度</code> 临时指定偏航初值，向左为正。此选项不修改 TF。不要为了得到结果而反复试角度。</p>
+<h2>4　换位置再测一次</h2>
+<p>记下第一次输出的 <code>result.json</code> 完整路径。雷达支架保持不动，把整船移开几十厘米，重新调平、对墙和量距。在命令中换成第一次的实际路径，再输入本次测量值。若使用已有的驱动，把启动选项换成 <code>--listen</code>。</p>
+<pre>./标定雷达.sh --start-driver --compare /第一次的结果目录/result.json</pre>
+<div class="note">两次平移差不大于 2 cm 且旋转差不大于 0.5° 才通过复测。这是重复性检查，不能证明绝对精度。船头偏斜 1° 会带来约 1° 的偏航误差。量距起点始终错 5 cm，两次结果也可能一致。</div>
+<p>核对安装方向。2026 年 12 月 23 日记录的雷达原点在中心后方 6 cm、右侧 11 cm、船底上方 82 cm，雷达 X 轴指向船尾左侧，偏航约 +133.31°。船体高度基准保持固定，雷达 Z 为雷达至船底高度减 0.86667 m，本次为 −0.04667 m。重新安装后请以实际测量为准。</p>
+<p>若出现回波太少，检查雷达能否看见所选参考面和两块竖直面，清空遮挡，必要时用更大的板。若提示垂直度、杂物、量距或复测问题，调整现场后重做。相对安装初值变化大于 15° 或任一坐标变化超过 30 cm 时，先核实硬件安装与软件初值。</p>
+<h2>5　检查并应用</h2>
+<p>结果位于 <code>~/.local/share/usv-lidar-calibration/日期时间/</code>。每次采集使用单独的目录。</p>
+<ul>
+<li><code>survey.json</code> 保存量距和初值，<code>points.npy</code> 保存点云。发现读尺有误时可运行 <code>./标定雷达.sh --input /本次目录/points.npy</code> 重新输入量距。重算同一批点云不能替代复测。</li>
+<li><code>result.json</code> 包含六个外参、4×4 矩阵及各面残差。矩阵把雷达点转换到船体系，满足 <code>p_base = R × p_lidar + t</code>。船体系采用 X 前、Y 左、Z 上，固定轴 RPY 的组合顺序为 <code>Rz(yaw) Ry(pitch) Rx(roll)</code>，参见 <a href="https://raw.githubusercontent.com/ros-infrastructure/rep/master/rep-0103.rst">ROS REP 103</a>。</li>
+<li><code>candidate.yaml</code> 只含两项候选值。复测失败时本次不会生成该文件。请勿覆盖整份安装配置，也不要使用第一次的结果绕过复测失败。</li>
+</ul>
+<p>通过复测并核对实际安装后，保持导航、仿真和编译停止，再打开 Qt 监控站。</p>
+<pre>~/地面站/启动监控站.sh --config</pre>
+<ol>
+<li>选择「实船」，在「船体与安装」选中「雷达 XYZ」，点击「离线编辑所选文件」。</li>
+<li>从复测通过的 <code>candidate.yaml</code> 复制 <code>lidar_xyz</code> 和 <code>lidar_rpy</code> 右侧各三个数到「雷达 XYZ」和「雷达 RPY」。只粘贴数字和空格，分别使用米和弧度。点击「核对更改」，确认仅修改这两个字段后写入。</li>
+<li>保留船底 Z、雷达内置 IMU 外参、Point-LIO 内参和水线参数。吃水需在实际载荷和静水条件下另测。</li>
+<li>在终端执行以下命令构建并检查启动参数，然后在监控站核对源码值与安装值一致。</li>
+</ol>
+<pre>cd ~/USV_NAV2_WS
+./build_real_boat.sh
+./启动实船.sh --dry-run</pre>
+<p>预检查不会启动实船，也不验证姿态补偿效果。正式航行前还需在推进动力断开时核对 TF 和障碍物方位，正前方实物应显示在船头方向，左侧实物应在左侧。</p>
+<script>
+'use strict';
+const get = id => document.getElementById(id);
+function update() {
+    const edge = get('origin').value === 'edge';
+    get('fromFront').textContent = edge ? '船头最前端到前墙' : '中心到前墙';
+    get('fromSide').textContent = edge ? '侧舷最外沿到侧墙' : '中心到侧墙';
+    const inputs = ['front','distance','gap'].map(k => get(k).valueAsNumber);
+    const [a,b,h] = inputs;
+    const method = get('method').value;
+    const height = get('vertical').valueAsNumber;
+    const direct = method === 'laser';
+    const ceiling = method === 'ceiling';
+    get('heightLabel').hidden = !(direct || ceiling);
+    const f = a + (edge ? .605 : 0), s = b + (edge ? .310 : 0);
+    get('command').hidden = get('copy').hidden = true;
+    get('command').textContent = '';
+    get('copy').textContent = '复制命令';
+    if (!inputs.every(Number.isFinite) || ((direct || ceiling) && !Number.isFinite(height))) {
+        get('message').textContent = '填完测量值后会显示命令。此页面不会访问设备。';
+        return;
+    }
+    if (f<.605 || f>6 || s<.60 || s>6 || h<0 || h>2) {
+        get('message').textContent = '请检查单位和距离。中心到前墙需为 0.605 至 6 m，到侧墙 0.60 至 6 m，离地高度 0 至 2 m。';
+        return;
+    }
+    if ((direct && (height<=h || height>=h+3)) ||
+        (ceiling && (height<=h+1.06667 || height>=h+9.86667))) {
+        get('message').textContent = '请核对所选高度，单位为米，以地面为起点。';
+        return;
+    }
+    const wall = get('side').value === 'left' ? 'left' : 'right';
+    get('message').textContent = '复核中心距离　F = '+f.toFixed(3)+' m　S = '+s.toFixed(3)+' m　H = '+h.toFixed(3)+' m';
+    get('command').textContent = '~/USV_NAV2_WS/标定雷达.sh --start-driver --front '+f.toFixed(4)+' --'+wall+' '+s.toFixed(4)+' --floor-gap '+h.toFixed(4);
+    if (direct || ceiling) {
+        get('command').textContent += (direct ? ' --lidar-height ' : ' --ceiling-height ') + height.toFixed(4);
+    }
+    get('command').hidden = get('copy').hidden = false;
+}
+document.querySelectorAll('input,select').forEach(el => el.addEventListener('input',update));
+get('copy').addEventListener('click',async () => {
+    try {
+        await navigator.clipboard.writeText(get('command').textContent);
+        get('copy').textContent = '已复制';
+    } catch {
+        get('copy').textContent = '请手动选中并复制上方命令';
+    }
+});
+update();
+</script>
+</html>

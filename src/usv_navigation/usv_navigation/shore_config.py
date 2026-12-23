@@ -1,5 +1,8 @@
 """Compose static shore and dynamic forecast layers onto Nav2 costmaps."""
 
+from copy import deepcopy
+
+
 SHORE_TOPIC = '/usv/shore_map'
 FORECAST_MAP_TOPIC = '/usv/dynamic_obstacle_map_fresh'
 GLOBAL_FRAME = 'map'
@@ -72,7 +75,5 @@ def enable_forecast_layer(params, map_topic=FORECAST_MAP_TOPIC):
             else:
                 plugins.append('forecast_layer')
             grid['plugins'] = plugins
-        grid['forecast_layer'] = {
-            **layer_cfg,
-            'dynamic_map': dict(layer_cfg['dynamic_map']),
-        }
+        # Shared lists produce YAML aliases, which the ROS parameter parser rejects.
+        grid['forecast_layer'] = deepcopy(layer_cfg)

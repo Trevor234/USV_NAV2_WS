@@ -1,6 +1,7 @@
 from csv import writer
 from io import StringIO
 from pathlib import Path
+from typing import List
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -98,6 +99,16 @@ def configure(context):
     shore_enabled = arg('enable_shore_map') == 'true'
     shore_map_path = arg('shore_map').strip()
     dynamic_tracker_enabled = arg('enable_dynamic_tracker') == 'true'
+    if arg('enable_lidar') == 'true' or dynamic_tracker_enabled:
+        from usv_navigation.waterline import height_band, WORLD_Z_GUARD
+        mount = load(Path(get_package_share_directory('usv_description')) / 'config/lidar_mount.yaml')
+        water_z, low_z, high_z = height_band(vehicle, mount)
+        water = vehicle['waterline']
+        reference = '已实测' if water['calibrated'] else '标称值，待实测校准'
+        print(f"[避障] 船底至静水线 {water['height_above_bottom_m']:g} m（{reference}），"
+              f"水面以上保留 {water['min_height_m']:g} 至 {water['max_height_m']:g} m，"
+              f"base_stabilized 水线 Z={water_z:.5f} m，保留 Z=[{low_z:.5f}, {high_z:.5f}] m",
+              flush=True)
     if shore_enabled:
         if not shore_map_path:
             raise ValueError('enable_shore_map:=true requires shore_map:=<geojson_path>')
@@ -208,6 +219,7 @@ def configure(context):
             'usv_nav2_bringup', 'nav2_stack.launch.py', use_sim_time='false',
             vehicle_params=vehicle_file, params_file=params_file, controller_id=controller,
             planner_id=arg('planner_id'), enable_collision_monitor=arg('enable_lidar'),
+            waterline_filtered=arg('enable_lidar'),
             enable_shore_map=arg('enable_shore_map'),
             enable_dynamic_tracker=arg('enable_dynamic_tracker'),
             mppi_motion_model='fossen_3dof' if direct_thrust else 'lag_diffdrive',
@@ -222,6 +234,7 @@ def configure(context):
             parameters=[mission],
         ),
     ]
+    masked_topic = None
     if arg('enable_lidar') == 'true':
         lidar_params_file = arg('lidar_params_file')
         if arg('lidar_source') == 'unitree_l1':
@@ -237,15 +250,37 @@ def configure(context):
                 name='unitree_lidar_node', output='screen',
                 parameters=[lidar_params_file, driver_overrides],
             ))
+            driver = load(lidar_params_file)['unitree_lidar_node']['ros__parameters']
+            mask_file = config / 'lidar_hull_mask.yaml'
+            masked_topic = load(mask_file)['hull_mask_node']['ros__parameters']['output_topic']
+            # Use the same static mount (including launch overrides) as the robot URDF.
+            # Filter before IMU deskew, while hull returns are fixed in the sensor frame.
+            mask_mount = {
+                key: ParameterValue(
+                    list(map(float, (arg(key) or mount[key]).split())), value_type=List[float])
+                for key in ('lidar_xyz', 'lidar_rpy')
+            }
+            actions.append(Node(
+                package='usv_perception', executable='hull_mask_node',
+                name='hull_mask_node', output='screen',
+                parameters=[str(mask_file), {
+                    'input_topic': driver['cloud_topic'], 'sensor_frame': driver['cloud_frame'],
+                    **mask_mount,
+                }],
+            ))
         actions.append(Node(
             package='usv_perception', executable='water_cloud_filter_node',
             name='water_cloud_filter_node', output='screen',
-            parameters=[lidar_params_file, {'backend': arg('perception_backend')}],
+            parameters=[lidar_params_file, {
+                'backend': arg('perception_backend'), 'z_min': low_z, 'z_max': high_z,
+                **({'input_topic': masked_topic} if masked_topic else {}),
+            }],
         ))
     if mapping_enabled:
         actions.append(include(
             'my_mapping_launcher', 'mapping.launch.py', use_sim_time='false',
             lidar_frame='lidar_link', imu_frame='lidar_imu_link',
+            **({'raw_cloud_topic': masked_topic} if masked_topic else {}),
         ))
     if shore_enabled:
         actions.append(include(
@@ -280,13 +315,17 @@ def configure(context):
                 name='obstacle_filter', output='screen',
                 parameters=[str(cloud_filter_cfg), {
                     'independent_scans': True,
+                    **({'raw_input_topic': masked_topic} if masked_topic else {}),
                     'motion_compensation': True,
+                    'raw_z_min': low_z, 'raw_z_max': high_z,
+                    'structure_z_min': low_z, 'structure_z_max': high_z,
+                    'z_min': low_z, 'z_max': high_z,
                 }],
             ),
             Node(
                 package='usv_navigation', executable='dynamic_obstacle_tracker',
                 name='dynamic_obstacle_tracker', output='screen',
-                parameters=[str(tracker_cfg)],
+                parameters=[str(tracker_cfg), {'base_frame': 'base_stabilized'}],
             ),
             Node(
                 package='usv_navigation', executable='fresh_forecast',
@@ -294,6 +333,8 @@ def configure(context):
                 parameters=[{
                     'world_frame': 'map',
                     'map_resolution': global_costmap_res,
+                    # These points encode predicted XY cells, not target heights.
+                    **WORLD_Z_GUARD,
                 }],
             ),
         ])
@@ -336,6 +377,22 @@ def configure(context):
             rosbag_config_file=arg('rosbag_config_file'),
             rosbag_custom_data=metadata_csv.getvalue().rstrip('\r\n'),
         ))
+    if arg('enable_rviz') == 'true':
+        # Keep both viewers under the same launch service as the boat. Neither
+        # viewer owns the driver or requests shutdown when its window closes.
+        views = [('rviz_nav2', 'real_usv.rviz')]
+        if mapping_enabled:
+            views.append(('rviz_point_lio', 'point_lio.rviz'))
+        for name, filename in views:
+            path = config / filename
+            if not path.is_file():
+                raise FileNotFoundError(path)
+            actions.append(Node(
+                package='rviz2', executable='rviz2', name=name,
+                arguments=['-d', str(path)], output='screen',
+                remappings=[('/lidar/points', masked_topic)]
+                if name == 'rviz_nav2' and masked_topic else [],
+            ))
     return actions
 
 
@@ -348,6 +405,8 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_lidar', default_value='true', choices=['false', 'true']),
         DeclareLaunchArgument('enable_mapping', default_value='false', choices=['false', 'true'],
                               description='Enable Point-LIO + boat_mapper 3D mapping sidecar'),
+        DeclareLaunchArgument('enable_rviz', default_value='false', choices=['false', 'true'],
+                              description='Open Nav2 and, when mapping, Point-LIO in separate RViz windows'),
         DeclareLaunchArgument('enable_shore_map', default_value='false', choices=['false', 'true'],
                               description='Enable static WGS84 GeoJSON shoreline/exclusion layer'),
         DeclareLaunchArgument('shore_map', default_value='',

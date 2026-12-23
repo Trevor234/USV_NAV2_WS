@@ -17,7 +17,10 @@ import yaml
 
 SIM_SOURCE = Path(__file__).resolve().parents[2] / 'usv_sim_bringup'
 DRIVER = ('usv_perception', 'unitree_lidar_node')
+HULL_MASK = ('usv_perception', 'hull_mask_node')
+MASKED_TOPIC = '/lidar/points_masked'
 FILTER = ('usv_perception', 'water_cloud_filter_node')
+DEFAULT_Z = {'z_min': pytest.approx(-0.71667), 'z_max': pytest.approx(3.23333)}
 COLLISION_MONITOR = ('nav2_collision_monitor', 'collision_monitor')
 STATE_PUBLISHER = ('robot_state_publisher', 'robot_state_publisher')
 
@@ -96,21 +99,31 @@ def fixed_pose(urdf, parent, child):
 
 
 @pytest.mark.parametrize(('arguments', 'expected'), [
-    ({}, {DRIVER, FILTER, COLLISION_MONITOR}),
+    ({}, {DRIVER, HULL_MASK, FILTER, COLLISION_MONITOR}),
     ({'enable_lidar': 'false'}, set()),
     ({'lidar_source': 'external'}, {FILTER, COLLISION_MONITOR}),
 ])
 def test_real_lidar_nodes(bringup_share, inspect_launch, arguments, expected):
     nodes, configs = inspect_launch(bringup_share / 'launch/real_orin.launch.py', **arguments)
-    assert {DRIVER, FILTER, COLLISION_MONITOR} & nodes.keys() == expected
+    assert {DRIVER, HULL_MASK, FILTER, COLLISION_MONITOR} & nodes.keys() == expected
     assert configs['enable_lidar'] == arguments.get('enable_lidar', 'true')
     assert configs['lidar_source'] == arguments.get('lidar_source', 'unitree_l1')
     default_file = bringup_share / 'config/lidar_unitree_l1.yaml'
     if DRIVER in expected:
         assert node_overrides(nodes[DRIVER], DRIVER[1]) == (
             default_file, {'transport': 'serial', 'initialize_working_mode': True})
+    if HULL_MASK in expected:
+        mask_file, mask = node_overrides(nodes[HULL_MASK], HULL_MASK[1])
+        assert mask_file == bringup_share / 'config/lidar_hull_mask.yaml'
+        assert mask['sensor_frame'] == 'lidar_link' and mask['input_topic'] == '/lidar/points'
+        params = load_yaml(mask_file)[HULL_MASK[1]]['ros__parameters']
+        assert params['output_topic'] == MASKED_TOPIC
+        assert params['boxes'] and len(params['boxes']) % 6 == 0
     if FILTER in expected:
-        assert node_overrides(nodes[FILTER], FILTER[1]) == (default_file, {'backend': 'auto'})
+        source = {'input_topic': MASKED_TOPIC} if HULL_MASK in expected else {}
+        assert node_overrides(nodes[FILTER], FILTER[1]) == (
+            default_file, {'backend': 'auto', **DEFAULT_Z, **source})
+        assert configs['waterline_filtered'] == 'true'
 
 
 def test_real_lidar_parameter_overrides(bringup_share, inspect_launch, tmp_path):
@@ -123,7 +136,58 @@ def test_real_lidar_parameter_overrides(bringup_share, inspect_launch, tmp_path)
     )
     assert node_overrides(nodes[DRIVER], DRIVER[1]) == (
         params_file, {'transport': 'udp', 'initialize_working_mode': False, 'port': '123'})
-    assert node_overrides(nodes[FILTER], FILTER[1]) == (params_file, {'backend': 'cpu'})
+    assert node_overrides(nodes[FILTER], FILTER[1]) == (
+        params_file, {'backend': 'cpu', 'input_topic': MASKED_TOPIC, **DEFAULT_Z})
+
+
+@pytest.mark.parametrize(('source', 'topic'), [
+    ('unitree_l1', MASKED_TOPIC), ('external', '/lidar/points'),
+])
+def test_mapping_inputs_agree(bringup_share, inspect_launch, source, topic):
+    nodes, _ = inspect_launch(
+        bringup_share / 'launch/real_orin.launch.py', enable_mapping='true', lidar_source=source)
+    _, mapper = node_overrides(nodes['my_mapping_launcher', 'boat_mapper'], 'boat_mapper')
+    _, files = nodes['point_lio', 'pointlio_mapping']
+    [lio] = load_yaml(files[-1]).values()
+    assert lio['ros__parameters']['common.lid_topic'] == mapper['raw_cloud_topic'] == topic
+
+
+def test_real_waterline_applies_to_both_filters(bringup_share, inspect_launch, tmp_path):
+    vehicle = load_yaml(bringup_share / 'config/usv_vehicle_params.yaml')
+    vehicle['waterline'].update(
+        height_above_bottom_m=0.18, calibrated=True, min_height_m=0.08, max_height_m=1.20)
+    path = tmp_path / 'vehicle.yaml'
+    path.write_text(yaml.safe_dump(vehicle))
+    nodes, _ = inspect_launch(
+        bringup_share / 'launch/real_orin.launch.py', enable_dynamic_tracker='true',
+        vehicle_params=str(path), lidar_xyz='0 0.1 0.3')
+    _, realtime = node_overrides(nodes[FILTER], FILTER[1])
+    _, dynamic = node_overrides(nodes['usv_cloud_filter', 'obstacle_filter'], 'obstacle_filter')
+    assert realtime['input_topic'] == dynamic['raw_input_topic'] == MASKED_TOPIC
+    for config, prefix in [(realtime, ''), (dynamic, 'raw_'), (dynamic, 'structure_'), (dynamic, '')]:
+        assert config[prefix + 'z_min'] == pytest.approx(-0.60667)
+        assert config[prefix + 'z_max'] == pytest.approx(0.51333)
+    _, tracker = node_overrides(
+        nodes['usv_navigation', 'dynamic_obstacle_tracker'], 'dynamic_obstacle_tracker')
+    assert tracker['base_frame'] == 'base_stabilized'
+    _, [file] = nodes['usv_navigation', 'fresh_forecast']
+    [forecast] = load_yaml(file).values()
+    assert forecast['ros__parameters']['min_obstacle_height'] < -10.
+    assert forecast['ros__parameters']['max_obstacle_height'] > 10.
+
+
+@pytest.mark.parametrize('invalid', [
+    {'height_above_bottom_m': -0.1}, {'height_above_bottom_m': 0.9},
+    {'calibrated': 'false'}, {'min_height_m': -0.05}, {'min_height_m': 4.0},
+    {'max_height_m': float('nan')}, {'min_height_m': None},
+])
+def test_invalid_waterline_rejected(bringup_share, invalid):
+    from usv_navigation.waterline import height_band
+
+    vehicle = load_yaml(bringup_share / 'config/usv_vehicle_params.yaml')
+    vehicle['waterline'].update(invalid)
+    with pytest.raises(ValueError, match='waterline'):
+        height_band(vehicle, {'boat_bottom_z': '-0.86667'})
 
 
 @pytest.mark.parametrize('overrides', [
@@ -139,6 +203,9 @@ def test_real_lidar_mount_overrides(bringup_share, inspect_launch, overrides):
     xyz, rpy = fixed_pose(expanded_urdf(nodes), 'base_link', 'lidar_link')
     assert xyz == pytest.approx(vector(mount['lidar_xyz']))
     assert rpy == pytest.approx(vector(mount['lidar_rpy']))
+    _, mask = node_overrides(nodes[HULL_MASK], HULL_MASK[1])
+    assert mask['lidar_xyz'] == pytest.approx(xyz)
+    assert mask['lidar_rpy'] == pytest.approx(rpy)
 
 
 @pytest.mark.parametrize(('arguments', 'expected'), [
@@ -152,13 +219,13 @@ def test_sitl_lidar_nodes(bringup_share, inspect_launch, arguments, expected):
     assert {DRIVER, FILTER, COLLISION_MONITOR} & nodes.keys() == expected
 
 
-def assert_real_mount(urdf):
+def assert_real_mount(urdf, expected_xyz=(0.0, 0.10, 0.86), expected_rpy=(0.0, 0.0, -pi / 4)):
     bottom_xyz, bottom_rpy = fixed_pose(urdf, 'base_link', 'boat_bottom')
     lidar_xyz, lidar_rpy = fixed_pose(urdf, 'base_link', 'lidar_link')
     assert bottom_rpy == pytest.approx((0.0, 0.0, 0.0))
     bottom_to_lidar = tuple(lidar - bottom for lidar, bottom in zip(lidar_xyz, bottom_xyz))
-    assert bottom_to_lidar == pytest.approx((0.0, -0.10, 0.86))
-    assert lidar_rpy == pytest.approx((0.0, 0.0, pi / 4))
+    assert bottom_to_lidar == pytest.approx(expected_xyz)
+    assert lidar_rpy == pytest.approx(expected_rpy)
     imu_xyz, imu_rpy = fixed_pose(urdf, 'lidar_link', 'lidar_imu_link')
     assert imu_xyz == pytest.approx((-0.007698, -0.014655, 0.00667))
     assert imu_rpy == pytest.approx((0.0, 0.0, 0.0))
@@ -166,7 +233,11 @@ def assert_real_mount(urdf):
 
 def test_real_calibrated_lidar_mount(bringup_share, inspect_launch):
     nodes, _ = inspect_launch(bringup_share / 'launch/real_orin.launch.py')
-    assert_real_mount(expanded_urdf(nodes))
+    mount = load_yaml(Path(get_package_share_directory('usv_description')) /
+                      'config/lidar_mount.yaml')
+    x, y, z = vector(mount['lidar_xyz'])
+    assert_real_mount(expanded_urdf(nodes), (x, y, z - float(mount['boat_bottom_z'])),
+                      vector(mount['lidar_rpy']))
 
 
 def test_urdf_default_lidar_mount(bringup_share):

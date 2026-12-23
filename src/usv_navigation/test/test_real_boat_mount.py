@@ -1,394 +1,227 @@
-"""Exercise production mounting with synthetic data and no sensor/control drivers."""
+"""Exercise the real_orin mount and perception chain without drivers or control outputs."""
 
-import ast
-import importlib.util
+import json
 import math
 import os
 from pathlib import Path
-import signal
 import subprocess
-import sys
 import time
+from xml.etree import ElementTree
 
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
+from geometry_msgs.msg import TransformStamped
 from launch import LaunchContext
-from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction,
-                            TimerAction)
-from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node as LaunchNode
 from launch_ros.utilities import evaluate_parameters
 import numpy as np
 import pytest
 import yaml
 
+from usv_localization.rigid_body import quaternion_from_rpy, rotation_matrix
+from usv_navigation.heading_to_imu import _quaternion_from_rpy
+from usv_navigation.waterline import height_band
 
-def production_launch():
-    path = (Path(get_package_share_directory('my_mapping_launcher'))
-            / 'launch/real_boat_system.launch.py')
-    spec = importlib.util.spec_from_file_location('real_mount_launch', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    description = module.generate_launch_description()
+
+def config(package, name):
+    path = Path(get_package_share_directory(package)) / 'config' / name
+    return yaml.safe_load(path.read_text(encoding='utf-8'))
+
+
+def launch_actions(package, filename, **overrides):
+    """Expand the launch configuration without executing any ROS nodes."""
+    path = Path(get_package_share_directory(package)) / 'launch' / filename
     context = LaunchContext()
+    context.launch_configurations.update(overrides)
+    description = PythonLaunchDescriptionSource(str(path)).get_launch_description(context)
+    actions = []
     for action in description.entities:
         if isinstance(action, DeclareLaunchArgument):
             action.execute(context)
-    return description, context
-
-
-@pytest.mark.parametrize('args', [
-    [],
-    ['--goal-source', 'mission'],
-    ['--shore-map', 'sample', '--goal-source', 'mission'],
-    ['--shore-map', 'sample', '--goal-source', 'json'],
-])
-def test_supervised_launch_selects_one_navigation_and_matching_feedback(args):
-    from usv_navigation.real_boat_runner import build_commands, parse_args
-
-    root = Path(__file__).resolve().parents[3]
-    chart = str(root / 'src/usv_navigation/config/shore_example.geojson')
-    args = [chart if arg == 'sample' else arg for arg in args]
-    commands = build_commands(root, parse_args(args))
-    description, context = production_launch()
-    for item in commands['sensors_navigation'][4:]:
-        key, value = item.split(':=', 1)
-        context.launch_configurations[key] = value
-    includes = {}
-    for action in description.entities:
-        if isinstance(action, OpaqueFunction):
-            for child in action.execute(context):
-                child.execute(context)
-        if not isinstance(action, TimerAction):
-            continue
-        for child in action.actions:
-            if not isinstance(child, IncludeLaunchDescription):
-                continue
-            if child.condition and not child.condition.evaluate(context):
-                continue
-            source = child.launch_description_source
-            source.get_launch_description(context)
-            includes[Path(source.location).name] = {
-                k: perform_substitutions(context, normalize_to_list_of_substitutions(v))
-                for k, v in child.launch_arguments}
-    assert 'mppi_navigation.launch.py' in includes
-    assert 'navigation.launch.py' not in includes
-    assert 'ekf_fusion.launch.py' not in includes
-    assert includes['navsat_only.launch.py']['odometry_topic'] == '/odometry/fcu_3d'
-    assert includes['navsat_only.launch.py']['use_odometry_yaw'] == 'true'
-    assert includes['navsat_only.launch.py']['use_rtk_heading'] == 'false'
-    assert includes['mapping_unilidar_l1.launch.py']['lio_world_frame'] == 'lio_init'
-    assert includes['mapping_unilidar_l1.launch.py']['publish_body_cloud'] == 'true'
-    assert includes['cloud_filter.launch.py']['independent_scans'] == 'true'
-    assert includes['geodetic_io.launch.py']['require_lio_tracking'] == 'false'
-    enabled = '--shore-map' in args
-    assert includes['geodetic_io.launch.py']['shore_map'] == (chart if enabled else '')
-    file = includes['mppi_navigation.launch.py']['params_file']
-    before = yaml.safe_load((root / 'src/usv_navigation/config/nav2_params_real.yaml').read_text())
-    after = yaml.safe_load(Path(file).read_text())
-    assert after['local_costmap'] == before['local_costmap']
-    plugins = after['global_costmap']['global_costmap']['ros__parameters']['plugins']
-    assert plugins == (['shore_layer'] if enabled else []) + [
-        'obstacle_layer', 'forecast_layer', 'inflation_layer']
-    assert includes['mpc_integration.launch.py']['require_obstacle_cloud'] == 'true'
-    assert includes['mpc_integration.launch.py']['expected_frame'] == 'map'
-    assert includes['mppi_navigation.launch.py']['require_lio_tracking'] == 'false'
-    assert includes['mpc_integration.launch.py']['publish_profile'] == 'false'
-    assert includes['geodetic_io.launch.py']['execution_status_topic'] == '/usv/fcu_bridge/status'
-    assert includes['geodetic_io.launch.py']['goal_source'] == parse_args(args).goal_source
-
-
-def test_production_mount_keeps_factory_calibration_and_uses_boat_odometry():
-    description, context = production_launch()
-    values = context.launch_configurations
-    assert values['tracking_guard_enabled'] == 'true'
-    assert float(values['lidar_y']) == -0.10
-    assert float(values['lidar_yaw']) == pytest.approx(math.pi / 4)
-    yaw = float(values['imu_yaw'])
-    rotation = np.array([[math.cos(yaw), -math.sin(yaw), 0.],
-                         [math.sin(yaw), math.cos(yaw), 0.], [0., 0., 1.]])
-    lidar = np.array([float(values['lidar_' + a]) for a in 'xyz'])
-    imu = np.array([float(values['imu_' + a]) for a in 'xyz'])
-    config = Path(get_package_share_directory('point_lio')) / 'config/unilidar_l1.yaml'
-    parameters = yaml.safe_load(config.read_text())
-    mapping = next(v['ros__parameters']['mapping'] for v in parameters.values())
-    assert rotation.T @ (lidar - imu) == pytest.approx(mapping['extrinsic_T'])
-    assert mapping['extrinsic_R'] == [1., 0., 0., 0., 1., 0., 0., 0., 1.]
-    relay = next(a for timer in description.entities if isinstance(timer, TimerAction)
-                 for a in timer.actions if isinstance(a, LaunchNode)
-                 and a._Node__node_name == 'covariance_injector')
-    assert not relay.condition.evaluate(context)
-    context.launch_configurations['gps_protocol'] = 'bench'
-    assert relay.condition.evaluate(context)
-    params = evaluate_parameters(context, relay._Node__parameters)[0]
-    assert params['transform_to_base']
-    assert params['odom_output_child_frame'] == 'base_link'
-    assert [params['imu_mount_' + a] for a in 'xyz'] == pytest.approx(imu)
-    assert params['imu_mount_yaw'] == yaw
-
-
-def test_real_hull_and_self_mask_are_centred_and_equal():
-    nav = Path(get_package_share_directory('usv_navigation')) / 'config/nav2_params_real.yaml'
-    cloud = (Path(get_package_share_directory('usv_cloud_filter'))
-             / 'config/cloud_filter_params_real.yaml')
-    cfg = yaml.safe_load(nav.read_text())
-    mask = yaml.safe_load(cloud.read_text())['obstacle_filter']['ros__parameters']
-    mounting = (Path(get_package_share_directory('my_mapping_launcher'))
-                / 'config/sensor_mounting_real.yaml')
-    hull = yaml.safe_load(mounting.read_text())['hull']
-    assert [mask['self_x_min'], mask['self_x_max'],
-            mask['self_y_min'], mask['self_y_max']] == [-0.605, 0.605, -0.31, 0.31]
-    assert mask['self_x_max'] - mask['self_x_min'] == hull['length_m']
-    assert mask['self_y_max'] - mask['self_y_min'] == hull['width_m']
-    for name in ('local_costmap', 'global_costmap'):
-        params = cfg[name][name]['ros__parameters']
-        corners = np.array(ast.literal_eval(params['footprint']))
-        assert corners.mean(axis=0) == pytest.approx([0., 0.])
-        assert corners.max(axis=0) == pytest.approx([mask['self_x_max'], mask['self_y_max']])
-        assert corners.min(axis=0) == pytest.approx([mask['self_x_min'], mask['self_y_min']])
-        assert params['inflation_layer']['inflation_radius'] == 2.0
-
-
-@pytest.mark.parametrize('protocol', ['mavros', 'bench'])
-def test_native_localization_and_cloud_filter_with_real_mount(tmp_path, protocol):
-    import rclpy
-    from mavros_msgs.msg import GPSRAW
-    from rclpy.context import Context
-    from rclpy.executors import SingleThreadedExecutor
-    from rclpy.node import Node
-    from rclpy.qos import qos_profile_sensor_data
-    from nav_msgs.msg import Odometry
-    from sensor_msgs.msg import Imu, NavSatFix, NavSatStatus, PointCloud2, PointField
-    from sensor_msgs_py import point_cloud2
-    from std_msgs.msg import Float64, Header
-    from tf2_ros import Buffer, TransformListener
-
-    fcu = protocol == 'mavros'
-    share = get_package_share_directory('my_mapping_launcher')
-    script = tmp_path / 'mount_only.py'
-    script.write_text("""
-import importlib.util
-from pathlib import Path
-from launch import LaunchContext, LaunchDescription, LaunchService
-from launch.actions import DeclareLaunchArgument, TimerAction
-from launch.actions import IncludeLaunchDescription, SetLaunchConfiguration
-from launch_ros.actions import Node
-path = Path(SHARE) / 'launch/real_boat_system.launch.py'
-spec = importlib.util.spec_from_file_location('real_mount', path)
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-description = module.generate_launch_description()
-context = LaunchContext()
-selected = [SetLaunchConfiguration('gps_protocol', PROTOCOL)]
-for action in description.entities:
-    if isinstance(action, DeclareLaunchArgument):
-        action.execute(context)
-        selected.append(action)
-    elif isinstance(action, Node) and action._Node__node_name.startswith('base_to_'):
-        selected.append(action)
-    elif isinstance(action, TimerAction):
-        for child in action.actions:
-            if isinstance(child, Node) and child._Node__node_name in (
-                    'covariance_injector', 'odom_tf_bridge_node'):
-                selected.append(child)
-            elif isinstance(child, IncludeLaunchDescription):
-                child.launch_description_source.get_launch_description(context)
-                location = child.launch_description_source.location
-                if Path(location).name in ('navsat_only.launch.py', 'ekf_fusion.launch.py',
-                                            'cloud_filter.launch.py'):
-                    selected.append(child)
-service = LaunchService()
-service.include_launch_description(LaunchDescription(selected))
-raise SystemExit(service.run())
-""".replace('SHARE', repr(share)).replace('PROTOCOL', repr(protocol)))
-    context = Context()
-    rclpy.init(context=context, domain_id=197)
-    node = Node('mount_integration_test', context=context)
-    executor = SingleThreadedExecutor(context=context)
-    executor.add_node(node)
-    buffer = Buffer()
-    node.tf_listener = TransformListener(buffer, node)
-    received = {}
-    node.probe_subscriptions = [node.create_subscription(
-        cls, topic, lambda msg, key=key: received.__setitem__(key, msg),
-        qos_profile_sensor_data) for cls, topic, key in [
-            (Odometry, '/odometry/filtered', 'odom'),
-            (Odometry, '/odometry/gps', 'gps'),
-            (PointCloud2, '/usv/raw_obstacle_cloud', 'cloud'),
-            (Imu, '/gps/heading_local_imu', 'heading'),
-            (PointCloud2, '/usv/structure_cloud', 'structure')]]
-    odom_pub = node.create_publisher(Odometry, '/aft_mapped_to_init', 10)
-    imu_pub = node.create_publisher(Imu, '/mavros/imu/data' if fcu else '/lidar/imu', 10)
-    gps_pub = node.create_publisher(
-        NavSatFix, '/mavros/global_position/global' if fcu else '/gps/fix', 10)
-    if fcu:
-        raw_pub = node.create_publisher(GPSRAW, '/mavros/gpsstatus/gps1/raw', 10)
-        fcu_pub = node.create_publisher(Odometry, '/mavros/local_position/odom', 10)
-    heading_pub = node.create_publisher(Float64, '/gps/heading', 10)
-    cloud_pub = node.create_publisher(PointCloud2, '/lidar/points', 10)
-    _, launch_context = production_launch()
-    values = launch_context.launch_configurations
-    lever = np.array([float(values['imu_' + a]) for a in 'xyz'])
-    mount = np.array([float(values['lidar_' + a]) for a in 'xyz'])
-    c = math.sqrt(0.5)
-    rotation = np.array([[c, -c, 0.], [c, c, 0.], [0., 0., 1.]])
-    expected_position = np.array([23., -11.]) if fcu else -rotation.T @ lever
-    expected_topics = ('odom', 'gps', 'cloud', 'structure' if fcu else 'heading')
-    body_points = np.array([[3., 0., 0.], [0., 1., 0.], [0.1, 0.1, 0.]])
-    lidar_points = (rotation.T @ (body_points - mount).T).T
-    fields = [PointField(name=name, offset=4*i, datatype=PointField.FLOAT32, count=1)
-              for i, name in enumerate(('x', 'y', 'z', 'intensity'))]
-    log_path = tmp_path / 'mount.log'
-    log = log_path.open('w')
-    process = subprocess.Popen([sys.executable, str(script)],
-                               env=dict(os.environ, ROS_DOMAIN_ID='197'),
-                               stdout=log, stderr=subprocess.STDOUT,
-                               start_new_session=True)
-    try:
-        deadline = time.monotonic() + 22.
-        last_publish = 0.
-        while time.monotonic() < deadline:
-            assert process.poll() is None, log_path.read_text()[-5000:]
-            if time.monotonic() - last_publish >= 0.05:
-                stamp = node.get_clock().now().to_msg()
-                odom = Odometry(
-                    header=Header(stamp=stamp, frame_id='lio_init' if fcu else 'map'),
-                    child_frame_id='base_link_lio')
-                odom.pose.pose.orientation.w = 1.
-                if fcu:
-                    odom.pose.pose.position.x = 999.
-                odom_pub.publish(odom)
-                imu = Imu(header=Header(
-                    stamp=stamp, frame_id='base_link' if fcu else 'lidar_imu_link'))
-                imu.orientation.w = 1.
-                if fcu:
-                    imu.orientation.z, imu.orientation.w = math.sin(0.2), math.cos(0.2)
-                    raw_pub.publish(GPSRAW(fix_type=6, yaw=6708))
-                    local = Odometry(header=Header(stamp=stamp, frame_id='map'),
-                                     child_frame_id='base_link')
-                    local.pose.pose.position.x, local.pose.pose.position.y = expected_position
-                    local.pose.pose.orientation = imu.orientation
-                    local.twist.twist.linear.x = 0.37
-                    fcu_pub.publish(local)
-                imu_pub.publish(imu)
-                heading_pub.publish(Float64(data=0.4))
-                gps_pub.publish(NavSatFix(
-                    header=Header(stamp=stamp, frame_id='base_link' if fcu else 'gnss_link'),
-                    status=NavSatStatus(status=NavSatStatus.STATUS_GBAS_FIX),
-                    latitude=31.2, longitude=123., altitude=10.,
-                    position_covariance=[0.01, 0., 0., 0., 0.01, 0., 0., 0., 0.1],
-                    position_covariance_type=NavSatFix.COVARIANCE_TYPE_DIAGONAL_KNOWN))
-                cloud_pub.publish(point_cloud2.create_cloud(
-                    Header(stamp=stamp, frame_id='lidar_link'), fields,
-                    [[*p, 1.] for p in lidar_points]))
-                last_publish = time.monotonic()
-            executor.spin_once(timeout_sec=0.02)
-            if all(k in received for k in expected_topics):
-                p = received['odom'].pose.pose.position
-                if (all(buffer.can_transform('boat_bottom', child, rclpy.time.Time())
-                        for child in ('lidar_link', 'camera_link')) and
-                        buffer.can_transform('utm', 'base_link', rclpy.time.Time()) and
-                        np.linalg.norm(np.array([p.x, p.y]) - expected_position[:2]) < 0.02):
-                    break
-        assert all(k in received for k in expected_topics), log_path.read_text()[-5000:]
-        odom = received['odom']
-        assert odom.child_frame_id == 'base_link'
-        p, q = odom.pose.pose.position, odom.pose.pose.orientation
-        assert [p.x, p.y] == pytest.approx(expected_position[:2], abs=0.02)
-        yaw = math.atan2(2 * (q.w*q.z + q.x*q.y), 1 - 2 * (q.y*q.y + q.z*q.z))
-        if fcu:
-            assert yaw == pytest.approx(0.4)
-            assert odom.twist.twist.linear.x == pytest.approx(0.37)
-            assert 'ekf_filter_node' not in node.get_node_names()
-            assert 'heading_to_imu' not in node.get_node_names()
-            assert 'covariance_injector' not in node.get_node_names()
-            assert node.count_subscribers('/cloud_registered_body') == 0
-            assert received['structure'].header.frame_id == 'base_stabilized'
-            assert received['structure'].width == 2
-            assert received['gps'].header.frame_id == 'map'
-            geo = buffer.lookup_transform('utm', 'base_link', rclpy.time.Time())
-            assert geo.transform.translation.x == pytest.approx(500000., abs=0.02)
-            assert not buffer.can_transform('lio_init', 'base_link', rclpy.time.Time())
+        elif isinstance(action, OpaqueFunction):
+            actions.extend(action.execute(context))
         else:
-            assert yaw == pytest.approx(-math.pi / 4, abs=0.01)
-            assert received['heading'].header.frame_id == 'base_link'
-        cloud = received['cloud']
-        assert cloud.header.frame_id == 'base_stabilized'
-        points = list(point_cloud2.read_points(cloud, field_names=('x', 'y', 'z')))
-        assert len(points) == 2
-        assert np.array([list(p) for p in points]) == pytest.approx(body_points[:2], abs=1e-5)
-        tf = buffer.lookup_transform('boat_bottom', 'lidar_link', rclpy.time.Time())
-        t = tf.transform.translation
-        assert [t.x, t.y, t.z] == pytest.approx([0., -0.10, 0.86], abs=1e-8)
-        tf = buffer.lookup_transform('boat_bottom', 'camera_link', rclpy.time.Time())
-        t = tf.transform.translation
-        assert [t.x, t.y, t.z] == pytest.approx([0.13, 0., 0.68], abs=1e-8)
-    finally:
-        try:
-            os.killpg(process.pid, signal.SIGINT)
-        except ProcessLookupError:
-            pass
-        try:
-            process.wait(timeout=8)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait(timeout=5)
-        log.close()
-        executor.shutdown()
-        node.destroy_node()
-        context.shutdown()
+            actions.append(action)
+    return context, actions
+
+
+def launch_parameters(package, filename, executables, **overrides):
+    context, actions = launch_actions(package, filename, **overrides)
+    result = {}
+    for node in actions:
+        if not isinstance(node, LaunchNode) or node.node_executable not in executables:
+            continue
+        name = node.node_executable
+        params = {}
+        for item in evaluate_parameters(context, node._Node__parameters):
+            if isinstance(item, Path):
+                item = yaml.safe_load(item.read_text(encoding='utf-8'))[name]['ros__parameters']
+            params.update(item)
+        result[name] = params
+    assert set(result) == set(executables)
+    return result
+
+
+@pytest.fixture(scope='module')
+def production():
+    return launch_parameters(
+        'usv_nav2_bringup', 'real_orin.launch.py',
+        ['odom_tf_bridge_node', 'unitree_lidar_node', 'hull_mask_node', 'water_cloud_filter_node',
+         'obstacle_filter', 'dynamic_obstacle_tracker'],
+        enable_mapping='true', enable_dynamic_tracker='true', perception_backend='cpu')
+
+
+@pytest.fixture(scope='module')
+def joints():
+    """Expand the production description, including all fixed-axis RPY angles."""
+    params = launch_parameters(
+        'usv_description', 'description.launch.py', ['robot_state_publisher'])
+    robot = ElementTree.fromstring(params['robot_state_publisher']['robot_description'])
+    transforms = {}
+    for joint in robot.findall("joint[@type='fixed']"):
+        name = joint.find('child').get('link')
+        transform = TransformStamped(child_frame_id=name)
+        transform.header.frame_id = joint.find('parent').get('link')
+        origin = joint.find('origin')
+        xyz = np.array(origin.get('xyz').split(), dtype=float)
+        rpy = np.array(origin.get('rpy', '0 0 0').split(), dtype=float)
+        offset = transform.transform.translation
+        offset.x, offset.y, offset.z = xyz.tolist()
+        transform.transform.rotation = _quaternion_from_rpy(*rpy)
+        transforms[name] = (transform, rotation_matrix(quaternion_from_rpy(rpy)), xyz)
+    return transforms
+
+
+def test_production_mount_and_point_lio_factory_calibration(joints, production):
+    driver = production['unitree_lidar_node']
+    mask = production['hull_mask_node']
+    assert mask['sensor_frame'] == driver['cloud_frame'] == 'lidar_link'
+    assert driver['imu_frame'] == 'lidar_imu_link'
+    assert production['odom_tf_bridge_node']['input_odom_topic'] == '/mavros/local_position/odom'
+    assert production['odom_tf_bridge_node']['publish_mapping_odom']
+    assert production['odom_tf_bridge_node']['publish_imu_stabilized_tf']
+
+    mount = config('usv_description', 'lidar_mount.yaml')
+    hull, hull_rotation, hull_xyz = joints['base_hull']
+    assert hull.header.frame_id == 'base_link'
+    assert hull_rotation == pytest.approx(np.eye(3))
+    assert hull_xyz == pytest.approx(np.zeros(3))
+    bottom, _, bottom_xyz = joints['boat_bottom']
+    assert bottom.header.frame_id == 'base_link'
+    assert bottom_xyz == pytest.approx([0., 0., float(mount['boat_bottom_z'])])
+    lidar, rotation, xyz = joints['lidar_link']
+    assert lidar.header.frame_id == 'base_link'
+    assert xyz[2] > bottom_xyz[2]
+    assert xyz == pytest.approx(np.array(mount['lidar_xyz'].split(), dtype=float))
+    assert xyz == pytest.approx(mask['lidar_xyz'])
+    assert rotation == pytest.approx(rotation_matrix(quaternion_from_rpy(mask['lidar_rpy'])))
+
+    # Point-LIO expects the inverse of the fixed lidar_link -> lidar_imu_link joint.
+    imu, lidar_from_imu, imu_offset = joints['lidar_imu_link']
+    assert imu.header.frame_id == 'lidar_link'
+    mapping = config('point_lio', 'unilidar_l1.yaml')['/**']['ros__parameters']['mapping']
+    assert not mapping['extrinsic_est_en']
+    assert lidar_from_imu.T == pytest.approx(np.array(mapping['extrinsic_R']).reshape(3, 3))
+    assert -lidar_from_imu.T @ imu_offset == pytest.approx(mapping['extrinsic_T'])
+
+
+def test_production_hull_masks_and_dynamic_inputs(production):
+    vehicle = config('usv_nav2_bringup', 'usv_vehicle_params.yaml')
+    assert vehicle['footprint']['frame_id'] == 'base_link'
+    corners = np.array(vehicle['footprint']['polygon'])
+    extent = np.array([vehicle['vehicle']['length'], vehicle['vehicle']['beam']]) / 2
+    assert corners.mean(axis=0) == pytest.approx([0., 0.])
+    assert corners.min(axis=0) == pytest.approx(-extent)
+    assert corners.max(axis=0) == pytest.approx(extent)
+    obstacle = production['obstacle_filter']
+    water = production['water_cloud_filter_node']
+    assert obstacle['self_mask_mode'] == 'rectangle'
+    for axis, half in zip('xy', extent):
+        for side, limit in [('min', -half), ('max', half)]:
+            assert obstacle[f'self_{axis}_{side}'] == pytest.approx(limit)
+            assert water[f'hull_{side}_{axis}'] == pytest.approx(limit)
+
+    mask = production['hull_mask_node']
+    assert mask['input_topic'] == production['unitree_lidar_node']['cloud_topic']
+    assert mask['output_topic'] != mask['input_topic']
+    assert mask['output_topic'] == water['input_topic'] == obstacle['raw_input_topic']
+    boxes = np.array(mask['boxes']).reshape(-1, 3, 2)
+    assert boxes.size and np.isfinite(boxes).all() and (boxes[:, :, 0] < boxes[:, :, 1]).all()
+    assert obstacle['independent_scans'] and obstacle['motion_compensation']
+    tracker = production['dynamic_obstacle_tracker']
+    assert tracker['input_topic'] == obstacle['raw_obstacle_output_topic']
+    assert tracker['static_map_topic'] == obstacle['structure_map_output_topic']
+    assert tracker['world_frame'] == obstacle['world_output_frame'] == 'map'
+    assert tracker['base_frame'] == obstacle['output_frame'] == 'base_stabilized'
+    _, low, high = height_band(vehicle, config('usv_description', 'lidar_mount.yaml'))
+    assert (water['z_min'], water['z_max']) == pytest.approx((low, high))
+    for prefix in ('raw_', 'structure_', ''):
+        limits = obstacle[prefix + 'z_min'], obstacle[prefix + 'z_max']
+        assert limits == pytest.approx((low, high))
+
+
+def test_real_costmaps_use_the_vehicle_footprint():
+    bringup = Path(get_package_share_directory('usv_nav2_bringup'))
+    context, actions = launch_actions(
+        'usv_nav2_bringup', 'nav2_stack.launch.py', enable_dynamic_tracker='true',
+        waterline_filtered='true', params_file=str(bringup / 'config/nav2_params_real_safe.yaml'))
+    planner = next(node for node in actions
+                   if isinstance(node, LaunchNode) and node.node_executable == 'planner_server')
+    [generated] = evaluate_parameters(context, planner._Node__parameters)
+    active = yaml.safe_load(generated.read_text(encoding='utf-8'))
+    vehicle = config('usv_nav2_bringup', 'usv_vehicle_params.yaml')
+    for name in ('local_costmap', 'global_costmap'):
+        costmap = active[name][name]['ros__parameters']
+        assert json.loads(costmap['footprint']) == vehicle['footprint']['polygon']
+        assert 'forecast_layer' in costmap['plugins']
+        assert costmap['inflation_layer']['inflation_radius'] > 0
 
 
 @pytest.mark.parametrize('independent_scans', [False, True], ids=['lio-body', 'raw-only'])
-def test_rolling_scan_levelled_at_point_times(tmp_path, independent_scans):
+def test_rolling_scan_levelled_at_point_times(tmp_path, independent_scans, production, joints):
     """Check both body-cloud and independent raw-scan levelling under REP-105 TF."""
     import rclpy
-    from geometry_msgs.msg import TransformStamped
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import PointCloud2, PointField
     from sensor_msgs_py import point_cloud2
     from std_msgs.msg import Header
     from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 
-    from usv_navigation.heading_to_imu import _quaternion_from_rpy
-
-    _, launch = production_launch()
-    mount = launch.launch_configurations
     prefix = Path(get_package_prefix('usv_cloud_filter'))
-    params = prefix / 'share/usv_cloud_filter/config/cloud_filter_params_real.yaml'
+
+    if independent_scans:
+        settings = dict(production['obstacle_filter'], structure_map_accumulate=False)
+    else:
+        settings = config('usv_cloud_filter', 'cloud_filter_params_real.yaml')[
+            'obstacle_filter']['ros__parameters']
+        settings.update(motion_compensation=True, input_topic='/cloud_registered_body')
+    params = tmp_path / 'dynamic.yaml'
+    params.write_text(yaml.safe_dump({'obstacle_filter': {'ros__parameters': settings}}))
     binary = prefix / 'lib/usv_cloud_filter/obstacle_filter'
     domain = 186
     rclpy.init(domain_id=domain)
     node = rclpy.create_node('rolling_scan_level_test')
     fixed = StaticTransformBroadcaster(node)
     dyn_tf = TransformBroadcaster(node)
-    sensor_from_hull = {}
-    hull_id = TransformStamped(header=Header(frame_id='base_link'), child_frame_id='base_hull')
-    hull_id.transform.rotation.w = 1.0
-    mounts = [hull_id]
-    sensors = [('lidar_link', 'lidar')]
-    if not independent_scans:
-        sensors.append(('body', 'imu'))
-    for name, cfg_prefix in sensors:
-        angle = float(mount[f'{cfg_prefix}_yaw'])
-        xyz = [float(mount[f'{cfg_prefix}_{a}']) for a in 'xyz']
-        tf = TransformStamped(header=Header(frame_id='base_hull'), child_frame_id=name)
-        tf.transform.translation.x, tf.transform.translation.y, tf.transform.translation.z = xyz
-        tf.transform.rotation = _quaternion_from_rpy(0., 0., angle)
-        mounts.append(tf)
-        c, s = math.cos(angle), math.sin(angle)
-        sensor_from_hull[name] = (np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]]), xyz)
-    fixed.sendTransform(mounts)
-    raw = node.create_publisher(PointCloud2, '/lidar/points', 5)
+    lidar, rotation, xyz = joints['lidar_link']
+    mounts = [joints['base_hull'][0], lidar]
+    sensor_from_hull = {'lidar_link': (rotation.T, xyz)}
+    raw = node.create_publisher(PointCloud2, settings['raw_input_topic'], 5)
     inputs = {'lidar_link': (raw, 0)}
     topics = ['raw_obstacle_cloud', 'structure_cloud']
     if independent_scans:
-        options = ['-p', 'independent_scans:=true', '-p', 'structure_map_accumulate:=false']
         topics += ['safety_cloud', 'costmap_cloud', 'structure_map_cloud']
     else:
-        inputs['body'] = (node.create_publisher(PointCloud2, '/cloud_registered_body', 5),
+        # Point-LIO's body cloud uses the sensor's internal IMU frame.
+        imu, lidar_from_imu, imu_offset = joints['lidar_imu_link']
+        body = TransformStamped(header=imu.header, child_frame_id='body', transform=imu.transform)
+        mounts.append(body)
+        sensor_from_hull['body'] = (
+            (rotation @ lidar_from_imu).T, xyz + rotation @ imu_offset)
+        inputs['body'] = (node.create_publisher(PointCloud2, settings['input_topic'], 5),
                           80_000_000)
-        options = ['-p', 'motion_compensation:=true', '-r',
-                   '/cloud_registered:=/cloud_registered_body']
+    fixed.sendTransform(mounts)
     observed = {}
     for topic in topics:
         node.create_subscription(
@@ -397,7 +230,12 @@ def test_rolling_scan_levelled_at_point_times(tmp_path, independent_scans):
     fields = [PointField(name=k, offset=4*i, datatype=PointField.FLOAT32, count=1)
               for i, k in enumerate(('x', 'y', 'z', 'time'))]
     start_points = np.array([[10., 0., 0.05], [0., 9., 0.15], [18., -4., 0.4]])
-    low_point = np.array([3.5, 2.5, -0.15])
+    below_band = np.array([3.5, 2.5, settings['raw_z_min'] - 0.05])
+    above_band = np.array([2.5, 3.5, settings['raw_z_max'] + 0.05])
+    if independent_scans:
+        # All three height bands must agree on the real vehicle, even near the water.
+        start_points[:, 2] = settings['raw_z_min'] + min(
+            0.05, (settings['raw_z_max'] - settings['raw_z_min']) / 4) * np.arange(1, 4)
     origin = np.array([70., -40., 0.]) if independent_scans else np.zeros(3)
     duration = 0.08
 
@@ -435,10 +273,12 @@ def test_rolling_scan_levelled_at_point_times(tmp_path, independent_scans):
                 dt = duration * (f if name == 'lidar_link' else f - 1.)
                 samples[name].append([*(inv @ (deck_point - offset)), dt])
                 if independent_scans and i == 1:
-                    low = deck_rotation @ (low_point - [0.06*f, 0., 0.])
-                    samples[name].append([*(inv @ (low - offset)), dt])
+                    for outside in (below_band, above_band):
+                        deck = deck_rotation @ (outside - [0.06*f, 0., 0.])
+                        samples[name].append([*(inv @ (deck - offset)), dt])
                 if i == 2:
-                    samples[name].append([*(inv @ ([0.60, 0., 1.] - np.array(offset))), dt])
+                    hull_hit = np.array([0.99 * settings['self_x_max'], 0., 1.])
+                    samples[name].append([*(inv @ (hull_hit - offset)), dt])
         for name, (pub, delta) in inputs.items():
             hdr = Header(stamp=rclpy.time.Time(nanoseconds=t0 + delta).to_msg(), frame_id=name)
             pub.publish(point_cloud2.create_cloud(hdr, fields, samples[name]))
@@ -451,7 +291,7 @@ def test_rolling_scan_levelled_at_point_times(tmp_path, independent_scans):
 
     log = (tmp_path / 'motion.log').open('w')
     proc = subprocess.Popen(
-        [str(binary), '--ros-args', '--params-file', str(params), *options],
+        [str(binary), '--ros-args', '--params-file', str(params)],
         env=dict(os.environ, ROS_DOMAIN_ID=str(domain), ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST'),
         stdout=log, stderr=subprocess.STDOUT)
     try:
@@ -472,12 +312,11 @@ def test_rolling_scan_levelled_at_point_times(tmp_path, independent_scans):
             assert raw.get_subscription_count() == 1
             assert node.count_subscribers('/cloud_registered') == 0
             assert node.count_subscribers('/cloud_registered_body') == 0
-            structure = np.vstack([start_points, low_point])
             expected_clouds.update(
                 safety_cloud=(start_points, 'base_stabilized', 0),
-                costmap_cloud=(structure, 'base_stabilized', 0),
-                structure_cloud=(structure, 'base_stabilized', 0),
-                structure_map_cloud=(structure + origin, 'map', 0))
+                costmap_cloud=(start_points, 'base_stabilized', 0),
+                structure_cloud=(start_points, 'base_stabilized', 0),
+                structure_map_cloud=(start_points + origin, 'map', 0))
         else:
             expected_clouds['structure_cloud'] = (expected_end.T, 'base_stabilized', 80_000_000)
         for key, (expected, frame, delta) in expected_clouds.items():
@@ -511,20 +350,17 @@ def test_rolling_scan_levelled_at_point_times(tmp_path, independent_scans):
         rclpy.try_shutdown()
 
 
-def test_collision_scan_uses_point_tilt_without_world_odometry(tmp_path):
+@pytest.mark.parametrize('waterline_profile', [False, True])
+def test_collision_scan_uses_point_tilt_without_world_odometry(
+        tmp_path, waterline_profile, production, joints):
     """C++ odom_tf_bridge_node + water_cloud_filter_node level rolling scans without map TF."""
     import rclpy
-    from geometry_msgs.msg import TransformStamped
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Imu, PointCloud2, PointField
     from sensor_msgs_py import point_cloud2
     from std_msgs.msg import Header
     from tf2_ros import StaticTransformBroadcaster
 
-    from usv_navigation.boat_addons import mppi_parameters
-    from usv_navigation.heading_to_imu import _quaternion_from_rpy
-
-    root = Path(__file__).resolve().parents[3]
     executable = (
         Path(get_package_prefix('usv_perception'))
         / 'lib/usv_perception/water_cloud_filter_node'
@@ -534,38 +370,34 @@ def test_collision_scan_uses_point_tilt_without_world_odometry(tmp_path):
         / 'lib/usv_localization/odom_tf_bridge_node'
     )
     assert executable.is_file() and bridge_bin.is_file()
-    _, water = mppi_parameters(
-        root / 'src/usv_navigation/config/nav2_params_real.yaml',
-        root / 'src/usv_cloud_filter/config/cloud_filter_params_real.yaml',
-        root / 'src/usv_nav2_bringup/config')
+    if waterline_profile:
+        water = production['water_cloud_filter_node']
+    else:
+        water = config('usv_nav2_bringup', 'lidar_unitree_l1.yaml')[
+            'water_cloud_filter_node']['ros__parameters']
+        water['backend'] = 'cpu'
     assert water['pointwise_tilt_compensation'] and not water['allow_latest_tf']
     params = tmp_path / 'water.yaml'
     params.write_text(yaml.safe_dump({'water_cloud_filter_node': {'ros__parameters': water}}))
-    _, launch = production_launch()
-    mount = launch.launch_configurations
-    angle = float(mount['lidar_yaw'])
-    xyz = np.array([float(mount[f'lidar_{a}']) for a in 'xyz'])
-    c, s = math.cos(angle), math.sin(angle)
-    mount_inv = np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]])
+    sensor, rotation, xyz = joints['lidar_link']
+    mount_inv = rotation.T
     domain = 187
     rclpy.init(domain_id=domain)
     node = rclpy.create_node('collision_scan_tilt_test')
     fixed = StaticTransformBroadcaster(node)
-    hull_id = TransformStamped(header=Header(frame_id='base_link'), child_frame_id='base_hull')
-    hull_id.transform.rotation.w = 1.0
-    sensor = TransformStamped(header=Header(frame_id='base_hull'), child_frame_id='lidar_link')
-    offset = sensor.transform.translation
-    offset.x, offset.y, offset.z = xyz
-    sensor.transform.rotation = _quaternion_from_rpy(0., 0., angle)
-    fixed.sendTransform([hull_id, sensor])
+    fixed.sendTransform([joints['base_hull'][0], sensor])
     imu_pub = node.create_publisher(Imu, '/mavros/imu/data', 10)
-    raw = node.create_publisher(PointCloud2, '/lidar/points', 5)
+    raw = node.create_publisher(PointCloud2, water['input_topic'], 5)
     observed = []
     node.create_subscription(
         PointCloud2, '/perception/obstacles_cloud', observed.append, qos_profile_sensor_data)
     fields = [PointField(name=k, offset=4*i, datatype=PointField.FLOAT32, count=1)
               for i, k in enumerate(('x', 'y', 'z', 'time'))]
     targets = np.array([[8.1, -1.2, 0.05], [0.2, 6.2, 0.15], [12.2, -4., 0.4]])
+    if waterline_profile:
+        targets[:, 2] = water['z_min'] + min(
+            0.05, (water['z_max'] - water['z_min']) / 4) * np.arange(1, 4)
+    copies = max(2, water['min_points_per_voxel'])
     samples = []
     angles = np.radians([[8., -10.], [0., 0.], [-8., 10.]])
     for i, (roll, pitch) in enumerate(angles):
@@ -574,8 +406,14 @@ def test_collision_scan_uses_point_tilt_without_world_odometry(tmp_path):
         pitch_inv = np.array([[cp, 0, -sp], [0, 1, 0], [sp, 0, cp]])
         roll_inv = np.array([[1, 0, 0], [0, cr, sr], [0, -sr, cr]])
         point = roll_inv @ pitch_inv @ targets[i]
-        samples.extend([[*(mount_inv @ (point - xyz)), i * 0.04]] * 2)
-    samples.extend([[*(mount_inv @ ([0.60, 0., -0.12] - xyz)), 0.]] * 2)
+        samples.extend([[*(mount_inv @ (point - xyz)), i * 0.04]] * copies)
+        if waterline_profile:
+            # Each attitude sees returns below and above the allowed band.
+            for target in ([4., 4., water['z_min'] - 0.03], [6., 4., water['z_max'] + 0.1]):
+                rejected = roll_inv @ pitch_inv @ target
+                samples.extend([[*(mount_inv @ (rejected - xyz)), i * 0.04]] * copies)
+    hull_hit = [0.99 * water['hull_max_x'], 0., 0.1]
+    samples.extend([[*(mount_inv @ (hull_hit - xyz)), 0.04]] * copies)
 
     def spin(seconds):
         until = time.monotonic() + seconds
@@ -614,9 +452,9 @@ def test_collision_scan_uses_point_tilt_without_world_odometry(tmp_path):
         assert msg.header.frame_id == 'base_stabilized'
         assert msg.header.stamp == hdr.stamp
         points = point_cloud2.read_points_numpy(msg, field_names=['x', 'y', 'z'])
-        assert points.shape == (2 * len(targets), 3)
+        assert points.shape == (copies * len(targets), 3)
         for target in targets:
-            assert np.count_nonzero(np.linalg.norm(points - target, axis=1) < 1e-4) == 2
+            assert np.count_nonzero(np.linalg.norm(points - target, axis=1) < 1e-4) == copies
         observed.clear()
         malformed = point_cloud2.create_cloud(hdr, fields, samples)
         malformed.fields[-1].datatype = PointField.FLOAT64

@@ -266,13 +266,6 @@ def select_waypoint_indices(rows, score_range):
     return mandatory, kept_transitions, final_indices
 
 
-def write_json_bytes(path, document):
-    text = json.dumps(document, ensure_ascii=False, indent=2) + "\n"
-    raw = text.encode("utf-8")
-    path.write_bytes(raw)
-    return raw
-
-
 def main():
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
     origin = manifest["enu_origin_wgs84"]

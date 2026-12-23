@@ -32,15 +32,12 @@ ament_target_dependencies(odom_tf_bridge_node rclcpp mavros_msgs sensor_msgs std
 install(TARGETS odom_tf_bridge_node DESTINATION lib/${PROJECT_NAME})
 
 ament_python_install_package(${PROJECT_NAME})
-install(PROGRAMS scripts/covariance_injector DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
-  find_package(ament_cmake_pytest REQUIRED)
   ament_add_gtest(test_odom_tf_bridge test/test_odom_tf_bridge.cpp)
   target_link_libraries(test_odom_tf_bridge odom_tf_bridge)
-  ament_add_pytest_test(test_covariance_injector test/test_covariance_injector.py)
 endif()
 
 ament_package()

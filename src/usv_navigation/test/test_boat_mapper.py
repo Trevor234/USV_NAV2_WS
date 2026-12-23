@@ -69,9 +69,9 @@ def test_lio_fcu_switch_and_map_export(tmp_path):
     node.create_subscription(NavSatFix, '/gps/fix', gated_gps.append, 10)
     node.create_subscription(Odometry, '/odometry/fcu_3d', fcu_3d.append, 10)
     static_tf = StaticTransformBroadcaster(node)
-    mount_q = quaternion_from_rpy([0., 0., np.pi / 4])
+    mount_q = quaternion_from_rpy([0., 0., -np.pi / 4])
     mount_r = rotation_matrix(mount_q)
-    lidar_offset = np.array([0., -0.1, -0.00667])
+    lidar_offset = np.array([0., 0.1, -0.00667])
     imu_offset = lidar_offset - mount_r @ np.array([0.007698, 0.014655, -0.00667])
     mounts = [TransformStamped(header=Header(frame_id='base_link'), child_frame_id='base_hull')]
     mounts[0].transform.rotation.w = 1.0
@@ -213,7 +213,9 @@ def test_lio_fcu_switch_and_map_export(tmp_path):
         wait(lambda: states[-1]['reason'] == 'lio_fcu_disagreement')
         frame(7, None)
         wait(lambda: states[-1]['source'] == 'FCU' and states[-1]['stamp_ns'] == msg_time)
-        wait(lambda: maps and paths and stamp_ns(maps[-1]) == msg_time)
+        # Map and path arrive on independent subscriptions. Wait for both headers
+        # before checking the timestamp of the last pose in this snapshot.
+        wait(lambda: maps and paths and stamp_ns(maps[-1]) == stamp_ns(paths[-1]) == msg_time)
         assert maps[-1].width == len(landmarks)
         assert stamp_ns(paths[-1].poses[-1]) == msg_time
         assert states[-1]['lio_scans'] == 3 and states[-1]['fcu_scans'] == 5

@@ -33,7 +33,7 @@ MAVROS_TOPICS = {
 LIGHT_EXCLUDE = {
     '/usv/mapping/map', '/usv/mapping/path', '/usv/mapping/cloud',
     '/unilidar/cloud', '/cloud_registered', '/usv/safety_cloud', '/usv/raw_obstacle_cloud',
-    '/lidar/points', '/local_costmap/costmap', '/local_costmap/costmap_updates',
+    '/lidar/points', '/lidar/points_masked', '/local_costmap/costmap', '/local_costmap/costmap_updates',
     '/global_costmap/costmap', '/global_costmap/costmap_updates',
     '/global_costmap/costmap_raw', '/global_costmap/costmap_raw_updates',
     '/local_costmap/obstacle_layer', '/local_costmap/obstacle_layer_raw',

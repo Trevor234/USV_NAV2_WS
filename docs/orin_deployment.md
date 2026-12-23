@@ -39,7 +39,7 @@ uname -m
 )
 ~~~
 
-只安装七个端侧包所需的 Nav2 组件及其依赖，从 APT 索引选择精确的 1.3.14 Debian 版本。找不到任一版本时，切到保留该版本的可信 ROS APT 镜像或快照后重试。APT 模拟安装会阻断 Gazebo、VRX 和 nav2_bringup。上游 nav2_bringup 会传递引入 Gazebo。 [ROS Jazzy 1.3.14 同步记录](https://discourse.openrobotics.org/t/new-packages-for-jazzy-jalisco-2026-11-16/59841) · [Nav2 1.3.14 上游依赖](https://github.com/ros-navigation/navigation2/blob/1.3.14/nav2_bringup/package.xml)
+只安装十一个端侧包所需的 Nav2 组件及其依赖，从 APT 索引选择精确的 1.3.14 Debian 版本。找不到任一版本时，切到保留该版本的可信 ROS APT 镜像或快照后重试。APT 模拟安装会阻断 Gazebo、VRX 和 nav2_bringup。上游 nav2_bringup 会传递引入 Gazebo。 [ROS Jazzy 1.3.14 同步记录](https://discourse.openrobotics.org/t/new-packages-for-jazzy-jalisco-2026-11-16/59841) · [Nav2 1.3.14 上游依赖](https://github.com/ros-navigation/navigation2/blob/1.3.14/nav2_bringup/package.xml)
 
 ~~~bash
 (
@@ -82,7 +82,7 @@ scripts/orin_preflight.sh | tee log/m4/preflight.txt
 
 ## 2. 原生构建与发布
 
-在 Orin 源码工作树构建和调试时使用以下命令。make 并行度设为 2，减少 8 GiB 机型编译时的内存压力。核对实际列出的七个包，确认本机 CUDA 运行正常。
+在 Orin 源码工作树构建和调试时使用以下命令。make 并行度设为 2，减少 8 GiB 机型编译时的内存压力。核对实际列出的十一个包，确认本机 CUDA 运行正常。
 
 ~~~bash
 cd ~/usv_nav2_ws
@@ -215,8 +215,9 @@ journalctl -u usv-nav2.service -b -n 100 --no-pager
 - [ ] 确认模式契约为 mavros_guided_vel 配 GUIDED，或 mavros_rc_thrust 配 MANUAL。核对 auto_arm=false、auto_mode_switch=false、failsafe_mode=report。台架断开 FCU、切换至不允许的模式或停止指令，观察桥接报告并验证无控制下发。
 - [ ] 检查 MAVLink 对应实例的 SRx_POSITION ≥ 10、SRx_EXTRA1 ≥ 20、SRx_EXTRA2 ≥ 10 Hz。新固件参数名为 MAVn_POSITION、MAVn_EXTRA1、MAVn_EXTRA2。实例按启用 MAVLink 的端口顺序编号，依据飞控实际流速复核这些设置。EXTRA2 对应 VFR_HUD。 [ArduPilot 端口与速率](https://ardupilot.org/rover/docs/common-telemetry-port-setup.html) · [参数改名映射](https://docs.ardupilot.org/rover/docs/common-param-name-changes.html) · [MAVLink 流定义](https://ardupilot.org/rover/docs/common-mavlink-configuration.html)
 - [ ] 核对心跳、里程计、电池和 GNSS/IMU 更新，检查 map → odom → base_link、艇体速度轴向以及传感器外参。有效速度链为 TwistStamped，frame_id=base_link，时间戳新鲜，艇体纵向速度取 linear.x。
+- [ ] 在正常载荷、静水配平时量取船体中心处的吃水。实船避障单独读取 `usv_vehicle_params.yaml` 的 `waterline`。当前 `height_above_bottom_m=0.10` 为标称值，`calibrated=false` 表示待实测。更新实测值与确认状态后重新构建，复核启动日志中的水线和调平系高度范围。初始保留静水面以上 0.05 至 4.00 m 的回波。用已知高度的低矮目标核对点云、扫描和全局、局部代价地图，并检查水花误报。
 - [ ] `real_orin.launch.py` 默认 `enable_lidar=true`、`lidar_source=unitree_l1`，`usv-nav2.service` 沿用这两个默认值。无雷达台架测试可在手动启动命令或 systemd override 的 `ExecStart` 中追加 `enable_lidar:=false`，恢复接雷达的台架配置时移除此参数。
-- [ ] 接上 Unitree L1 后，确认 `/lidar/points` 约 10 Hz、帧为 `lidar_link`，`/usv/lidar_status` 报告实际串口并持续收到点云。检查点云时间戳对应的 `base_stabilized` → `lidar_link` 变换和滤波输出，两路滤波输出的帧均为 `base_stabilized`。确认 `boat_bottom` → `lidar_link` 平移为 `[0.0, -0.10, 0.86]` m、yaw 为 `+45°`。在保持飞控未武装、推进器隔离的台架上，确认近处障碍触发碰撞监控减速或停止。
+- [ ] 接上 Unitree L1 后，确认 `/lidar/points` 和 `/lidar/points_masked` 帧率一致、帧为 `lidar_link`，`/usv/lidar_status` 报告实际串口并持续收到点云。确认 `base_link` → `lidar_link` 与实测外参及生效的 `lidar_mount.yaml` 或启动覆盖值相符。检查点云时间戳对应的 `base_stabilized` → `lidar_link` 变换和避障滤波输出，两路避障输出的帧均为 `base_stabilized`。在保持飞控未武装、推进器隔离的台架上，核对 `lidar_hull_mask.yaml` 屏蔽自船回波，并确认舷外近处障碍仍可触发碰撞监控减速或停止。
 - [ ] 首航前确认载荷、供电、散热、定位质量、地理围栏、回收条件和遥控接管。先在安全水域以低速验证前进、转向和停止响应，再逐步执行单段航点任务。出现通信、定位、温度或围栏异常时由操作员接管并记录事件。
 
 台架可在加载当前发布环境后执行以下只读取数命令。使用与服务一致的 ROS_DOMAIN_ID。
@@ -244,6 +245,7 @@ ros2 launch usv_nav2_bringup real_orin.launch.py lidar_port:=/dev/usv-lidar mppi
 
 ~~~bash
 ros2 topic hz /lidar/points
+ros2 topic hz /lidar/points_masked
 ros2 topic echo /lidar/points --once --field header --qos-profile sensor_data
 ros2 topic hz /perception/obstacles_cloud
 ros2 topic echo /perception/obstacles_cloud --once --field header --qos-profile sensor_data

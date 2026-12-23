@@ -249,7 +249,7 @@ ros2 run tf2_ros tf2_echo boat_bottom lidar_link
 
 **通过判据**：
 - [ ] `/lidar/points` 约 `10 Hz`，`header.frame_id == "lidar_link"`；`/usv/lidar_status` 报告实际串口（`/dev/usv-lidar` 或 `/dev/ttyUSB0`）且持续计数更新；
-- [ ] `boat_bottom → lidar_link` 平移为 `[0.0, -0.10, 0.86] m`、yaw 为 `+45°`（相对水线 `base_link` 为 `[0.0, -0.10, 0.76] m`）；
+- [ ] `boat_bottom → lidar_link` 平移为 `[0.0, 0.10, 0.86] m`、yaw 为 `-45°`（相对 `base_link` 为 `[0.0, 0.10, -0.00667] m`）；
 - [ ] 倾斜船体时 `base_stabilized` 消除横摇/纵摇并保留航向；两路滤波输出 `/perception/obstacles_cloud` 与 `/perception/scan` 帧均为 `base_stabilized`，且时间戳与输入点云一致；
 - [ ] 在船前方 `0.8 m`（`Stop` 区域）和 `1.5 m`（`Slowdown` 区域）放置遮挡物，对照 `ros2 topic echo /cmd_vel_smoothed` 与 `ros2 topic echo /cmd_vel`，确认 `collision_monitor` 分别减速和归零，且输出帧仍保持 `TwistStamped` + `frame_id=base_link`。
 

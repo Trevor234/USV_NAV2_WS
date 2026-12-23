@@ -39,6 +39,7 @@ def configure(context):
     vehicle_path = LaunchConfiguration('vehicle_params').perform(context)
     params_file = LaunchConfiguration('params_file').perform(context)
     collision_monitor = LaunchConfiguration('enable_collision_monitor').perform(context) == 'true'
+    waterline_filtered = LaunchConfiguration('waterline_filtered').perform(context) == 'true'
     enable_shore_map = LaunchConfiguration('enable_shore_map').perform(context) == 'true'
     enable_dynamic_tracker = (
         LaunchConfiguration('enable_dynamic_tracker').perform(context) == 'true'
@@ -108,6 +109,9 @@ def configure(context):
         node_params = params[costmap][costmap]['ros__parameters']
         node_params['footprint'] = json.dumps(vehicle['footprint']['polygon'])
         node_params['use_sim_time'] = sim_time
+        if waterline_filtered:
+            from usv_navigation.waterline import configure_obstacle_layer
+            configure_obstacle_layer(node_params['obstacle_layer'])
         if not collision_monitor and 'obstacle_layer' in node_params:
             node_params['obstacle_layer']['enabled'] = False
     if enable_dynamic_tracker:
@@ -212,6 +216,8 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('enable_collision_monitor', default_value='true',
                               choices=['true', 'false']),
+        DeclareLaunchArgument('waterline_filtered', default_value='false', choices=['true', 'false'],
+                              description='Both real boat obstacle sources already filter by waterline'),
         DeclareLaunchArgument('enable_shore_map', default_value='false',
                               choices=['false', 'true']),
         DeclareLaunchArgument('enable_dynamic_tracker', default_value='false',

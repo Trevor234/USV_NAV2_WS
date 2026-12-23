@@ -1,4 +1,4 @@
-"""Rigid mounting conversions for IMU odometry and boat-centre motion."""
+"""Quaternion and rotation helpers for the boat mounting and mapping tests."""
 
 import math
 
@@ -32,51 +32,3 @@ def rotation_matrix(q):
         [2 * (x*y + z*w), 1 - 2 * (x*x + z*z), 2 * (y*z - x*w)],
         [2 * (x*z - y*w), 2 * (y*z + x*w), 1 - 2 * (x*x + y*y)],
     ])
-
-
-def skew(vector):
-    """Return the matrix that takes the cross product with vector."""
-    x, y, z = vector
-    return np.array([[0., -z, y], [z, 0., -x], [-y, x, 0.]])
-
-
-def odometry_to_base(msg, imu_position, imu_rpy):
-    """Convert an IMU pose and IMU-body twist to the boat base in place.
-
-    Mount is T_base_imu. Input linear/angular velocity must already be in IMU
-    axes. T_world_base = T_world_imu * inverse(T_base_imu). The origin shift
-    also removes omega cross lever-arm velocity; rotation alone is insufficient.
-    """
-    pose, twist = msg.pose.pose, msg.twist.twist
-    q = pose.orientation
-    q_wi = np.array([q.x, q.y, q.z, q.w])
-    q_wi /= np.linalg.norm(q_wi)
-    q_bi = quaternion_from_rpy(imu_rpy)
-    r_bi = rotation_matrix(q_bi)
-    q_wb = quaternion_multiply(q_wi, q_bi * [-1., -1., -1., 1.])
-    r_wb = rotation_matrix(q_wb)
-    lever = np.asarray(imu_position, dtype=float)
-    p = pose.position
-    point = np.array([p.x, p.y, p.z]) - r_wb @ lever
-    p.x, p.y, p.z = map(float, point)
-    q.x, q.y, q.z, q.w = map(float, q_wb)
-
-    omega = r_bi @ np.array([
-        twist.angular.x, twist.angular.y, twist.angular.z])
-    velocity = r_bi @ np.array([
-        twist.linear.x, twist.linear.y, twist.linear.z]) - np.cross(omega, lever)
-    twist.linear.x, twist.linear.y, twist.linear.z = map(float, velocity)
-    twist.angular.x, twist.angular.y, twist.angular.z = map(float, omega)
-
-    # Pose orientation errors are fixed-axis/world-frame errors. Moving the
-    # reference point couples orientation uncertainty into position uncertainty.
-    pose_jac = np.eye(6)
-    pose_jac[:3, 3:] = skew(r_wb @ lever)
-    pose_cov = np.asarray(msg.pose.covariance).reshape(6, 6)
-    msg.pose.covariance = (pose_jac @ pose_cov @ pose_jac.T).ravel().tolist()
-    twist_jac = np.zeros((6, 6))
-    twist_jac[:3, :3] = r_bi
-    twist_jac[:3, 3:] = skew(lever) @ r_bi
-    twist_jac[3:, 3:] = r_bi
-    twist_cov = np.asarray(msg.twist.covariance).reshape(6, 6)
-    msg.twist.covariance = (twist_jac @ twist_cov @ twist_jac.T).ravel().tolist()

@@ -1,5 +1,0 @@
-#!/usr/bin/env python3
-from usv_localization.covariance_injector import main
-
-if __name__ == '__main__':
-    main()

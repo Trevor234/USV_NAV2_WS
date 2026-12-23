@@ -22,6 +22,10 @@ EXPECTED = {
         "mass": 14.2, "Iz": 2.13, "xg": 0.12, "d_thruster": 0.25,
         "length": 1.21, "beam": 0.62, "draft": 0.10, "height": 0.30,
     },
+    "waterline": {
+        "height_above_bottom_m": 0.10, "calibrated": False,
+        "min_height_m": 0.05, "max_height_m": 4.0,
+    },
     "hydrodynamics": {
         "Xu_dot": -2.0, "Yv_dot": -8.0, "Yr_dot": 0.0,
         "Nv_dot": -0.363545, "Nr_dot": -3.41,

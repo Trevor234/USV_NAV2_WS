@@ -32,7 +32,7 @@ target_include_directories(obstacle_filter PRIVATE ${PCL_INCLUDE_DIRS})
 install(TARGETS obstacle_filter
   DESTINATION lib/${PROJECT_NAME})
 
-install(DIRECTORY launch config
+install(DIRECTORY config
   DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)

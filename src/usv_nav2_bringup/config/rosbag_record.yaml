@@ -86,7 +86,7 @@ profiles:
       - diagnostics_logs
       - simulation
     extra_exclude:
-      - '^/(lidar/points|unilidar/cloud|cloud_registered.*|usv/.*cloud|usv/mapping/(path|map))$'
+      - '^/(lidar/points(_masked)?|unilidar/cloud|cloud_registered.*|usv/.*cloud|usv/mapping/(path|map))$'
       - '^/(local_costmap|global_costmap)/(costmap|obstacle_layer|inflation_layer)(_raw)?(_updates)?$'
   all:
     all_topics: true

@@ -32,6 +32,8 @@ water_cloud_filter_node:
     hull_max_x: 0.605
     hull_min_y: -0.31
     hull_max_y: 0.31
+    # Standalone filter defaults in base_stabilized. real_orin overrides both
+    # limits from usv_vehicle_params.yaml / waterline at launch.
     z_min: -0.10
     z_max: 4.00
     voxel_size: 0.30
@@ -39,5 +41,6 @@ water_cloud_filter_node:
     scan_bins: 360
     tf_tolerance: 0.15
     allow_latest_tf: false
+    pointwise_tilt_compensation: true
     backend: "auto"
     max_points: 131072

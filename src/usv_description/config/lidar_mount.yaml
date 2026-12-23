@@ -1,12 +1,9 @@
-# src/my_mapping_launcher/config/sensor_mounting_real.yaml
-# gives the LiDAR pose from boat_bottom as [0.0, -0.10, 0.86] m and yaw +45°,
-# with internal lidar_in_imu = [0.007698, 0.014655, -0.00667] m.
-# Under the unified L1-IMU-height Z=0 convention (base_height = 0.86667 m):
-#   boat_bottom_z = -0.86667 m
-#   lidar_z       =  0.86 - 0.86667 = -0.00667 m
-lidar_xyz: "0.0 -0.10 -0.00667"
-lidar_rpy: "0.0 0.0 0.7853981634"
+# Unitree L1 mounting in base_link (forward, left, up). XYZ in m, fixed-axis RPY in rad.
+# 2026-12-23 survey and three-plane fit, capture 153949-520036.
+# Keep the boat datum fixed. LiDAR Z = boat_bottom_z + measured height above hull bottom.
+lidar_xyz: "-0.06000 -0.11000 -0.04667"
+lidar_rpy: "0.012347335297134 -0.017144316254166 2.326769854287062"
 boat_bottom_z: "-0.86667"
-# Invert the same calibration's lidar_in_imu transform. Its rotation is identity.
+# Factory transform from lidar_link to the internal IMU, independent of the hull mount.
 lidar_imu_in_lidar_xyz: "-0.007698 -0.014655 0.00667"
 lidar_imu_in_lidar_rpy: "0.0 0.0 0.0"

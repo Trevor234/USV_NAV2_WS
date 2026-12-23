@@ -20,6 +20,7 @@ def generate_launch_description():
     description = Command([
         FindExecutable(name='xacro'), ' "', model, '"',
         ' vehicle_params:="', LaunchConfiguration('vehicle_params'), '"',
+        ' boat_bottom_z:="', str(calibration['boat_bottom_z']), '"',
         ' lidar_xyz:="', LaunchConfiguration('lidar_xyz'), '"',
         ' lidar_rpy:="', LaunchConfiguration('lidar_rpy'), '"',
         ' lidar_imu_in_lidar_xyz:="', LaunchConfiguration('lidar_imu_in_lidar_xyz'), '"',

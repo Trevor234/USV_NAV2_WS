@@ -1,0 +1,18 @@
+hull_mask_node:
+  ros__parameters:
+    output_topic: "/lidar/points_masked"
+    # Measured on the mounted L1, 2026-12-23. Each row is one closed box:
+    # xmin, xmax, ymin, ymax, zmin, zmax in base_link metres (forward, left, up).
+    # Only the box test is in body coordinates. Output stays in lidar_link.
+    # Recheck these small regions if moving the sensor, rails or mounting bracket.
+    boxes: [
+      # Central structure and mounting bracket. Keep the space overhead visible.
+      -0.23, 0.13, -0.31, 0.31, -0.04, 0.50,
+      # Local port and starboard edge returns. Do not widen the entire hull.
+       0.06, 0.12,  0.31, 0.37, -0.02, 0.24,
+      -0.15, 0.09, -0.33, -0.31, 0.18, 0.43,
+      -0.21, 0.10, -0.36, -0.31, -0.02, 0.23,
+      # Repeated narrow clusters in multiple stationary scans, below the rails.
+       0.085, 0.12, 0.37, 0.40, 0.00, 0.11,
+       0.03, 0.055, -0.37, -0.36, -0.01, 0.04
+    ]

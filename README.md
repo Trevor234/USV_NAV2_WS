@@ -1,19 +1,25 @@
 # USV Nav2 工作空间
 
-Milestone 0 为小型无人艇建立独立的 ROS 2 Jazzy / Nav2 1.3.14 工作空间。导航接口使用 `TwistStamped`，实船参数与航行约束集中在 `usv_nav2_bringup/config/usv_vehicle_params.yaml`。七个端侧包可在 Jetson Orin 上独立构建，仿真资产集中在开发机专用包。坐标、飞控和构建约束见 [AGENTS.md](AGENTS.md)。
+本机实船启动、串口检查和 Qt 监控站操作见[无人船启动指南](无人船启动指南.md)。
+
+本项目是小型无人艇的 ROS 2 Jazzy / Nav2 工作空间。导航接口使用 `TwistStamped`，实船参数与航行约束集中在 `usv_nav2_bringup/config/usv_vehicle_params.yaml`。十一个端侧包可在 Jetson Orin 上独立构建，仿真资产集中在开发机专用包。坐标、飞控和构建约束见 [AGENTS.md](AGENTS.md)。
 
 | 包 | 职责 |
 | --- | --- |
 | `usv_description` | 船体 URDF、传感器安装坐标与描述启动资源 |
-| `usv_localization` | GNSS/IMU 状态估计、里程计和定位 TF |
-| `usv_perception` | 3D LiDAR 水面滤波和障碍感知，预留 CUDA 编译路径 |
-| `usv_mppi_cuda` | Nav2 Controller 插件骨架，预留 CPU/CUDA 控制实现 |
+| `usv_localization` | 飞控里程计、定位 TF 和可选的岸线地理坐标转换 |
+| `usv_perception` | Unitree L1 驱动、自船屏蔽、逐点姿态补偿和水面滤波 |
+| `usv_cloud_filter` | 为动态目标跟踪提供障碍点云 |
+| `point_lio` | 激光雷达惯性里程计和跟踪质量检查 |
+| `my_mapping_launcher` | Point-LIO 建图、飞控里程计回退和地图保存 |
+| `usv_navigation` | 动态障碍跟踪、预测地图、岸线地图和水线高度计算 |
+| `usv_mppi_cuda` | Nav2 MPPI 控制器及 CPU/CUDA 后端 |
 | `usv_nav2_bringup` | 实船参数、Nav2 速度接口配置、启动与行为树资源、契约测试 |
 | `usv_fcu_bridge` | Stamped 速度命令、MAVROS 输出模式与飞控状态接口 |
 | `usv_mission_adapter` | 5G WebSocket JSON 多模式任务与实时遥测推送（已移除原有 MAVROS UDP 通道）、MAVROS 兼容航点与 Nav2 Action 适配（上位机对接见 [gcs_integration_api.md](docs/gcs_integration_api.md)，台架测试见 [m5_bench_test_guide.md](docs/m5_bench_test_guide.md)） |
 | `usv_sim_bringup` | 开发机仿真世界、模型和启动资源，单向依赖端侧 bringup |
 
-Milestone 0 的 MPPI 插件可由 pluginlib 加载，配置时会明确拒绝进入控制状态。节点实现、CUDA 核函数、船体模型、实船布线和仿真启动留待后续里程碑。实船真值文件是通用 YAML，节点启动时应从中映射 ROS 参数。[`nav2_velocity_contract.yaml`](src/usv_nav2_bringup/config/nav2_velocity_contract.yaml) 是 Jazzy 的 ROS 参数片段，供后续启动文件合并。
+实船用 `./启动实船.sh` 启动 `usv_nav2_bringup/launch/real_orin.launch.py`。独立建图预览用 `./view_point_lio.sh`。两者共用 [雷达安装外参](src/usv_description/config/lidar_mount.yaml) 和 [自船屏蔽框](src/usv_nav2_bringup/config/lidar_hull_mask.yaml)。
 
 ## 开发机
 
@@ -44,13 +50,14 @@ colcon build --packages-select usv_perception usv_mppi_cuda --cmake-args -DUSE_C
 
 ## Jetson Orin Nano Super 原生构建
 
-目标系统为 Ubuntu 24.04、JetPack 7.2.2、CUDA 13.2（`sm_87`）、ROS 2 Jazzy 和 Nav2 1.3.14。在本工作空间的 Orin checkout 根目录执行下列命令。确认当前 shell 已找到 JetPack 的 CUDA 编译器，然后只安装七个端侧包的依赖。
+目标系统为 Ubuntu 24.04、JetPack 7.2.2、CUDA 13.2（`sm_87`）、ROS 2 Jazzy 和 Nav2 1.3.14。在本工作空间的 Orin checkout 根目录执行下列命令。确认当前 shell 已找到 JetPack 的 CUDA 编译器，然后只安装十一个端侧包的依赖。
 
 ```bash
 source /opt/ros/jazzy/setup.bash
 nvcc --version
 rosdep install --from-paths \
   src/usv_description src/usv_localization src/usv_perception src/usv_mppi_cuda \
+  src/point_lio_ros2 src/my_mapping_launcher src/usv_navigation src/usv_cloud_filter \
   src/usv_nav2_bringup src/usv_fcu_bridge src/usv_mission_adapter \
   --ignore-src --rosdistro jazzy -y
 

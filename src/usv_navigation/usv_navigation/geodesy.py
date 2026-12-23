@@ -1,9 +1,4 @@
-"""Small, dependency-free WGS84/UTM conversion helpers.
-
-The Jetson image does not need pyproj for the short-range boat missions this
-package supports.  UTM is used only as a metric intermediate frame; Nav2 still
-receives and publishes poses in ``camera_init``.
-"""
+"""WGS84/UTM conversions for the optional shore layer in the Nav2 map frame."""
 
 import math
 
@@ -107,17 +102,3 @@ def utm_to_lat_lon(easting: float, northing: float, zone: int,
             + (5 - 2 * c1 + 28 * t1 - 3 * c1**2 + 8 * _EP2
                + 24 * t1**2) * d**5 / 120) / cos_fp)
     return math.degrees(lat), math.degrees(lon)
-
-
-def yaw_to_quaternion(yaw: float):
-    """Return a geometry_msgs Quaternion for an ENU yaw."""
-    from geometry_msgs.msg import Quaternion
-
-    return Quaternion(x=0.0, y=0.0, z=math.sin(yaw / 2.0),
-                      w=math.cos(yaw / 2.0))
-
-
-def quaternion_to_yaw(q) -> float:
-    """Extract planar ENU yaw from a geometry_msgs Quaternion."""
-    return math.atan2(2.0 * (q.w * q.z + q.x * q.y),
-                      1.0 - 2.0 * (q.y * q.y + q.z * q.z))
