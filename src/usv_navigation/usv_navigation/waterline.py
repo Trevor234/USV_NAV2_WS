@@ -7,6 +7,16 @@ import math
 # obstacle height above water. Only use these guards on prefiltered observations
 # and synthetic 2-D forecasts, never on raw sensor inputs.
 WORLD_Z_GUARD = {'min_obstacle_height': -1000.0, 'max_obstacle_height': 1000.0}
+GUARD_SCAN_TOPIC = '/perception/guard_scan'
+
+
+def obstacle_memory_s(vehicle):
+    """Read the single real-boat memory interval used by Nav2 and the scan guard."""
+    guard = vehicle.get('obstacle_guard')
+    value = guard.get('memory_s') if isinstance(guard, dict) else None
+    if type(value) not in (int, float) or not 0.2 <= value <= 3.0:
+        raise ValueError('obstacle_guard.memory_s must be a finite number in [0.2, 3.0] seconds')
+    return float(value)
 
 
 def height_band(vehicle, mount):
@@ -29,10 +39,16 @@ def height_band(vehicle, mount):
     return z, z + low, z + high
 
 
-def configure_obstacle_layer(layer):
-    """Keep both the per-source and the overall Nav2 gates from recropping returns."""
+def configure_obstacle_layer(layer, *, memory_s=0.0):
+    """Use the waterline-filtered cloud for marking and its virtual scan for clearing."""
     for name, topic in (('scan', '/perception/scan'), ('cloud', '/perception/obstacles_cloud')):
         if layer[name]['topic'] != topic:
             raise ValueError(f'Waterline profile requires prefiltered input {topic}')
         layer[name].update(WORLD_Z_GUARD)
     layer.update(WORLD_Z_GUARD)
+    # With inf_is_valid, Nav2 projects empty bins just inside scan.range_max.
+    # These endpoints clear old observations but must never mark a ring of obstacles.
+    # Nav2 raytraces first, then marks cached clouds in map/odom. Replaying old
+    # clearing rays would erase obstacles that are hidden from the latest scan.
+    layer['scan'].update(marking=False, clearing=True, observation_persistence=0.0)
+    layer['cloud'].update(marking=True, clearing=False, observation_persistence=memory_s)

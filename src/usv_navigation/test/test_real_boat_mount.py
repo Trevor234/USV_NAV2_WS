@@ -136,6 +136,8 @@ def test_production_hull_masks_and_dynamic_inputs(production):
     assert corners.max(axis=0) == pytest.approx(extent)
     obstacle = production['obstacle_filter']
     water = production['water_cloud_filter_node']
+    assert water['guard_memory_s'] == vehicle['obstacle_guard']['memory_s']
+    assert water['min_range'] == pytest.approx(0.20)
     assert obstacle['self_mask_mode'] == 'rectangle'
     for axis, half in zip('xy', extent):
         for side, limit in [('min', -half), ('max', half)]:
@@ -161,7 +163,26 @@ def test_production_hull_masks_and_dynamic_inputs(production):
         assert limits == pytest.approx((low, high))
 
 
-def test_real_costmaps_use_the_vehicle_footprint():
+def test_raised_l1_rail_masks_spare_a_target_ten_cm_outboard(production):
+    mask = production['hull_mask_node']
+    water = production['water_cloud_filter_node']
+    boxes = np.array(mask['boxes']).reshape(-1, 3, 2)
+
+    def masked(point):
+        return np.any(np.all((point >= boxes[:, :, 0]) & (point <= boxes[:, :, 1]), axis=1))
+
+    # Measured centroids of three recurring right rail clusters in deck axes.
+    for point in ([0.045, -0.343, 0.273], [-0.155, -0.335, 0.266], [-0.035, -0.320, 0.439]):
+        assert masked(point)
+    # A narrow target alongside the L1 produces two distinct beams inside Stop.
+    for x in (-0.074, -0.045):
+        point = np.array([x, water['hull_min_y'] - 0.10, 0.132])
+        assert not masked(point)
+        assert np.linalg.norm(point - mask['lidar_xyz']) > water['min_range']
+        assert np.linalg.norm(point[:2]) > water['min_range']
+
+
+def test_real_costmaps_use_the_vehicle_footprint_and_cloud_marking():
     bringup = Path(get_package_share_directory('usv_nav2_bringup'))
     context, actions = launch_actions(
         'usv_nav2_bringup', 'nav2_stack.launch.py', enable_dynamic_tracker='true',
@@ -171,8 +192,19 @@ def test_real_costmaps_use_the_vehicle_footprint():
     [generated] = evaluate_parameters(context, planner._Node__parameters)
     active = yaml.safe_load(generated.read_text(encoding='utf-8'))
     vehicle = config('usv_nav2_bringup', 'usv_vehicle_params.yaml')
+    monitor = active['collision_monitor']['ros__parameters']
+    assert 'scan' in monitor['observation_sources']
+    assert monitor['scan']['topic'] == '/perception/guard_scan'
+    assert monitor['source_timeout'] == 0.6 and monitor['Stop']['min_points'] == 2
     for name in ('local_costmap', 'global_costmap'):
         costmap = active[name][name]['ros__parameters']
+        layer = costmap['obstacle_layer']
+        assert layer['cloud']['observation_persistence'] == vehicle['obstacle_guard']['memory_s']
+        assert layer['scan']['topic'] == '/perception/scan'
+        assert layer['scan']['observation_persistence'] == 0.
+        assert layer['scan']['marking'] is False
+        assert layer['scan']['clearing'] and layer['scan']['inf_is_valid']
+        assert layer['cloud']['marking'] and not layer['cloud']['clearing']
         assert json.loads(costmap['footprint']) == vehicle['footprint']['polygon']
         assert 'forecast_layer' in costmap['plugins']
         assert costmap['inflation_layer']['inflation_radius'] > 0
@@ -356,7 +388,7 @@ def test_collision_scan_uses_point_tilt_without_world_odometry(
     """C++ odom_tf_bridge_node + water_cloud_filter_node level rolling scans without map TF."""
     import rclpy
     from rclpy.qos import qos_profile_sensor_data
-    from sensor_msgs.msg import Imu, PointCloud2, PointField
+    from sensor_msgs.msg import Imu, LaserScan, PointCloud2, PointField
     from sensor_msgs_py import point_cloud2
     from std_msgs.msg import Header
     from tf2_ros import StaticTransformBroadcaster
@@ -389,6 +421,9 @@ def test_collision_scan_uses_point_tilt_without_world_odometry(
     imu_pub = node.create_publisher(Imu, '/mavros/imu/data', 10)
     raw = node.create_publisher(PointCloud2, water['input_topic'], 5)
     observed = []
+    guards = []
+    node.create_subscription(
+        LaserScan, '/perception/guard_scan', guards.append, qos_profile_sensor_data)
     node.create_subscription(
         PointCloud2, '/perception/obstacles_cloud', observed.append, qos_profile_sensor_data)
     fields = [PointField(name=k, offset=4*i, datatype=PointField.FLOAT32, count=1)
@@ -455,13 +490,19 @@ def test_collision_scan_uses_point_tilt_without_world_odometry(
         assert points.shape == (copies * len(targets), 3)
         for target in targets:
             assert np.count_nonzero(np.linalg.norm(points - target, axis=1) < 1e-4) == copies
+        if waterline_profile:
+            assert guards and guards[-1].header == msg.header
+            assert np.isfinite(guards[-1].ranges).sum() == len(targets)
+        else:
+            assert not guards
         observed.clear()
+        guards.clear()
         malformed = point_cloud2.create_cloud(hdr, fields, samples)
         malformed.fields[-1].datatype = PointField.FLOAT64
         raw.publish(malformed)
         raw.publish(point_cloud2.create_cloud(hdr, fields, [[8., 2., 0., 0.2]] * 2))
         spin(0.4)
-        assert not observed
+        assert not observed and not guards
     finally:
         for child in (proc, bridge_proc):
             child.terminate()

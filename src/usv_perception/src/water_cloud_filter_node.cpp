@@ -11,9 +11,11 @@
 #include "sensor_msgs/msg/point_cloud2.hpp"
 #include "sensor_msgs/point_cloud2_iterator.hpp"
 #include "tf2/LinearMath/Transform.hpp"
+#include "tf2/utils.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2_ros/buffer.hpp"
 #include "tf2_ros/transform_listener.hpp"
+#include "usv_perception/guard_scan.hpp"
 #include "usv_perception/water_cloud_filter_backend.hpp"
 
 namespace usv_perception
@@ -108,6 +110,13 @@ public:
     cloud_pub_ = create_publisher<Cloud>("/perception/obstacles_cloud", rclcpp::SensorDataQoS());
     scan_pub_ = create_publisher<sensor_msgs::msg::LaserScan>(
       "/perception/scan", rclcpp::SensorDataQoS());
+    const double memory_s = declare_parameter("guard_memory_s", 0.0);
+    if (memory_s != 0.0) {
+      guard_.emplace(bins_, memory_s);
+      guard_scan_.ranges.reserve(bins_);
+      guard_pub_ = create_publisher<sensor_msgs::msg::LaserScan>(
+        "/perception/guard_scan", rclcpp::SensorDataQoS());
+    }
     cloud_sub_ = create_subscription<Cloud>(
       topic, rclcpp::SensorDataQoS().keep_last(2), [this](const Cloud & cloud) {process(cloud);});
   }
@@ -162,12 +171,12 @@ private:
     const Cloud & cloud, const std::array<size_t, 3> & offsets, bool swapped)
   {
     const rclcpp::Time stamp(cloud.header.stamp, get_clock()->get_clock_type());
-    if (compensate_tilt_) {
+    if (compensate_tilt_ || guard_) {
       const double age = (now() - stamp).seconds();
       if (!cloud.width || !cloud.height || age < -0.1 || age > 0.5) {
         throw std::runtime_error("Empty scan or invalid acquisition timestamp");
       }
-      readPointTimes(cloud, offsets, swapped);
+      if (compensate_tilt_) {readPointTimes(cloud, offsets, swapped);}
     }
     const bool timed = !point_times_.empty();
     double first = 0.0, last = 0.0;
@@ -188,7 +197,7 @@ private:
     transforms_.resize(steps + 1);
     transforms_.back() = levelTransform(
       source, stamp + rclcpp::Duration::from_seconds(last), tf_tolerance_);
-    if (compensate_tilt_ && (now() - stamp).seconds() > 0.5) {
+    if ((compensate_tilt_ || guard_) && (now() - stamp).seconds() > 0.5) {
       throw std::runtime_error("Scan expired while waiting for tilt");
     }
     for (size_t i = 0; i < steps; ++i) {
@@ -236,6 +245,22 @@ private:
       }
     }
     return reference * mount.getOrigin();
+  }
+
+  std::optional<GuardScan::Pose> guardPose(const rclcpp::Time & stamp, double timeout)
+  {
+    try {
+      const auto tf = tf_buffer_.lookupTransform(
+        "odom", "base_stabilized", stamp, rclcpp::Duration::from_seconds(timeout));
+      const auto & t = tf.transform.translation;
+      const double yaw = tf2::getYaw(tf.transform.rotation);
+      if (std::isfinite(t.x) && std::isfinite(t.y) && std::isfinite(yaw)) {
+        return GuardScan::Pose{t.x, t.y, yaw};
+      }
+    } catch (const tf2::TransformException &) {
+      // Keep the live collision channel available even without world odometry.
+    }
+    return std::nullopt;
   }
 
   void process(const Cloud & cloud)
@@ -293,8 +318,27 @@ private:
       }
     }
     scan_.header = output.header;
+    const rclcpp::Time stamp(cloud.header.stamp, get_clock()->get_clock_type());
+    if (guard_ && !guard_->accept(stamp.nanoseconds(), now().nanoseconds())) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "Ignoring out-of-order L1 scan");
+      return;
+    }
     cloud_pub_->publish(output);
     scan_pub_->publish(scan_);
+    if (guard_) {
+      // Only a newly accepted scan may update the monitor's source watchdog.
+      const auto pose = guardPose(stamp, std::min(0.03, tf_tolerance_));
+      if (pose) {
+        guard_->recoverPoses([this](int64_t ns) {
+            return guardPose(rclcpp::Time(ns, get_clock()->get_clock_type()), 0.0);
+          });
+      } else {
+        RCLCPP_WARN_THROTTLE(
+          get_logger(), *get_clock(), 2000, "Guard scan: odom unavailable, holding last projection");
+      }
+      guard_->merge(scan_, pose, guard_scan_);
+      guard_pub_->publish(guard_scan_);
+    }
   }
 
   tf2_ros::Buffer tf_buffer_;
@@ -304,6 +348,9 @@ private:
   std::vector<Point3> leveled_;
   std::vector<Point3> obstacles_;
   sensor_msgs::msg::LaserScan scan_;
+  std::optional<GuardScan> guard_;
+  sensor_msgs::msg::LaserScan guard_scan_;
+  rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr guard_pub_;
   size_t bins_{720};
   double tf_tolerance_{0.12};
   bool allow_latest_{false};

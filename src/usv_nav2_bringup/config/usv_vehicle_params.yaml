@@ -21,6 +21,10 @@ waterline:
   min_height_m: 0.05    # 水面以上最低保留高度，初始调试值，须用实船回波复核
   max_height_m: 4.00    # 水面以上最高保留高度
 
+# 仅实船。在采集时间上保留近期观测，供双代价地图及近距离防撞使用。
+obstacle_guard:
+  memory_s: 1.5         # 允许 0.2 至 3.0 秒，水试前的初值
+
 # usv_params.yaml -> vehicle，保留 2026-07-23 辨识与 2026-09-03 阶段 3 更新。
 # 负号采用 Fossen 导数约定。u/v 是纵荡/横荡速度 (m/s)，r 是艏摇角速度 (rad/s)。
 hydrodynamics:

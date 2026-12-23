@@ -14,5 +14,10 @@ hull_mask_node:
       -0.21, 0.10, -0.36, -0.31, -0.02, 0.23,
       # Repeated narrow clusters in multiple stationary scans, below the rails.
        0.085, 0.12, 0.37, 0.40, 0.00, 0.11,
-       0.03, 0.055, -0.37, -0.36, -0.01, 0.04
+       0.03, 0.055, -0.37, -0.36, -0.01, 0.04,
+      # Repeatable starboard rail hits with L1 raised to 0.97 m above hull bottom.
+      # Keep the space between brackets and the band at L1 height open.
+       0.03, 0.095, -0.378, -0.325, 0.14, 0.40,
+      -0.194, -0.125, -0.378, -0.307, 0.145, 0.38,
+      -0.135, 0.055, -0.34, -0.305, 0.42, 0.46
     ]

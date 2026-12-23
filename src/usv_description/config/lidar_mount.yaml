@@ -1,8 +1,9 @@
 # Unitree L1 mounting in base_link (forward, left, up). XYZ in m, fixed-axis RPY in rad.
-# 2026-12-23 survey and three-plane fit, capture 153949-520036.
+# 2026-12-23, 20:43. Tape XYZ, two walls, ceiling and gravity for RPY.
+# L1 centre 0.97 m above the hull bottom after raising the mount by 0.15 m.
 # Keep the boat datum fixed. LiDAR Z = boat_bottom_z + measured height above hull bottom.
-lidar_xyz: "-0.06000 -0.11000 -0.04667"
-lidar_rpy: "0.012347335297134 -0.017144316254166 2.326769854287062"
+lidar_xyz: "-0.06000 -0.12000 0.10333"
+lidar_rpy: "-0.019248052466322 -0.013846495117015 -2.333352797548093"
 boat_bottom_z: "-0.86667"
 # Factory transform from lidar_link to the internal IMU, independent of the hull mount.
 lidar_imu_in_lidar_xyz: "-0.007698 -0.014655 0.00667"

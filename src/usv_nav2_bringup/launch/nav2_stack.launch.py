@@ -105,13 +105,23 @@ def configure(context):
         if mppi_backend:
             mppi['backend'] = mppi_backend
 
+    if waterline_filtered:
+        from usv_navigation.waterline import (
+            configure_obstacle_layer, GUARD_SCAN_TOPIC, obstacle_memory_s,
+        )
+        memory_s = obstacle_memory_s(vehicle)
+        monitor = params['collision_monitor']['ros__parameters']
+        if (monitor['observation_sources'] != ['scan'] or monitor['scan']['type'] != 'scan'
+                or monitor['scan']['topic'] != '/perception/scan'):
+            raise ValueError('Waterline collision monitor requires /perception/scan as its source')
+        monitor['scan']['topic'] = GUARD_SCAN_TOPIC
+
     for costmap in ('local_costmap', 'global_costmap'):
         node_params = params[costmap][costmap]['ros__parameters']
         node_params['footprint'] = json.dumps(vehicle['footprint']['polygon'])
         node_params['use_sim_time'] = sim_time
         if waterline_filtered:
-            from usv_navigation.waterline import configure_obstacle_layer
-            configure_obstacle_layer(node_params['obstacle_layer'])
+            configure_obstacle_layer(node_params['obstacle_layer'], memory_s=memory_s)
         if not collision_monitor and 'obstacle_layer' in node_params:
             node_params['obstacle_layer']['enabled'] = False
     if enable_dynamic_tracker:

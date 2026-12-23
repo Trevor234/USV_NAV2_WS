@@ -14,6 +14,7 @@ from nav2_msgs.action import ComputePathToPose
 from nav2_msgs.msg import Costmap
 from nav_msgs.msg import OccupancyGrid
 import numpy as np
+import pytest
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, qos_profile_sensor_data, QoSProfile
@@ -23,8 +24,19 @@ from std_msgs.msg import Header
 from tf2_ros import TransformBroadcaster
 from usv_navigation.shore_config import enable_shore_layer, SHORE_TOPIC
 from usv_navigation.shore_map import grid_message
-from usv_navigation.waterline import configure_obstacle_layer
+from usv_navigation.waterline import configure_obstacle_layer, obstacle_memory_s
 import yaml
+
+
+def test_obstacle_memory_bounds():
+    for value in (0.2, 1, 3.0):
+        seconds = obstacle_memory_s({'obstacle_guard': {'memory_s': value}})
+        assert isinstance(seconds, float) and seconds == value
+    for value in (None, True, '1.5', math.nan, math.inf, -math.inf, 0.199, 3.001):
+        with pytest.raises(ValueError, match='obstacle_guard.memory_s'):
+            obstacle_memory_s({'obstacle_guard': {'memory_s': value}})
+    with pytest.raises(ValueError, match='obstacle_guard.memory_s'):
+        obstacle_memory_s({})
 
 
 def test_shore_survives_clearing_and_rolling_window(tmp_path, monkeypatch):
@@ -34,14 +46,19 @@ def test_shore_survives_clearing_and_rolling_window(tmp_path, monkeypatch):
     params = yaml.safe_load((bringup / 'config/nav2_params_base.yaml').read_text())
     merge(params, yaml.safe_load((bringup / 'config/nav2_params_real_safe.yaml').read_text()))
     grid = params['global_costmap']['global_costmap']['ros__parameters']
-    configure_obstacle_layer(grid['obstacle_layer'])
+    # Keep a fixed test interval even if the operator tunes the real boat.
+    memory_s = 1.5
+    configure_obstacle_layer(grid['obstacle_layer'], memory_s=memory_s)
     enable_shore_layer(params)
     assert grid['plugins'] == ['shore_layer', 'obstacle_layer', 'inflation_layer']
     assert 'shore_layer' not in params['local_costmap']['local_costmap']['ros__parameters']['plugins']
     assert grid['obstacle_layer']['scan']['clearing']
+    assert grid['obstacle_layer']['scan']['observation_persistence'] == 0.0
     assert not grid['obstacle_layer']['cloud']['clearing']
+    assert grid['obstacle_layer']['cloud']['observation_persistence'] == memory_s
     # Inspect every update on costmap_raw without reconstructing incremental patches.
     grid['always_send_full_costmap'] = True
+    grid['publish_frequency'] = grid['update_frequency']
     config = tmp_path / 'shore.yaml'
     config.write_text(yaml.safe_dump(params))
     binary = Path(get_package_prefix('nav2_planner')) / 'lib/nav2_planner/planner_server'
@@ -90,8 +107,13 @@ def test_shore_survives_clearing_and_rolling_window(tmp_path, monkeypatch):
         tf.sendTransform([pose, level])
         rays.header = Header(frame_id='base_stabilized', stamp=stamp)
         rays.ranges[bins // 2] = hit_x
+        points = [(hit_x, 0., 0.5)]
+        # Lose the side return entirely as the forward ray sees past the first obstacle.
+        rays.ranges[bins // 4] = 6. if hit_x == 6. else math.inf
+        if hit_x == 6.:
+            points.append((0., -6., 0.5))
         scan.publish(rays)
-        live.publish(create_cloud_xyz32(rays.header, [(hit_x, 0., 0.5)]))
+        live.publish(create_cloud_xyz32(rays.header, points))
 
     node.create_timer(0.05, sensors)
 
@@ -122,13 +144,20 @@ def test_shore_survives_clearing_and_rolling_window(tmp_path, monkeypatch):
             change = state.call_async(ChangeState.Request(transition=Transition(id=step)))
             wait(change.done, 20.)
             assert change.result().success, log.read_text()[-2500:]
-        wait(lambda: cost(6.) == 254 and cost(34., 11.) == 254)
+        wait(lambda: cost(6.) == cost(0., -6.) == cost(34., 11.) == 254)
         assert grids[-1].header.frame_id == 'map'
+        # A no-return ray must not create a lethal cell at the virtual scan limit.
+        assert cost(0., rays.range_max) in (0, 255)
         assert cost(38., 11.) == 255
         assert cost(12.) == 254
-        # A ray now clears the former live hit and crosses the whole barrier.
+        # Fresh longer and no-return rays must not erase either recent hit.
         hit_x = 28.
-        wait(lambda: cost(28.) == 254 and cost(6.) == 0)
+        lost_at = time.monotonic()
+        wait(lambda: cost(28.) == 254 and time.monotonic() - lost_at >= 0.5)
+        assert cost(6.) == cost(0., -6.) == 254
+        # With both rays still arriving, only the static shore should survive expiry.
+        wait(lambda: cost(28.) == 254 and cost(6.) == cost(0., -6.) == 0, memory_s + 2.)
+        assert time.monotonic() - lost_at >= memory_s - 0.2
         assert cost(12.) == 254
 
         wait(planner.server_is_ready)

@@ -83,6 +83,8 @@ def configure(context):
     direct_thrust = mode == 'mavros_rc_thrust' and input_mode == 'mppi_thrust'
     if direct_thrust and controller != 'FollowPath':
         raise ValueError('mppi_thrust requires controller_id:=FollowPath')
+    if direct_thrust and arg('enable_lidar') == 'true':
+        print('[警告] MPPI 直推模式绕过 /cmd_vel，碰撞监控无法直接限制推进器。', flush=True)
     profile = load(params_file) or {}
     base_nav2 = load(config / 'nav2_params_base.yaml')
     smoother = dict(base_nav2['velocity_smoother']['ros__parameters'])
@@ -236,6 +238,7 @@ def configure(context):
     ]
     masked_topic = None
     if arg('enable_lidar') == 'true':
+        from usv_navigation.waterline import obstacle_memory_s
         lidar_params_file = arg('lidar_params_file')
         if arg('lidar_source') == 'unitree_l1':
             driver_overrides = {
@@ -273,6 +276,7 @@ def configure(context):
             name='water_cloud_filter_node', output='screen',
             parameters=[lidar_params_file, {
                 'backend': arg('perception_backend'), 'z_min': low_z, 'z_max': high_z,
+                'guard_memory_s': obstacle_memory_s(vehicle),
                 **({'input_topic': masked_topic} if masked_topic else {}),
             }],
         ))

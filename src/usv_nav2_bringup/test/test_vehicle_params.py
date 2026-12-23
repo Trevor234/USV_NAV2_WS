@@ -26,6 +26,7 @@ EXPECTED = {
         "height_above_bottom_m": 0.10, "calibrated": False,
         "min_height_m": 0.05, "max_height_m": 4.0,
     },
+    "obstacle_guard": {"memory_s": 1.5},
     "hydrodynamics": {
         "Xu_dot": -2.0, "Yv_dot": -8.0, "Yr_dot": 0.0,
         "Nv_dot": -0.363545, "Nr_dot": -3.41,

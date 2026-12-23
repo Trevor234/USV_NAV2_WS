@@ -144,6 +144,8 @@ def test_nav2_stack_composes_shore_and_zero_stvl_forecast_layers(waterline):
     # PyYAML reads aliases, but rcl fails before launching any Nav2 server.
     assert not any(isinstance(token, yaml.tokens.AliasToken) for token in yaml.scan(source))
     params = yaml.safe_load(source)
+    expected_scan = '/perception/guard_scan' if waterline == 'true' else '/perception/scan'
+    assert params['collision_monitor']['ros__parameters']['scan']['topic'] == expected_scan
     global_cm = params['global_costmap']['global_costmap']['ros__parameters']
     local_cm = params['local_costmap']['local_costmap']['ros__parameters']
     for costmap in (global_cm, local_cm):

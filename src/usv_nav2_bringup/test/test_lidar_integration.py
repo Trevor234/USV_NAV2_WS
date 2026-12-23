@@ -20,7 +20,9 @@ DRIVER = ('usv_perception', 'unitree_lidar_node')
 HULL_MASK = ('usv_perception', 'hull_mask_node')
 MASKED_TOPIC = '/lidar/points_masked'
 FILTER = ('usv_perception', 'water_cloud_filter_node')
-DEFAULT_Z = {'z_min': pytest.approx(-0.71667), 'z_max': pytest.approx(3.23333)}
+DEFAULT_WATER = {
+    'z_min': pytest.approx(-0.71667), 'z_max': pytest.approx(3.23333), 'guard_memory_s': 1.5,
+}
 COLLISION_MONITOR = ('nav2_collision_monitor', 'collision_monitor')
 STATE_PUBLISHER = ('robot_state_publisher', 'robot_state_publisher')
 
@@ -122,7 +124,7 @@ def test_real_lidar_nodes(bringup_share, inspect_launch, arguments, expected):
     if FILTER in expected:
         source = {'input_topic': MASKED_TOPIC} if HULL_MASK in expected else {}
         assert node_overrides(nodes[FILTER], FILTER[1]) == (
-            default_file, {'backend': 'auto', **DEFAULT_Z, **source})
+            default_file, {'backend': 'auto', **DEFAULT_WATER, **source})
         assert configs['waterline_filtered'] == 'true'
 
 
@@ -137,7 +139,7 @@ def test_real_lidar_parameter_overrides(bringup_share, inspect_launch, tmp_path)
     assert node_overrides(nodes[DRIVER], DRIVER[1]) == (
         params_file, {'transport': 'udp', 'initialize_working_mode': False, 'port': '123'})
     assert node_overrides(nodes[FILTER], FILTER[1]) == (
-        params_file, {'backend': 'cpu', 'input_topic': MASKED_TOPIC, **DEFAULT_Z})
+        params_file, {'backend': 'cpu', 'input_topic': MASKED_TOPIC, **DEFAULT_WATER})
 
 
 @pytest.mark.parametrize(('source', 'topic'), [

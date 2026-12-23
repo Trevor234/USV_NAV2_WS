@@ -26,7 +26,8 @@ unitree_lidar_node:
 water_cloud_filter_node:
   ros__parameters:
     input_topic: "/lidar/points"
-    min_range: 0.35
+    # L1 centre to starboard edge is 0.19 m. Use with the measured rail masks.
+    min_range: 0.20
     max_range: 30.0
     hull_min_x: -0.605
     hull_max_x: 0.605
