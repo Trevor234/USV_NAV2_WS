@@ -34,7 +34,7 @@ def _require_pipeline():
         'nav2_planner': 'planner_server',
         'nav2_collision_monitor': 'collision_monitor',
         'nav2_lifecycle_manager': 'lifecycle_manager',
-        'usv_nav2_bringup': 'stamped_velocity_smoother',
+        'usv_fcu_bridge': 'stamped_velocity_smoother',
         'usv_navigation': 'rolling_mppi',
     }
     try:

@@ -1,0 +1,14 @@
+# Large-lake Nav2 parameter overlay inheriting lake_trials.yaml.
+# Only widens planner/smoother turning radii (3.8 m / 5.0 m, ratio 1.32 <= 1.35)
+# for smoother 1.8-2.0 m/s open-water turns.
+_extends: lake_trials.yaml
+
+planner_server:
+  ros__parameters:
+    HybridAStar:
+      minimum_turning_radius: 3.8
+
+smoother_server:
+  ros__parameters:
+    ConstrainedSmoother:
+      minimum_turning_radius: 5.0

@@ -42,7 +42,7 @@ def _build_rtcm3(msg_type: int, payload_len: int) -> bytes:
 
 
 def test_ntrip_template_has_no_secrets_and_valid_defaults(bringup_share):
-    cfg = load_yaml(bringup_share / 'config/ntrip_params.yaml.example')
+    cfg = load_yaml(bringup_share / 'config/hardware/ntrip_params.yaml.example')
     params = cfg['ntrip_rtcm_node']['ros__parameters']
     assert params['host'] == 'caster.example.invalid'
     assert params['mountpoint'] == '<NTRIP_MOUNTPOINT>'

@@ -372,7 +372,7 @@ class Run:
         ]
         self.thrust_pub = node.create_publisher(Vector3Stamped, '/usv/mppi_thrust', 1)
         launch_args = [
-            'ros2', 'launch', 'usv_nav2_bringup', 'sitl_nav2.launch.py',
+            'ros2', 'launch', 'usv_sim_bringup', 'sitl_nav2.launch.py',
             f'fcu_url:=tcp://127.0.0.1:{self.rover.port}',
             f'ws_port:={ws_port}',
             f'params_file:={profile}', f'vehicle_params:={vehicle_file}',
@@ -848,8 +848,9 @@ def write_report(path, results, logs, started, domain):
 
 def main():
     config = Path(get_package_share_directory('usv_nav2_bringup')) / 'config'
+    sim_config = Path(get_package_share_directory('usv_sim_bringup')) / 'config'
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--profile', type=Path, default=config / 'nav2_params_sim_fast.yaml')
+    parser.add_argument('--profile', type=Path, default=sim_config / 'sim_fast.yaml')
     parser.add_argument('--vehicle-params', type=Path, default=config / 'usv_vehicle_params.yaml')
     parser.add_argument('--log-dir', type=Path, default=Path('log/m3_sitl'))
     parser.add_argument('--report', type=Path, help='Write the Markdown report here')

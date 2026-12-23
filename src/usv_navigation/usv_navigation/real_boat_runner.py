@@ -147,7 +147,7 @@ def build_commands(root, args):
     commands = {
         'mavros': [
             'ros2', 'run', 'mavros', 'mavros_node', '--ros-args',
-            '--params-file', str(bringup_cfg / 'mavros_orin.yaml'),
+            '--params-file', str(bringup_cfg / 'hardware/mavros_orin.yaml'),
             '-p', f'fcu_url:={args.fcu_port}:{args.baud}',
             '-p', f'gcs_url:={args.gcs_url or ""}',
         ],
@@ -227,7 +227,7 @@ def preflight(root, args, hardware=True):
         ('usv_cloud_filter', 'obstacle_filter'),
         ('usv_fcu_bridge', 'fcu_bridge_node'),
         ('usv_navigation', 'rolling_mppi'),
-        ('usv_nav2_bringup', 'stamped_velocity_smoother'),
+        ('usv_fcu_bridge', 'stamped_velocity_smoother'),
         ('nav2_collision_monitor', 'collision_monitor'),
     ]
     if args.goal_source == 'json':

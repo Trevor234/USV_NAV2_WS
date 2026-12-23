@@ -35,7 +35,7 @@ ros2 launch usv_nav2_bringup real_usv.launch.py \
 
 - 可选雷达：追加 `enable_lidar:=true`（默认为关闭，无雷达可跑）。
 - 录包使用 `rosbag_profile:=full`（默认 `mcap` + `zstd_fast`），默认目录 `~/usv_nav2_bags`；可用 `rosbag_dir:=...`、`rosbag_prefix:=lake_<ROUTE_ID>` 按航次命名。
-- **NTRIP 凭据**：仅通过部署环境变量或外部私有文件提供，严禁写入仓库/配置文件。参考 `config/ntrip_params.yaml.example` 模板在部署环境生成私有配置。
+- **NTRIP 凭据**：仅通过部署环境变量或外部私有文件提供，严禁写入仓库/配置文件。参考 `config/hardware/ntrip_params.yaml.example` 模板在部署环境生成私有配置。
 
 ## 3. 15 条航线表与任务下发
 
@@ -97,7 +97,7 @@ python3 scripts/gcs_ws_mission.py --url ws://<ORIN_IP>:8765/ws/mission --command
 ## 5. 试后 MCAP 归档与误差评估
 
 1. **录包归档**：确认 `~/usv_nav2_bags` 下对应 `lake_<ROUTE_ID>` 的 MCAP 文件完整（默认 `full` 配置、`mcap` + `zstd_fast`），记录起止 UTC、文件大小与 SHA256，至少双副本异地保存。
-2. **评估输入**：将录包中的位姿/轨迹与对应 `missions/lake_trials/reference_enu/*_ref01m.csv`（0.1 m 步进，含 `in_score_window` 标志）按时间戳对齐；只对 `in_score_window==1` 评分窗统计。
+2. **评估输入**：将录包中的位姿/轨迹与对应 `docs/lake_trials/source_assets/reference_enu/*_ref01m.csv`（0.1 m 步进，含 `in_score_window` 标志）按时间戳对齐；只对 `in_score_window==1` 评分窗统计。
 3. **评估要点**：
    - 横向误差 CTE：统一在 `map` ENU 下计算艇位到参考轨迹的垂距，报告均值、RMSE、最大/分位数。
    - 航向误差：比较艇体航向与参考轨迹切线航向，注意 `base_link` FLU 与 ENU 约定；剔除静止/保持段与异常跳变。

@@ -36,7 +36,7 @@ def test_one_controller_one_task_source(source):
     assert 'fcu_bridge_node' in commands['control']
     assert 'use_mppi:=true' in sensors
     assert 'mavros_node' in commands['mavros']
-    assert str(ROOT / 'src/usv_nav2_bringup/config/mavros_orin.yaml') in commands['mavros']
+    assert str(ROOT / 'src/usv_nav2_bringup/config/hardware/mavros_orin.yaml') in commands['mavros']
     assert 'rosbag_profile:=light' in commands['recorder']
     assert f'rosbag_node_name:={recorder_name()}' in commands['recorder']
 
@@ -45,7 +45,7 @@ def test_default_routes_local_goals_to_mppi_and_one_guided_bridge():
     commands = build_commands(ROOT, parse_args([]))
     assert set(commands) == {'mavros', 'sensors_navigation', 'control', 'rviz'}
     assert 'mavros_node' in commands['mavros']
-    assert str(ROOT / 'src/usv_nav2_bringup/config/mavros_orin.yaml') in commands['mavros']
+    assert str(ROOT / 'src/usv_nav2_bringup/config/hardware/mavros_orin.yaml') in commands['mavros']
     assert 'mission_download_enabled:=false' in commands['sensors_navigation']
     assert 'use_mppi:=true' in commands['sensors_navigation']
     assert 'output_mode:=mavros_guided_vel' in commands['control']

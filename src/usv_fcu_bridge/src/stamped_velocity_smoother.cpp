@@ -1,6 +1,9 @@
+#include "usv_fcu_bridge/velocity_smoother_gate.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -9,7 +12,7 @@
 #include "nav2_velocity_smoother/velocity_smoother.hpp"
 #include "std_msgs/msg/header.hpp"
 
-namespace usv_nav2_bringup
+namespace usv_fcu_bridge
 {
 class StampedVelocitySmoother final : public nav2_velocity_smoother::VelocitySmoother
 {
@@ -47,6 +50,7 @@ private:
         default_max_decel_vx_ = max_decels_[0];
       }
       has_reverse_permit_ = false;
+      configureGate();
       if (allow_speed_limit_override_) {
         speed_limit_sub_ = create_subscription<nav2_msgs::msg::SpeedLimit>(
           speed_limit_topic_, rclcpp::QoS(10),
@@ -106,20 +110,29 @@ private:
     return VelocitySmoother::on_deactivate(state);
   }
 
+  void configureGate()
+  {
+    VelocitySmootherGateConfig config;
+    config.default_max_vx = default_max_vx_;
+    config.default_min_vx = default_min_vx_;
+    config.default_max_accel_vx = default_max_accel_vx_;
+    config.default_max_decel_vx = default_max_decel_vx_;
+    config.max_override_vx = max_override_vx_;
+    config.hold_reverse_enabled = hold_reverse_enabled_;
+    config.hold_reverse_min_vx = hold_reverse_min_vx_;
+    config.hold_reverse_max_accel = hold_reverse_max_accel_;
+    config.hold_reverse_max_decel = hold_reverse_max_decel_;
+    config.hold_reverse_permit_timeout_s = hold_reverse_permit_timeout_s_;
+    gate_.configure(config);
+  }
+
   void onSpeedLimit(const nav2_msgs::msg::SpeedLimit & msg)
   {
-    if (max_velocities_.empty() || !std::isfinite(msg.speed_limit) || msg.speed_limit < 0.0) {
+    if (max_velocities_.empty()) {
       return;
     }
-    if (msg.speed_limit == 0.0) {
-      max_velocities_[0] = default_max_vx_;
-      return;
-    }
-    const double ceiling = std::max(default_max_vx_, max_override_vx_);
-    const double requested = msg.percentage ?
-      (msg.speed_limit * default_max_vx_ / 100.0) : msg.speed_limit;
-    const double lower = std::max(0.0, default_min_vx_);
-    max_velocities_[0] = std::clamp(requested, lower, ceiling);
+    max_velocities_[0] = gate_.computeSpeedLimitVx(
+      msg.speed_limit, msg.percentage, max_velocities_[0]);
   }
 
   void updateHoldReverseGate()
@@ -127,33 +140,18 @@ private:
     if (min_velocities_.empty() || max_accels_.empty() || max_decels_.empty()) {
       return;
     }
-    bool permit_fresh = false;
-    if (hold_reverse_enabled_ && has_reverse_permit_ && hold_reverse_min_vx_ < 0.0) {
-      const double age_s = (now() - last_reverse_permit_time_).seconds();
-      permit_fresh = std::isfinite(age_s) && age_s >= 0.0 && age_s < hold_reverse_permit_timeout_s_;
-    }
-    if (permit_fresh) {
-      min_velocities_[0] = std::min(default_min_vx_, hold_reverse_min_vx_);
-      const bool reversing_motion =
-        (command_ && command_->twist.linear.x < -1e-4) ||
-        last_cmd_.twist.linear.x < -1e-4;
-      if (reversing_motion && hold_reverse_max_accel_ > 0.0 && hold_reverse_max_decel_ < 0.0) {
-        max_accels_[0] = hold_reverse_max_accel_;
-        max_decels_[0] = hold_reverse_max_decel_;
-      } else {
-        max_accels_[0] = default_max_accel_vx_;
-        max_decels_[0] = default_max_decel_vx_;
-      }
-    } else {
-      min_velocities_[0] = default_min_vx_;
-      max_accels_[0] = default_max_accel_vx_;
-      max_decels_[0] = default_max_decel_vx_;
-      // Immediately zero any trailing negative velocity on permit revocation so smoother
-      // does not coast negative commands into fcu_bridge after permit expiry.
-      if (last_cmd_.twist.linear.x < default_min_vx_) {
-        last_cmd_.twist.linear.x = default_min_vx_;
-      }
-    }
+    const double age_s = has_reverse_permit_ ?
+      (now() - last_reverse_permit_time_).seconds() :
+      std::numeric_limits<double>::infinity();
+    const bool reversing_motion =
+      (command_ && command_->twist.linear.x < -1e-4) ||
+      last_cmd_.twist.linear.x < -1e-4;
+    const HoldReverseLimits limits = gate_.evaluateHoldReverse(
+      has_reverse_permit_, age_s, reversing_motion, last_cmd_.twist.linear.x);
+    min_velocities_[0] = limits.min_vx;
+    max_accels_[0] = limits.max_accel_vx;
+    max_decels_[0] = limits.max_decel_vx;
+    last_cmd_.twist.linear.x = limits.clamped_last_cmd_vx;
   }
 
   void installTimer()
@@ -195,18 +193,19 @@ private:
   double default_min_vx_{0.0};
   double default_max_accel_vx_{0.45};
   double default_max_decel_vx_{-0.55};
+  VelocitySmootherGate gate_;
   bool has_reverse_permit_{false};
   rclcpp::Time last_reverse_permit_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Subscription<nav2_msgs::msg::SpeedLimit>::SharedPtr speed_limit_sub_;
   rclcpp::Subscription<std_msgs::msg::Header>::SharedPtr reverse_permit_sub_;
   rclcpp::node_interfaces::PostSetParametersCallbackHandle::SharedPtr frequency_callback_;
 };
-}  // namespace usv_nav2_bringup
+}  // namespace usv_fcu_bridge
 
 int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
-  const auto smoother = std::make_shared<usv_nav2_bringup::StampedVelocitySmoother>();
+  const auto smoother = std::make_shared<usv_fcu_bridge::StampedVelocitySmoother>();
   rclcpp::spin(smoother->get_node_base_interface());
   rclcpp::shutdown();
   return 0;

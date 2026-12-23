@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Generate sparse Nav2 JSON v1 missions from the lake-trial route assets.
 
-Inputs (all under src/usv_nav2_bringup/missions/lake_trials/):
-  - routes_manifest.json (15 routes with 0.1 m reference_enu CSV files)
-  - reference_enu/*_ref01m.csv
-  - fences/{大湖围栏.plan,小湖围栏.plan}
+Inputs:
+  - docs/lake_trials/source_assets/routes_manifest.json
+    (15 routes with 0.1 m reference_enu CSV files)
+  - docs/lake_trials/source_assets/reference_enu/*_ref01m.csv
+  - src/usv_nav2_bringup/missions/lake_trials/fences/
+    {大湖围栏.plan,小湖围栏.plan}
 
 Outputs:
   - json/<ROUTE_ID>.json (mission schema v1)
@@ -34,7 +36,8 @@ MAX_WAYPOINTS = 200
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 BASE_DIR = REPO_ROOT / "src" / "usv_nav2_bringup" / "missions" / "lake_trials"
-MANIFEST_PATH = BASE_DIR / "routes_manifest.json"
+SOURCE_DIR = REPO_ROOT / "docs" / "lake_trials" / "source_assets"
+MANIFEST_PATH = SOURCE_DIR / "routes_manifest.json"
 FENCE_FILES = {
     "大湖": BASE_DIR / "fences" / "大湖围栏.plan",
     "小湖": BASE_DIR / "fences" / "小湖围栏.plan",
@@ -310,7 +313,7 @@ def main():
         if lake not in fences or lake not in lake_home:
             raise RuntimeError(f"unknown lake for route {route_id}: {lake}")
 
-        csv_path = BASE_DIR / route["ref_csv"]
+        csv_path = SOURCE_DIR / route["ref_csv"]
         rows = load_reference_csv(csv_path)
         mandatory, transitions, indices = select_waypoint_indices(
             rows, route["score_s_range_m"]

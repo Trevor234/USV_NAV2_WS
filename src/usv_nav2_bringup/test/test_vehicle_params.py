@@ -297,7 +297,7 @@ def test_rc_pwm_contract(params):
 
 
 def test_stamped_cmd_vel_on_each_nav2_node(params):
-    with (CONFIG_DIR / "nav2_velocity_contract.yaml").open(encoding="utf-8") as stream:
+    with (CONFIG_DIR / "nav2/velocity_contract.yaml").open(encoding="utf-8") as stream:
         profile = yaml.load(stream, Loader=UniqueKeyLoader)
     nodes = (
         "controller_server", "behavior_server", "velocity_smoother",
@@ -357,14 +357,14 @@ def test_mission_params_and_nav2_extensions_respect_safety_contracts(params):
     assert mission["battery_full_v"] == 29.0
     assert params["safety"]["critical_battery_v"] < params["safety"]["low_battery_v"] < mission["battery_full_v"]
 
-    with (CONFIG_DIR / "mavros_orin.yaml").open(encoding="utf-8") as stream:
+    with (CONFIG_DIR / "hardware/mavros_orin.yaml").open(encoding="utf-8") as stream:
         mavros_cfg = yaml.load(stream, Loader=UniqueKeyLoader)
     assert "gcs_url" not in mavros_cfg["/mavros_node"]["ros__parameters"]
     real_launch = (PACKAGE_DIR / "launch" / "real_orin.launch.py").read_text(encoding="utf-8")
     assert "DeclareLaunchArgument('gcs_url'" not in real_launch
     assert "'gcs_url': ''" in real_launch
 
-    with (CONFIG_DIR / "nav2_params_base.yaml").open(encoding="utf-8") as stream:
+    with (CONFIG_DIR / "nav2/base.yaml").open(encoding="utf-8") as stream:
         nav2 = yaml.load(stream, Loader=UniqueKeyLoader)
     ctrl = nav2["controller_server"]["ros__parameters"]
     assert ctrl["speed_limit_topic"] == "speed_limit"

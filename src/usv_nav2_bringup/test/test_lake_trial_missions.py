@@ -12,6 +12,8 @@ from launch.actions import DeclareLaunchArgument
 import pytest
 import yaml
 
+from usv_nav2_bringup.param_builder import load_nav2_overlay
+
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
 MISSIONS_DIR = PACKAGE_DIR / "missions" / "lake_trials"
@@ -122,7 +124,7 @@ def test_lake_trial_mission_matches_lake_contract(route_id):
 
 
 def test_nav2_params_lake_trials_overlay():
-    with (PACKAGE_DIR / "config" / "nav2_params_lake_trials.yaml").open(
+    with (PACKAGE_DIR / "config" / "nav2" / "profiles" / "lake_trials.yaml").open(
         encoding="utf-8"
     ) as stream:
         params = yaml.load(stream, Loader=UniqueKeyLoader)
@@ -196,14 +198,21 @@ def test_real_usv_launch_declares_trial_profile_and_params_file():
 
 
 def test_nav2_params_large_lake_matches_lake_trials_except_turning_radii():
-    with (PACKAGE_DIR / "config" / "nav2_params_lake_trials.yaml").open(
-        encoding="utf-8"
-    ) as stream:
-        lake = yaml.load(stream, Loader=UniqueKeyLoader)
-    with (PACKAGE_DIR / "config" / "nav2_params_large_lake.yaml").open(
-        encoding="utf-8"
-    ) as stream:
-        large = yaml.load(stream, Loader=UniqueKeyLoader)
+    lake_path = PACKAGE_DIR / "config" / "nav2" / "profiles" / "lake_trials.yaml"
+    large_path = PACKAGE_DIR / "config" / "nav2" / "profiles" / "large_lake.yaml"
+    with large_path.open(encoding="utf-8") as stream:
+        raw_large = yaml.load(stream, Loader=UniqueKeyLoader)
+    assert raw_large == {
+        "_extends": "lake_trials.yaml",
+        "planner_server": {
+            "ros__parameters": {"HybridAStar": {"minimum_turning_radius": 3.8}},
+        },
+        "smoother_server": {
+            "ros__parameters": {"ConstrainedSmoother": {"minimum_turning_radius": 5.0}},
+        },
+    }
+    lake = load_nav2_overlay(lake_path)
+    large = load_nav2_overlay(large_path)
 
     plan_r = large["planner_server"]["ros__parameters"]["HybridAStar"]["minimum_turning_radius"]
     smooth_r = large["smoother_server"]["ros__parameters"]["ConstrainedSmoother"][
@@ -226,7 +235,11 @@ def test_nav2_params_large_lake_matches_lake_trials_except_turning_radii():
 
 @pytest.mark.parametrize(
     "overlay_name",
-    ["nav2_params_real_safe.yaml", "nav2_params_lake_trials.yaml", "nav2_params_large_lake.yaml"],
+    [
+        "nav2/profiles/real_safe.yaml",
+        "nav2/profiles/lake_trials.yaml",
+        "nav2/profiles/large_lake.yaml",
+    ],
 )
 def test_merged_nav2_profiles_enforce_inner_tight_outer_loose_limits(overlay_name):
     def merge_dicts(base, overlay):
@@ -236,10 +249,9 @@ def test_merged_nav2_profiles_enforce_inner_tight_outer_loose_limits(overlay_nam
             else:
                 base[key] = value
 
-    with (PACKAGE_DIR / "config" / "nav2_params_base.yaml").open(encoding="utf-8") as stream:
+    with (PACKAGE_DIR / "config" / "nav2" / "base.yaml").open(encoding="utf-8") as stream:
         params = yaml.load(stream, Loader=UniqueKeyLoader)
-    with (PACKAGE_DIR / "config" / overlay_name).open(encoding="utf-8") as stream:
-        overlay = yaml.load(stream, Loader=UniqueKeyLoader)
+    overlay = load_nav2_overlay(PACKAGE_DIR / "config" / overlay_name)
     with (PACKAGE_DIR / "config" / "usv_vehicle_params.yaml").open(encoding="utf-8") as stream:
         vehicle = yaml.load(stream, Loader=UniqueKeyLoader)
 
@@ -295,7 +307,7 @@ def test_nav_to_pose_bt_has_goal_consistency_and_three_tier_smoother_fallback():
 
 
 def test_collision_monitor_velocity_polygons_and_hold_reverse_contracts():
-    with (PACKAGE_DIR / "config" / "nav2_params_base.yaml").open(encoding="utf-8") as stream:
+    with (PACKAGE_DIR / "config" / "nav2" / "base.yaml").open(encoding="utf-8") as stream:
         base = yaml.load(stream, Loader=UniqueKeyLoader)
     with (PACKAGE_DIR / "config" / "usv_vehicle_params.yaml").open(encoding="utf-8") as stream:
         vehicle = yaml.load(stream, Loader=UniqueKeyLoader)

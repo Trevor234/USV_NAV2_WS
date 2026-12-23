@@ -18,10 +18,10 @@ def mppi_parameters(nav, filter_file, config=None):
         config = Path(config)
     local = read_yaml(nav)
     mask = read_yaml(filter_file)['obstacle_filter']['ros__parameters']
-    peer = read_yaml(config / 'nav2_params_base.yaml')
-    limits = read_yaml(config / 'nav2_params_real_safe.yaml')
+    peer = read_yaml(config / 'nav2/base.yaml')
+    limits = read_yaml(config / 'nav2/profiles/real_safe.yaml')
     motion = read_yaml(config / 'usv_vehicle_params.yaml')['kinematic_limits']
-    water = read_yaml(config / 'lidar_unitree_l1.yaml')['water_cloud_filter_node']['ros__parameters']
+    water = read_yaml(config / 'hardware/lidar_unitree_l1.yaml')['water_cloud_filter_node']['ros__parameters']
     for axis in 'xy':
         for side in ('min', 'max'):
             water[f'hull_{side}_{axis}'] = mask[f'self_{axis}_{side}']

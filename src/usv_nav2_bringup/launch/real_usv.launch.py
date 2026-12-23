@@ -7,7 +7,7 @@ Hardware profile (Jetson Orin Nano Super, Ubuntu 24.04, ROS 2 Jazzy, Nav2 1.3.14
 - LiDAR (optional): Unitree L1 on /dev/ttyUSB0 (CP2104, 2 Mbps), disabled by default for
   no-LiDAR bench/water trials; pass enable_lidar:=true to enable Unitree L1 + water filter +
   Nav2 collision_monitor.
-- Visualization (optional): pass enable_rviz:=true to open RViz2 with config/real_usv.rviz.
+- Visualization (optional): pass enable_rviz:=true to open RViz2 with config/rviz/real_usv.rviz.
 - RTK NTRIP (optional): pass enable_ntrip:=true (with USV_NTRIP_* env vars or ntrip_params_file:=...)
   to inject RTCM3 corrections into the FCU via /mavros/gps_rtk/send_rtcm.
 - Recording (optional): pass enable_rosbag:=true to record to ~/usv_nav2_bags by default.
@@ -23,34 +23,20 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 
+from usv_nav2_bringup import rosbag_args
+
 
 def generate_launch_description():
     share = Path(get_package_share_directory('usv_nav2_bringup'))
     real_orin_launch = share / 'launch' / 'real_orin.launch.py'
-    default_rviz_config = share / 'config' / 'real_usv.rviz'
-    real_safe_params = share / 'config' / 'nav2_params_real_safe.yaml'
-    lake_trials_params = share / 'config' / 'nav2_params_lake_trials.yaml'
-    large_lake_params = share / 'config' / 'nav2_params_large_lake.yaml'
-    rosbag_arguments = [
-        DeclareLaunchArgument('enable_rosbag', default_value='false', choices=['false', 'true']),
-        DeclareLaunchArgument('rosbag_dir', default_value=''),
-        DeclareLaunchArgument('rosbag_prefix', default_value='real_usv'),
-        DeclareLaunchArgument('rosbag_name', default_value=''),
-        DeclareLaunchArgument('rosbag_profile', default_value='full', choices=['full', 'light', 'all']),
-        DeclareLaunchArgument('rosbag_storage', default_value='', choices=['', 'mcap', 'sqlite3'],
-                              description='Empty uses rosbag_record.yaml (shipped default mcap)'),
-        DeclareLaunchArgument('rosbag_preset', default_value='',
-                              choices=['', 'zstd_fast', 'fastwrite', 'zstd_small', 'none'],
-                              description='Empty uses rosbag_record.yaml (shipped default zstd_fast)'),
-        DeclareLaunchArgument('rosbag_max_size_mb', default_value='',
-                              description='Empty uses rosbag_record.yaml (shipped default 1024 MiB)'),
-        DeclareLaunchArgument('rosbag_max_duration_s', default_value='',
-                              description='Empty uses rosbag_record.yaml (shipped default 300 s)'),
-        DeclareLaunchArgument('rosbag_min_free_gb', default_value='',
-                              description='Empty uses rosbag_record.yaml (shipped default 2.0 GiB)'),
-        DeclareLaunchArgument('rosbag_start_paused', default_value='false', choices=['false', 'true']),
-        DeclareLaunchArgument('rosbag_config_file', default_value=str(share / 'config/rosbag_record.yaml')),
-    ]
+    default_rviz_config = share / 'config' / 'rviz' / 'real_usv.rviz'
+    real_safe_params = share / 'config' / 'nav2' / 'profiles' / 'real_safe.yaml'
+    lake_trials_params = share / 'config' / 'nav2' / 'profiles' / 'lake_trials.yaml'
+    large_lake_params = share / 'config' / 'nav2' / 'profiles' / 'large_lake.yaml'
+    rosbag_arguments = rosbag_args.declare_rosbag_arguments(
+        str(share / 'config/rosbag_record.yaml'),
+        'real_usv',
+    )
 
     return LaunchDescription([
         # FCU & propulsion output mode
@@ -254,7 +240,7 @@ def generate_launch_description():
                 'enable_ntrip': LaunchConfiguration('enable_ntrip'),
                 'ntrip_params_file': LaunchConfiguration('ntrip_params_file'),
                 'ntrip_version': LaunchConfiguration('ntrip_version'),
-                **{argument.name: LaunchConfiguration(argument.name) for argument in rosbag_arguments},
+                **rosbag_args.forward_rosbag_arguments(rosbag_arguments),
             }.items(),
         ),
 

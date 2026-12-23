@@ -11,14 +11,15 @@ from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+from usv_nav2_bringup.rosbag_args import (
+    STORAGE_IDS, STORAGE_PRESETS, declare_rosbag_arguments,
+)
 import yaml
 
 
 MIB = 1024 ** 2
 GIB = 1024 ** 3
 MAX_ROS_INTEGER = 2 ** 63 - 1
-STORAGE_IDS = ('mcap', 'sqlite3')
-STORAGE_PRESETS = ('zstd_fast', 'fastwrite', 'zstd_small', 'none')
 
 
 def validate_name(argument, value):
@@ -171,27 +172,14 @@ def configure(context):
 
 def generate_launch_description():
     config = Path(get_package_share_directory('usv_nav2_bringup')) / 'config'
+    rosbag_arguments = declare_rosbag_arguments(
+        str(config / 'rosbag_record.yaml'),
+        'usv_nav2',
+        include_enable=False,
+        include_standalone_extras=True,
+    )
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='false', choices=['false', 'true']),
-        DeclareLaunchArgument('rosbag_config_file', default_value=str(config / 'rosbag_record.yaml')),
-        DeclareLaunchArgument('rosbag_dir', default_value=''),
-        DeclareLaunchArgument('rosbag_prefix', default_value='usv_nav2'),
-        DeclareLaunchArgument('rosbag_name', default_value=''),
-        DeclareLaunchArgument('rosbag_node_name', default_value=''),
-        DeclareLaunchArgument('rosbag_profile', default_value='full', choices=['full', 'light', 'all']),
-        DeclareLaunchArgument('rosbag_storage', default_value='', choices=['', *STORAGE_IDS],
-                              description='Empty uses rosbag_record.yaml (shipped default mcap)'),
-        DeclareLaunchArgument('rosbag_preset', default_value='',
-                              choices=['', *STORAGE_PRESETS],
-                              description='Empty uses rosbag_record.yaml (shipped default zstd_fast)'),
-        DeclareLaunchArgument('rosbag_max_size_mb', default_value='',
-                              description='Empty uses rosbag_record.yaml (shipped default 1024 MiB)'),
-        DeclareLaunchArgument('rosbag_max_duration_s', default_value='',
-                              description='Empty uses rosbag_record.yaml (shipped default 300 s)'),
-        DeclareLaunchArgument('rosbag_min_free_gb', default_value='',
-                              description='Empty uses rosbag_record.yaml (shipped default 2.0 GiB)'),
-        DeclareLaunchArgument('rosbag_start_paused', default_value='false', choices=['false', 'true']),
-        DeclareLaunchArgument('rosbag_qos_overrides', default_value=''),
-        DeclareLaunchArgument('rosbag_custom_data', default_value=''),
+        *rosbag_arguments,
         OpaqueFunction(function=configure),
     ])

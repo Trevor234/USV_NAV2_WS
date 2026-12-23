@@ -81,7 +81,7 @@ class JsonSitlRun:
         run_env = env.copy()
         run_env['USV_MISSION_WS_TOKEN'] = self.token
         launch_args = [
-            'ros2', 'launch', 'usv_nav2_bringup', 'sitl_nav2.launch.py',
+            'ros2', 'launch', 'usv_sim_bringup', 'sitl_nav2.launch.py',
             f'fcu_url:=tcp://127.0.0.1:{self.rover.port}',
             f'params_file:={profile}',
             f'vehicle_params:={vehicle_file}',
@@ -394,9 +394,10 @@ def scenario_commands_clamp_rtl_point_and_estop(node, env, logs, sim_fast, vehic
 
 def main() -> int:
     bringup = Path(get_package_share_directory('usv_nav2_bringup')) / 'config'
+    sim_config = Path(get_package_share_directory('usv_sim_bringup')) / 'config'
     vehicle = bringup / 'usv_vehicle_params.yaml'
-    real_safe = bringup / 'nav2_params_real_safe.yaml'
-    sim_fast = bringup / 'nav2_params_sim_fast.yaml'
+    real_safe = bringup / 'nav2/profiles/real_safe.yaml'
+    sim_fast = sim_config / 'sim_fast.yaml'
 
     logs = WS_ROOT / 'log' / 'm5_json_sitl' / time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
     logs.mkdir(parents=True, exist_ok=True)

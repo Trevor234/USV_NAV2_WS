@@ -1,4 +1,4 @@
-# Apply over nav2_params_base.yaml after mapping the identified hull parameters.
+# Apply over nav2/base.yaml after mapping the identified hull parameters.
 controller_server:
   ros__parameters:
     general_goal_checker:

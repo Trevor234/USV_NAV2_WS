@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
@@ -13,25 +12,7 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 import yaml
 
-
-NAV2_NODES = {
-    'controller_server': 'nav2_controller',
-    'smoother_server': 'nav2_smoother',
-    'planner_server': 'nav2_planner',
-    'behavior_server': 'nav2_behaviors',
-    'velocity_smoother': 'usv_nav2_bringup',
-    'collision_monitor': 'nav2_collision_monitor',
-    'bt_navigator': 'nav2_bt_navigator',
-    'waypoint_follower': 'nav2_waypoint_follower',
-}
-
-
-def merge(base, overlay):
-    for key, value in overlay.items():
-        if isinstance(value, dict) and isinstance(base.get(key), dict):
-            merge(base[key], value)
-        else:
-            base[key] = value
+from usv_nav2_bringup import param_builder
 
 
 def configure(context):
@@ -48,105 +29,20 @@ def configure(context):
     controller = LaunchConfiguration('controller_id').perform(context)
     mppi_model = LaunchConfiguration('mppi_motion_model').perform(context)
     mppi_backend = LaunchConfiguration('mppi_backend').perform(context)
-    with (share / 'config/nav2_params_base.yaml').open(encoding='utf-8') as stream:
-        params = yaml.safe_load(stream)
-    overlay = {}
-    if params_file:
-        with open(params_file, encoding='utf-8') as stream:
-            overlay = yaml.safe_load(stream) or {}
     with open(vehicle_path or share / 'config/usv_vehicle_params.yaml', encoding='utf-8') as stream:
         vehicle = yaml.safe_load(stream)
 
-    controller_overlay = overlay.get('controller_server', {}).get('ros__parameters', {})
-    mppi_overlay = controller_overlay.get('FollowPath', {})
-    merge(params, overlay)
-    mppi = params['controller_server']['ros__parameters'].get('FollowPath')
-    mppi_plugin = mppi_overlay.get('plugin', mppi.get('plugin') if mppi else None)
-    if mppi and mppi_plugin == 'usv_mppi_cuda::MppiController':
-        hull = vehicle['vehicle']
-        kinematics = vehicle['kinematic_limits']
-        cruise = vehicle['cruise_safe_limits']
-        safety = vehicle['safety']
-        mppi.update({
-            'mass': hull['mass'], 'Iz': hull['Iz'], 'xg': hull['xg'],
-            'd_thruster': hull['d_thruster'],
-            'half_length': hull['length'] / 2, 'half_beam': hull['beam'] / 2,
-            'vx_min': kinematics['u_min'], 'vx_max': min(kinematics['u_max'], cruise['u_max']),
-            'max_override_speed': min(kinematics['u_max'], safety['max_speed_mps']),
-            'wz_max': min(kinematics['r_max'], cruise['r_max']),
-            'tau_u': kinematics['tau_u'], 'tau_r': kinematics['tau_r'],
-            'ax_min': -kinematics['du_max'], 'ax_max': kinematics['du_max'],
-            'az_max': kinematics['dr_max'],
-            'ax_min_cmd': -cruise['decel_max'], 'ax_max_cmd': cruise['accel_max'],
-            'az_max_cmd': kinematics['dr_max'],
-        })
-        mppi.update({key: value for key, value in vehicle['hydrodynamics'].items()
-                     if isinstance(value, (float, int))})
-        mppi.update({key: vehicle['thruster'][key]
-                     for key in ('T_max_forward', 'T_max_reverse', 'dT_max')})
-        if sim_time:
-            # Match the M1 speed chain and permit the tighter buoy-field turns.
-            mppi.update(
-                wz_max=min(kinematics['r_max'], 0.45),
-                ax_min_cmd=-min(kinematics['du_max'], 0.65),
-                ax_max_cmd=min(kinematics['du_max'], 0.60),
-                az_max_cmd=min(kinematics['dr_max'], 0.70),
-            )
-        # An operational profile may override speed/acceleration limits after hull mapping.
-        for key in (
-            'vx_min', 'vx_max', 'wz_max', 'ax_min', 'ax_max',
-            'ax_min_cmd', 'ax_max_cmd', 'az_max_cmd',
-        ):
-            if key in mppi_overlay:
-                mppi[key] = mppi_overlay[key]
-        if mppi_model:
-            mppi['motion_model'] = mppi_model
-        if mppi_backend:
-            mppi['backend'] = mppi_backend
-
-    for costmap in ('local_costmap', 'global_costmap'):
-        node_params = params[costmap][costmap]['ros__parameters']
-        node_params['footprint'] = json.dumps(vehicle['footprint']['polygon'])
-        node_params['use_sim_time'] = sim_time
-        if not collision_monitor and 'obstacle_layer' in node_params:
-            node_params['obstacle_layer']['enabled'] = False
-    if enable_dynamic_tracker:
-        from usv_navigation.shore_config import enable_forecast_layer
-        enable_forecast_layer(params)
-    if enable_shore_map:
-        from usv_navigation.shore_config import enable_shore_layer
-        enable_shore_layer(params, global_frame='map')
-    nodes = dict(NAV2_NODES)
-    if not collision_monitor:
-        nodes.pop('collision_monitor')
-    for name in nodes:
-        params[name]['ros__parameters']['use_sim_time'] = sim_time
-    smoother_params = params['velocity_smoother']['ros__parameters']
-    smoother_params['max_override_vx'] = min(
-        vehicle['kinematic_limits']['u_max'], vehicle['safety']['max_speed_mps'],
+    params, nodes = param_builder.build_nav2_params(
+        share,
+        vehicle,
+        params_file,
+        sim_time=sim_time,
+        collision_monitor=collision_monitor,
+        enable_shore_map=enable_shore_map,
+        enable_dynamic_tracker=enable_dynamic_tracker,
+        mppi_motion_model=mppi_model,
+        mppi_backend=mppi_backend,
     )
-    hold_reverse = vehicle.get('hold_reverse', {})
-    if hold_reverse and bool(hold_reverse.get('enabled', False)) and not sim_time:
-        smoother_params['hold_reverse_enabled'] = True
-        smoother_params['hold_reverse_min_vx'] = -abs(
-            float(hold_reverse.get('max_reverse_speed_mps', 0.20))
-        )
-        smoother_params['hold_reverse_max_accel'] = float(
-            hold_reverse.get('smoother_reverse_accel_mps2', 0.15)
-        )
-        smoother_params['hold_reverse_max_decel'] = -abs(
-            float(hold_reverse.get('smoother_reverse_decel_mps2', -0.25))
-        )
-        smoother_params['hold_reverse_permit_timeout_s'] = float(
-            hold_reverse.get('permit_timeout_s', 0.5)
-        )
-    else:
-        smoother_params['hold_reverse_enabled'] = False
-        smoother_params['hold_reverse_min_vx'] = 0.0
-    with (share / 'config/nav2_velocity_contract.yaml').open(encoding='utf-8') as stream:
-        contract = yaml.safe_load(stream)
-    for name in contract.keys() & NAV2_NODES.keys():
-        params[name]['ros__parameters'].update(contract[name]['ros__parameters'])
 
     working_dir = TemporaryDirectory(prefix='usv_nav2_')
     generated = Path(working_dir.name)
@@ -184,6 +80,8 @@ def configure(context):
         .get('ConstrainedSmoother', {})
         .get('minimum_turning_radius', 'n/a')
     )
+    mppi = params['controller_server']['ros__parameters'].get('FollowPath')
+    smoother_params = params['velocity_smoother']['ros__parameters']
     mppi_log = ''
     if mppi:
         mppi_log = (
@@ -193,7 +91,7 @@ def configure(context):
     actions = [
         LogInfo(
             msg=(
-                f'[nav2] Effective overlay={params_file or "<base>"}, '
+                f'[nav2] Effective overlay={params_file or "<base>"}, config={config}, '
                 f'global_costmap={gcm_w:g}x{gcm_h:g} m @ {gcm_res:g} m/cell '
                 f'(±{gcm_w / 2.0:g} x ±{gcm_h / 2.0:g} m), '
                 f'HybridAStar/ConstrainedSmoother R={plan_r}/{smooth_r} m, '

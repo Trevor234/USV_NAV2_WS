@@ -105,7 +105,7 @@ def test_real_lidar_nodes(bringup_share, inspect_launch, arguments, expected):
     assert {DRIVER, FILTER, COLLISION_MONITOR} & nodes.keys() == expected
     assert configs['enable_lidar'] == arguments.get('enable_lidar', 'true')
     assert configs['lidar_source'] == arguments.get('lidar_source', 'unitree_l1')
-    default_file = bringup_share / 'config/lidar_unitree_l1.yaml'
+    default_file = bringup_share / 'config/hardware/lidar_unitree_l1.yaml'
     if DRIVER in expected:
         assert node_overrides(nodes[DRIVER], DRIVER[1]) == (
             default_file, {'transport': 'serial', 'initialize_working_mode': True})
@@ -115,7 +115,7 @@ def test_real_lidar_nodes(bringup_share, inspect_launch, arguments, expected):
 
 def test_real_lidar_parameter_overrides(bringup_share, inspect_launch, tmp_path):
     params_file = tmp_path / 'custom_lidar.yaml'
-    params_file.write_bytes((bringup_share / 'config/lidar_unitree_l1.yaml').read_bytes())
+    params_file.write_bytes((bringup_share / 'config/hardware/lidar_unitree_l1.yaml').read_bytes())
     nodes, _ = inspect_launch(
         bringup_share / 'launch/real_orin.launch.py',
         lidar_params_file=str(params_file), lidar_transport='udp', lidar_port='123',
@@ -141,12 +141,20 @@ def test_real_lidar_mount_overrides(bringup_share, inspect_launch, overrides):
     assert rpy == pytest.approx(vector(mount['lidar_rpy']))
 
 
+@pytest.mark.skipif(not (SIM_SOURCE / 'package.xml').is_file(),
+                    reason='usv_sim_bringup is absent from this checkout')
 @pytest.mark.parametrize(('arguments', 'expected'), [
     ({}, set()),
     ({'enable_lidar': 'true'}, {FILTER, COLLISION_MONITOR}),
 ])
-def test_sitl_lidar_nodes(bringup_share, inspect_launch, arguments, expected):
-    nodes, configs = inspect_launch(bringup_share / 'launch/sitl_nav2.launch.py', **arguments)
+def test_sitl_lidar_nodes(inspect_launch, monkeypatch, arguments, expected):
+    def find_share(package):
+        if package == 'usv_sim_bringup':
+            return str(SIM_SOURCE)
+        return get_package_share_directory(package)
+
+    monkeypatch.setattr('ament_index_python.packages.get_package_share_directory', find_share)
+    nodes, configs = inspect_launch(SIM_SOURCE / 'launch/sitl_nav2.launch.py', **arguments)
     assert configs['enable_lidar'] == arguments.get('enable_lidar', 'false')
     assert configs['lidar_source'] == 'external'
     assert {DRIVER, FILTER, COLLISION_MONITOR} & nodes.keys() == expected
@@ -203,7 +211,7 @@ def test_sim_lidar_mount_matches_sdf(inspect_launch, monkeypatch, tmp_path):
 
 
 def test_lidar_yaml_contract(bringup_share):
-    params = load_yaml(bringup_share / 'config/lidar_unitree_l1.yaml')
+    params = load_yaml(bringup_share / 'config/hardware/lidar_unitree_l1.yaml')
     driver = params[DRIVER[1]]['ros__parameters']
     water = params[FILTER[1]]['ros__parameters']
     assert driver['cloud_topic'] == water['input_topic'] == '/lidar/points'

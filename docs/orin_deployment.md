@@ -316,7 +316,7 @@ RTK 接收机接入飞控（ArduRover 4.7.3）时，Orin 端由 `usv_fcu_bridge/
      USV_NTRIP_USERNAME=<username>
      USV_NTRIP_PASSWORD=<password>
      ~~~
-   - **方式 B（板端外部 YAML 文件）**：复制 [ntrip_params.yaml.example](../src/usv_nav2_bringup/config/ntrip_params.yaml.example) 到 `/etc/usv_nav2/ntrip_params.yaml`（权限 `640`），填写站点信息（账号密码仍推荐留空由环境变量注入）。
+   - **方式 B（板端外部 YAML 文件）**：复制 [ntrip_params.yaml.example](../src/usv_nav2_bringup/config/hardware/ntrip_params.yaml.example) 到 `/etc/usv_nav2/ntrip_params.yaml`（权限 `640`），填写站点信息（账号密码仍推荐留空由环境变量注入）。
 
 2. **飞控侧参数确认**（ArduRover）：
    - `GPS1_TYPE` 按实际 RTK 模块设置（例如 u-blox 设为 `2`、NMEA/UM982 按接线协议设置），确保飞控串口可接收 RTCM 注入；

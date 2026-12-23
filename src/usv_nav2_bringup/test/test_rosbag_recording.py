@@ -70,7 +70,7 @@ def available_disk_space(monkeypatch):
 @pytest.fixture
 def launch_path(bringup_share, monkeypatch, tmp_path):
     def path(entry):
-        if entry != 'sim_nav2':
+        if entry not in ('sim_nav2', 'sitl_nav2'):
             return bringup_share / 'launch' / f'{entry}.launch.py'
         if not (SIM_SOURCE / 'package.xml').is_file():
             pytest.skip('usv_sim_bringup is absent from this checkout')
@@ -83,7 +83,7 @@ def launch_path(bringup_share, monkeypatch, tmp_path):
 
         monkeypatch.setattr('ament_index_python.packages.get_package_share_directory', find_share)
         monkeypatch.setattr('ament_index_python.packages.get_package_prefix', find_prefix)
-        return SIM_SOURCE / 'launch/sim_nav2.launch.py'
+        return SIM_SOURCE / 'launch' / f'{entry}.launch.py'
 
     return path
 

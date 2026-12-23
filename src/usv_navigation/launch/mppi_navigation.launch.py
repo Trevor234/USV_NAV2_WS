@@ -30,7 +30,7 @@ def configure(context):
         'planner_server': ('nav2_planner', [('plan', '/nav2/planner_plan')]),
         'controller_server': ('nav2_controller', [
             ('cmd_vel', '/usv/rolling/nav'), ('follow_path', '/usv/rolling/follow_path')]),
-        'velocity_smoother': ('usv_nav2_bringup', [
+        'velocity_smoother': ('usv_fcu_bridge', [
             ('cmd_vel', '/usv/rolling/nav'), ('cmd_vel_smoothed', '/usv/rolling/smoothed')]),
         'collision_monitor': ('nav2_collision_monitor', []),
     }

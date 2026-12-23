@@ -110,7 +110,7 @@ def test_commands_use_real_parameters_and_one_owner_per_transport(source):
     assert 'gps_y:=-0.1' in sensors
     assert all('bench' not in part for command in commands.values() for part in command)
     assert 'fcu_url:=/dev/ttyTHS1:921600' in commands['mavros']
-    assert str(root / 'src/usv_nav2_bringup/config/mavros_orin.yaml') in commands['mavros']
+    assert str(root / 'src/usv_nav2_bringup/config/hardware/mavros_orin.yaml') in commands['mavros']
     assert 'use_mppi:=true' in sensors
     assert 'execution_status_topic:=/usv/fcu_bridge/status' in sensors
     assert 'fcu_bridge_node' in commands['control']
