@@ -66,6 +66,8 @@
 
 ## 3. 路线 1 极简计划：保留 3-DOF 动力学 NMPC（完整迁移方案 A）
 
+> **详细逐阶段执行规范**：见 [route1_execution_plan.md](route1_execution_plan.md)（含精确文件树、已校验 SHA-256 模型清单、`SchemeACore` 接口、最小安全门控与 `R1-M0 ~ R1-M5` 验收门禁）。
+
 ### 3.1 架构与极简边界
 
 ```text
