@@ -1,8 +1,8 @@
 # 方案 A（GP + ESO + NMPC + PPO）迁移至 USV Nav2 框架：迁移契约与三路线极简实施计划
 
-> **文档状态**：v2（纳入迁移契约、Nav2 源码核查与架构极简化收敛） · **更新日期**：2026-12-25  
+> **文档状态**：v3（锁定路线 1 仅用 `v10.3 Route B`、编译期全固化零运行时 JSON、基于 Nav2 水动力重训 GP） · **更新日期**：2026-12-25  
 > **开发 Worktree**：`/home/trevor/usv_nav2_scheme_a_wt`（分支 `feat/scheme-a-controller`，基于 `usv_nav2_ws` `main@0a00623`）  
-> **参考源码树（只读）**：`/home/trevor/scheme_a`（`v10.3 Route B` / `v9_fix`）
+> **参考源码树（只读）**：`/home/trevor/scheme_a/worktrees/usv_scheme_a_v10_routeb_wt`（`v10.3 Route B`）
 
 ---
 
@@ -14,12 +14,13 @@
 - `src/usv_nav2_bringup/config/usv_vehicle_params.yaml` 是全船所有物理与运行参数的**唯一真源**（含 19 项水动力、`vehicle`、`thruster`、`rc_override`、`kinematic_limits`、`cruise_safe_limits`、`footprint`、`safety`、`mavros_contract`、`propulsion_monitor`、`hold_reverse`）。
 - **冲突裁决铁律**：当 `scheme_a` 的任何参数（`usv_params_B.yaml`、`mpc_params_A/B.yaml`、`model_constants.hpp`、`regenerate_acados_codegen.py` 默认值、GP/PPO 快照元信息）与 `usv_vehicle_params.yaml` 存在任何不一致时，**无条件以 `usv_nav2_ws` 当前配置为准**。严禁将 `scheme_a` 旧参数反向覆盖至 `usv_nav2_ws`，严禁控制器私自加载第二份船体参数文件。
 
-### MC-2 · 水动力/约束变更时的联动降级规则
-- 当前核查：19 项水动力参数两边一致；差异项（船体 `1.21×0.62 m`、`tau_r=0.40 s`、PWM `1000–2000 µs`、电源 `/mavros/battery` 7S）一律按 Nav2 真值执行。
-- 未来若 `usv_vehicle_params.yaml` 更新了水动力系数：
-  1. `acados` 动力学模型的 19 项水动力均由运行时 `p_global[0..18]` 下发，**无需重新 codegen**；
-  2. 若由 `usv_vehicle_params.yaml` 计算出的 `nominal_model_hash` 与冻结 GP 快照记录的 `nominal_model_hash` 不一致，**严禁回退使用旧水动力参数**——控制器必须坚持使用 Nav2 水动力参数，同时**自动将 GP 安全降级为 `zero_fallback`**（输出明确 `WARN` 提示重新采集/重训 GP，由标称模型 + ESO 兜底）；
-  3. 放开 `scheme_a` 旧 `model_constants.hpp` 中对 `±25 N / 80 N/s` 的死板相等断言，改为从 `param_builder.py` 读取 `usv_vehicle_params.yaml` 约束并通过 `lbu/ubu/lh/uh` 运行时下发（仅校验物理合法性：`T_min < 0 < T_max, dT_max > 0`）。
+### MC-2 · 水动力/约束变更时的联动与 GP 对齐规则
+- 实测核查：`usv_nav2_ws` 与 `v10.3 Route B` 原仿真合同（`contract_controlled_sim_energy_v2.json`）在 17 项水动力上一致，但存在 **2 项非对角附加质量差异**（Nav2 为实船原始辨识 `Yr_dot=0.0, Nv_dot=-0.363545`，哈希 `88830a20...`；原仿真合同为对称化 `Yr_dot=Nv_dot=-0.1817725`，哈希 `d35a427a...`）；船体 `1.21×0.62 m`、`tau_r=0.40 s`、PWM `1000–2000 µs`、电源 `/mavros/battery` 7S 一律按 Nav2 真值执行。
+- 处置与未来变更规则（已锁定选项 A + 重训 GP）：
+  1. `acados` 动力学模型的 19 项水动力均由运行时 `p_global[0..18]` 从 `usv_vehicle_params.yaml` 下发，**无需重新 codegen**；
+  2. 移植 `R1-M0` 时**基于 Nav2 真值水动力重训 `M=64` 稀疏 GP** 并导出固化至 C++ 常量头（`gp_m64_weights.hpp`），使出厂即零水动力冲突；
+  3. 未来若 `usv_vehicle_params.yaml` 再次更新水动力，**严禁回退旧水动力参数**——控制器坚持采用 Nav2 参数，标记 `gp_hash_matched=false` 并打印 `WARN` 提示离线重训 GP；默认 `gp_enabled: true` 交由 `DualHypothesisGpTrustGate` 在线仲裁 $\beta_{\text{GP}} \in [0, 1]$，并支持 `gp_enabled:=false` 一键硬关；
+  4. 放开旧 `model_constants.hpp` 中对 `±25 N / 80 N/s` 的死板相等断言，改为从 `param_builder.py` 读取 `usv_vehicle_params.yaml` 约束并通过 `lbu/ubu/lh/uh` 运行时下发（仅校验 `T_min < 0 < T_max, dT_max > 0`）。
 
 ### MC-3 · 严格保持 Nav2 标准结构，不随意更改
 - **链路拓扑零改动**：完整保留 Nav2 标准结构：
@@ -34,7 +35,7 @@
 - **最小包增量**：
   - 路线 2：**0 个新包**（直接在现有 `src/usv_mppi_cuda` 源码基础上增量扩展）；
   - 路线 1 / 路线 3：**最多 1 个新包**（路线 1 为 `src/usv_nmpc_controller`），将精简后的 `acados_generated/` C 源码作为该包私有静态库直接内嵌（复用 `usv_perception` 内嵌 `unitree_lidar_sdk` 的模式），**不再拆分为 `usv_acados` + 控制器两个包**。
-- **模块独立可开关**：新增的 `eso_enabled`、`gp_enabled`、`ppo_enabled` 均默认 `false`，全关时退化为纯标称控制器且与基线行为一致，方便逐项调试与消融对照。
+- **模块独立可开关与零运行时 JSON 固化**：路线 1 仅保留 `v10.3 Route B`，将标称代价、WF-ESO/TrustGate 超参、PPO 安全盒、GP 均值权重（~9.5 KB，剔除无用方差阵）与 PPO MLP 权重（~78 KB）全部编译期固化为 C++ 常量头文件，**零运行时 JSON 读取、零 `OpenSSL` 依赖**，仅在 `base.yaml` 保留 `eso_enabled`/`gp_enabled`/`ppo_enabled` 等 7 个极简参数。
 - **不造新话题/新抽象层**：复用现有标准话题与诊断风格（JSON `/status` + `nav_msgs/Path` 预测轨迹）。
 
 ### MC-5 · 端侧隔离与安全底线不变
@@ -43,7 +44,7 @@
 - 任何执行模式均不可绕过 `collision_monitor` 急停与 `HoldReverseGuard` 防倒车保护。
 
 ### MC-6 · 自动化契约测试守卫
-- 通过 `src/usv_nav2_bringup/test/test_vehicle_params.py` 与控制器单元 gtest 强校验：参数全部来源于 `param_builder.py`、与 `usv_vehicle_params.yaml` 一致、零仿真依赖、水动力哈希冲突时 GP 确定性降级为 `zero_fallback`。
+- 通过 `src/usv_nav2_bringup/test/test_vehicle_params.py` 与控制器单元 gtest 强校验：物理参数全部来源于 `param_builder.py`、与 `usv_vehicle_params.yaml` 一致、零仿真依赖、零 `OpenSSL` 与运行时 JSON 读盘、水动力变更时严格优先采用 Nav2 参数并正确报告 `gp_hash_matched=false`。
 
 ---
 
@@ -83,12 +84,13 @@ Nav2 controller_server (20 Hz, 标准不变)
 ```
 
 - **包增量**：仅 **1 个新包** `src/usv_nmpc_controller`（插件名 `nmpc_controller`，将精简后的 `acados_generated/dynamic/` 编为私有静态库，不再单拆 `usv_acados` 包）。
-- **源码复用清单（只抽纯算法，零进程外壳）**：
-  - 从 `scheme_a` `v10.3 Route B` 抽取：`acados_generated/dynamic/*`、`acados_backend.{hpp,cpp}`、`model_api.{hpp,cpp}`、`usv_model_dynamic.{hpp,cpp}`、`p1_input_core.{hpp,cpp}`、`gp_predictor.{hpp,cpp}`、`p1_world_dob.hpp`、`p1_gp_trust_gate.hpp`、`p1_horizon_policy.{hpp,cpp}`；
-  - 彻底丢弃：`regulator.cpp`、`solver_worker.cpp`、`p1_model_transaction`、`p1_engine_session`、`usv_research_interfaces`、`usv_safety`、WeAct 电源节点；
+- **源码复用清单（仅 `v10.3 Route B`，零运行时 JSON、零进程外壳）**：
+  - 从 `scheme_a` `v10.3 Route B` 抽取：`acados_generated/dynamic/*`、`acados_backend`（仅 Dynamic）、`usv_model_dynamic`、`p1_input_core`、`p1_world_dob`、`p1_gp_trust_gate`、精简无方差 `gp_mean_predictor` 与定长 80-D `ppo_v10_3_policy`（代码量砍掉 ~60%）；
+  - 编译期固化：标称代价/ESO/TrustGate/安全盒常量写入 `nmpc_v10_constants.hpp`，重训对齐 Nav2 水动力的 `M=64` GP（~9.5 KB）与 `v10.3 s101` PPO 权重（~78 KB）由离线脚本生成 C++ 常量头，运行时零 JSON 读盘、零 `OpenSSL`；
+  - 彻底丢弃：`v9`/`v9_fix`、`obs-v3`/`v4`、`L_m_inv`/`L_B_inv`、`regulator.cpp`、`solver_worker.cpp`、`usv_research_interfaces`、`usv_safety`、WeAct 电源节点；
   - Nav2 插件壳直接参照 `usv_mppi_cuda/src/mppi_controller.cpp`（复用 TF 缓存、生命周期管理、异步 5 ms 遥测定时器）。
 - **契约对齐要点**：
-  1. **水动力与约束全部从 `usv_vehicle_params.yaml` 注入**（MC-1/MC-2），启动时校验 `nominal_model_hash`，若不匹配自动将 GP 切为 `zero_fallback` 并打印警告；
+  1. **水动力与约束全部从 `usv_vehicle_params.yaml` 注入**（MC-1/MC-2），`R1-M0` 按 Nav2 真值水动力（`Yr_dot=0.0, Nv_dot=-0.363545`）重训 GP 固化，默认 `gp_enabled: true` 由 TrustGate 在线仲裁；
   2. **20 Hz / 5 Hz 极简节拍解耦**：插件内每 4 拍（`0.2 s`）求解并推进一次 ESO/PPO 滑窗，中间 3 拍直接保持首步推力并按预测状态返回 `TwistStamped`；
   3. **`setPlan()` 路径适配**：在 `odom` 帧等弧长重采样（`0.25 m`），按 `setSpeedLimit()` 生成简单速度剖面构建 `ReferenceCache`；
   4. **最小侵入安全修补（仅动 `fcu_bridge_node.cpp` 约 20–30 行）**：当 `direct_thrust_ == true` 时同时订阅 `/cmd_vel`——一旦 `collision_monitor` 把 `/cmd_vel` 置零或超时，同步把推力截零；并由现有 `HoldReverseGuard` 拦截无许可的负推力。**不新增话题、不动 BT、不改 `collision_monitor`**；
@@ -101,7 +103,7 @@ Nav2 controller_server (20 Hz, 标准不变)
 
 | 阶段 | 内容 | 验收门禁 | 预计周期 |
 | --- | --- | --- | --- |
-| **R1-M0** | 创建单包 `src/usv_nmpc_controller`，内嵌 `acados` 动态码 + 抽取 `NmpcCore`，更新 `test_vehicle_params.py` 白名单 | x86 编译 0 警告；与 `scheme_a` 离线克隆推力误差 `≤ 1e-11 N`；水动力冲突自动降级 GP 单测通过 | 4–5 天 |
+| **R1-M0** | 基于 Nav2 水动力重训 GP、离线导出固化头文件，建单包 `src/usv_nmpc_controller` 与 `NmpcCore` | x86 0 警告、零 `OpenSSL`/JSON 读盘；固化 PPO/GP 误差 `≤ 1e-12`；水动力优先级单测通过 | 3–4 天 |
 | **R1-M1** | 实现标准 `nav2_core::Controller` 插件 + 5 Hz 分频 + `setPlan` 适配 + `param_builder.py` 注册 | `usv_sim_bringup`（`vrx_thrust`）闭环跑通直线与弯道，参数 100% 来自 `usv_vehicle_params.yaml` | 4–5 天 |
 | **R1-M2** | `fcu_bridge` 推力模式最小安全门控（联动 `/cmd_vel` 急停 + `HoldReverseGuard`）+ SITL 故障注入 | 障碍急停、模式非 `MANUAL`、船艏上翘 100% 截零 | 2–3 天 |
 | **R1-M3** | Orin ARM64 编译与 `deploy_orin.sh` 适配 + 推进器标定 + 湖试 P/L 与 MPPI 对比 | Orin 求解 P95 `< 5 ms`，零超时；按 `01_实船对比实验大纲.md` 执行配对 | 4–6 天 |
@@ -207,10 +209,10 @@ planner -> smoother -> controller_server (20 Hz)
 
 ## 7. 启动 M0 前决策签核表
 
-| 决策项 | 可选项 | 状态 |
+| 决策项 | 已锁定方案 | 状态 |
 | --- | --- | --- |
-| **1. 首发主路线** | `路线 1（1 个新包 src/usv_nmpc_controller，插件 nmpc_controller）` / `路线 2` / `路线 3A` / `路线 3B` | **已确定：路线 1** |
-| **2. 执行协同模式** | `Gemini Advisor + Codex CLI (auto-deepseek-v4-1-flash-1214)` | **已确定** |
-| **3. 路线 1 源模型** | `v10.3 Route B（代价权重调制，默认）` / `兼容 v9_fix（参考整形 4800）` | 默认 `v10.3 Route B`（向下兼容 `v9_fix`） |
-| **4. 首轮闭环验收环境** | `x86 Gazebo (usv_sim_bringup)` / `ArduRover SITL` / `Orin 实船湖试` | 按 `R1-M0 → M5` 依次推进 |
+| **1. 首发主路线** | 路线 1（1 个新包 `src/usv_nmpc_controller`，插件 `nmpc_controller`） | **已锁定** |
+| **2. 执行协同模式** | Gemini Advisor + Codex CLI (`auto-deepseek-v4-1-flash-1214`) | **已锁定** |
+| **3. 方案 A 源版本与固化策略** | **仅用 `v10.3 Route B`**；参数与权重编译期 C++ 固化（零运行时 JSON / 零 `OpenSSL`，保留离线导出脚本） | **已锁定** |
+| **4. 水动力冲突与 GP 策略** | 以 Nav2 `usv_vehicle_params.yaml` 为主（`Yr_dot=0.0, Nv_dot=-0.363545`），`R1-M0` **重训 GP 对齐**，默认 `gp_enabled: true` + TrustGate 在线仲裁（选项 A） | **已锁定** |
 | **5. 远端分支推送** | 仅保留本地提交 / 推送 `main` 与 `feat/scheme-a-controller` 到 GitHub | 待确认 |
