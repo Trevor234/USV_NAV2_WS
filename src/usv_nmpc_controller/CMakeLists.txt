@@ -8,6 +8,19 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(rclcpp_lifecycle REQUIRED)
+find_package(nav2_core REQUIRED)
+find_package(nav2_costmap_2d REQUIRED)
+find_package(nav2_util REQUIRED)
+find_package(pluginlib REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(tf2 REQUIRED)
+find_package(tf2_ros REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
+find_package(nlohmann_json REQUIRED)
 find_package(Eigen3 REQUIRED)
 
 # Probe acados in the required order: env ACADOS_SOURCE_DIR -> /opt/acados -> $HOME/acados.
@@ -89,6 +102,31 @@ set(CMAKE_BUILD_RPATH "${ACADOS_LIB_DIR}")
 set(CMAKE_INSTALL_RPATH "${ACADOS_LIB_DIR}")
 add_link_options("LINKER:-rpath-link,${ACADOS_LIB_DIR}")
 
+add_library(usv_nmpc_controller SHARED src/nmpc_controller.cpp)
+target_compile_options(usv_nmpc_controller PRIVATE -Wall -Wextra -Wpedantic)
+target_link_options(usv_nmpc_controller PRIVATE
+  "LINKER:--no-as-needed"
+  "LINKER:-rpath-link,${ACADOS_LIB_DIR}"
+)
+target_link_libraries(usv_nmpc_controller
+  usv_nmpc_core
+  "${ACADOS_LIB_DIR}/libacados.so"
+  "${ACADOS_LIB_DIR}/libhpipm.so"
+  "${ACADOS_LIB_DIR}/libblasfeo.so"
+  nlohmann_json::nlohmann_json
+)
+ament_target_dependencies(usv_nmpc_controller
+  rclcpp rclcpp_lifecycle nav2_core nav2_costmap_2d nav2_util pluginlib
+  geometry_msgs nav_msgs std_msgs tf2 tf2_ros tf2_geometry_msgs
+)
+set_target_properties(usv_nmpc_controller PROPERTIES
+  BUILD_RPATH "${ACADOS_LIB_DIR}"
+  INSTALL_RPATH "${ACADOS_LIB_DIR}"
+)
+pluginlib_export_plugin_description_file(nav2_core usv_nmpc_controller.xml)
+install(TARGETS usv_nmpc_controller LIBRARY DESTINATION lib)
+install(FILES usv_nmpc_controller.xml DESTINATION share/${PROJECT_NAME})
+
 add_executable(bench_nmpc src/bench_nmpc.cpp)
 target_compile_options(bench_nmpc PRIVATE -Wall -Wextra -Wpedantic)
 target_link_options(bench_nmpc PRIVATE "LINKER:--no-as-needed")
@@ -107,6 +145,8 @@ install(DIRECTORY include/ DESTINATION include)
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  find_package(lifecycle_msgs REQUIRED)
+  find_package(rosgraph_msgs REQUIRED)
   ament_add_gtest(test_nmpc_core test/test_nmpc_core.cpp)
   target_compile_options(test_nmpc_core PRIVATE -Wall -Wextra -Wpedantic)
   target_link_options(test_nmpc_core PRIVATE "LINKER:--no-as-needed")
@@ -117,6 +157,22 @@ if(BUILD_TESTING)
     "${ACADOS_LIB_DIR}/libblasfeo.so"
   )
   set_target_properties(test_nmpc_core PROPERTIES
+    BUILD_RPATH "${ACADOS_LIB_DIR}"
+    INSTALL_RPATH "${ACADOS_LIB_DIR}"
+  )
+
+  ament_add_gtest(test_nmpc_plugin test/test_nmpc_plugin.cpp)
+  target_compile_options(test_nmpc_plugin PRIVATE -Wall -Wextra -Wpedantic)
+  target_link_options(test_nmpc_plugin PRIVATE "LINKER:--no-as-needed")
+  target_link_libraries(test_nmpc_plugin
+    nlohmann_json::nlohmann_json
+  )
+  ament_target_dependencies(test_nmpc_plugin
+    rclcpp rclcpp_lifecycle nav2_core nav2_costmap_2d nav2_util pluginlib
+    geometry_msgs nav_msgs std_msgs tf2 tf2_ros tf2_geometry_msgs
+    lifecycle_msgs rosgraph_msgs
+  )
+  set_target_properties(test_nmpc_plugin PROPERTIES
     BUILD_RPATH "${ACADOS_LIB_DIR}"
     INSTALL_RPATH "${ACADOS_LIB_DIR}"
   )
