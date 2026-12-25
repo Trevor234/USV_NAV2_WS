@@ -175,6 +175,12 @@ def test_validate_real_orin_contracts_accepts_valid_configs(vehicle, mavros_conf
         thrust_input_mode='mppi_thrust',
         controller_id='FollowPath',
     )
+    contracts.validate_real_orin_contracts(
+        vehicle, mavros_config,
+        output_mode='mavros_rc_thrust',
+        thrust_input_mode='mppi_thrust',
+        controller_id='nmpc_controller',
+    )
 
 
 def test_validate_real_orin_contracts_requires_sys_time_denylist(vehicle, mavros_config):
@@ -233,16 +239,128 @@ def test_validate_real_orin_contracts_rejects_rc_override_pwm_mismatch(
         )
 
 
-def test_validate_real_orin_contracts_requires_follow_path_for_mppi_thrust(
+def test_validate_real_orin_contracts_rejects_unsupported_controller_for_mppi_thrust(
     vehicle, mavros_config,
 ):
-    with pytest.raises(ValueError, match='mppi_thrust requires controller_id:=FollowPath'):
+    with pytest.raises(
+        ValueError,
+        match='mppi_thrust requires controller_id:=FollowPath or nmpc_controller',
+    ):
         contracts.validate_real_orin_contracts(
             vehicle, mavros_config,
             output_mode='mavros_rc_thrust',
             thrust_input_mode='mppi_thrust',
             controller_id='FollowPathSafe',
         )
+
+
+def test_build_nav2_params_projects_nmpc_controller_from_vehicle(share, vehicle):
+    base = param_builder.load_yaml(share / 'config/nav2/base.yaml')
+    base_params = base['controller_server']['ros__parameters']
+    assert 'nmpc_controller' in base_params['controller_plugins']
+    assert set(base_params['nmpc_controller']) == {
+        'plugin', 'eso_enabled', 'gp_enabled', 'ppo_enabled', 'approach_distance',
+        'min_approach_speed', 'transform_tolerance', 'enable_costmap_collision_check',
+    }
+
+    merged_nav2, _ = param_builder.build_nav2_params(
+        share,
+        vehicle,
+        '',
+        sim_time=False,
+        collision_monitor=True,
+        enable_shore_map=False,
+        enable_dynamic_tracker=False,
+        mppi_motion_model='lag_diffdrive',
+        mppi_backend='auto',
+    )
+    nmpc = merged_nav2['controller_server']['ros__parameters']['nmpc_controller']
+    hull = vehicle['vehicle']
+    kinematics = vehicle['kinematic_limits']
+    cruise = vehicle['cruise_safe_limits']
+    safety = vehicle['safety']
+    expected_hydro = {
+        'mass': hull['mass'],
+        'Iz': hull['Iz'],
+        'xg': hull['xg'],
+        'd_thruster': hull['d_thruster'],
+    }
+    expected_hydro.update({
+        key: value
+        for key, value in vehicle['hydrodynamics'].items()
+        if isinstance(value, (float, int))
+    })
+    assert len(expected_hydro) == 19
+    for key, value in expected_hydro.items():
+        assert nmpc[key] == value
+    assert nmpc['Yr_dot'] == 0.0
+    assert nmpc['Nv_dot'] == -0.363545
+    assert 'legacy_nmpc' not in nmpc
+    assert nmpc['half_length'] == hull['length'] / 2
+    assert nmpc['half_beam'] == hull['beam'] / 2
+    assert nmpc['cruise_speed'] == min(kinematics['u_max'], cruise['u_max'])
+    assert nmpc['max_override_speed'] == min(kinematics['u_max'], safety['max_speed_mps'])
+    for key in ('T_max_forward', 'T_max_reverse', 'dT_max'):
+        assert nmpc[key] == vehicle['thruster'][key]
+    assert nmpc['plugin'] == 'usv_nmpc_controller::NmpcController'
+    assert nmpc['eso_enabled'] is True
+    assert nmpc['gp_enabled'] is True
+    assert nmpc['ppo_enabled'] is True
+    assert nmpc['approach_distance'] == 3.5
+    assert nmpc['min_approach_speed'] == 0.25
+    assert nmpc['transform_tolerance'] == 0.25
+    assert nmpc['enable_costmap_collision_check'] is True
+
+
+def test_build_nav2_params_preserves_nmpc_overlay_overrides(share, vehicle, tmp_path):
+    overlay = _write_yaml(tmp_path / 'nmpc_overlay.yaml', {
+        'controller_server': {
+            'ros__parameters': {
+                'nmpc_controller': {
+                    'ppo_enabled': False,
+                    'gp_enabled': False,
+                    'eso_enabled': False,
+                    'cruise_speed': 0.55,
+                },
+            },
+        },
+    })
+    merged_nav2, _ = param_builder.build_nav2_params(
+        share,
+        vehicle,
+        str(overlay),
+        sim_time=False,
+        collision_monitor=True,
+        enable_shore_map=False,
+        enable_dynamic_tracker=False,
+        mppi_motion_model='lag_diffdrive',
+        mppi_backend='auto',
+    )
+    nmpc = merged_nav2['controller_server']['ros__parameters']['nmpc_controller']
+    assert nmpc['ppo_enabled'] is False
+    assert nmpc['gp_enabled'] is False
+    assert nmpc['eso_enabled'] is False
+    assert nmpc['cruise_speed'] == 0.55
+    assert nmpc['Nv_dot'] == -0.363545
+    assert nmpc['T_max_forward'] == vehicle['thruster']['T_max_forward']
+
+    merged_nav2, _ = param_builder.build_nav2_params(
+        share,
+        vehicle,
+        str(overlay),
+        sim_time=False,
+        collision_monitor=True,
+        enable_shore_map=False,
+        enable_dynamic_tracker=False,
+        mppi_motion_model='lag_diffdrive',
+        mppi_backend='auto',
+        nmpc_ppo_enabled='true',
+        nmpc_gp_enabled='true',
+    )
+    nmpc = merged_nav2['controller_server']['ros__parameters']['nmpc_controller']
+    assert nmpc['ppo_enabled'] is True
+    assert nmpc['gp_enabled'] is True
+    assert nmpc['eso_enabled'] is False
 
 
 def test_build_nav2_params_large_lake_inherits_lake_trials(share, vehicle):
@@ -375,3 +493,35 @@ def test_build_mission_adapter_params_matches_merged_nav2(
     assert mission_with_lidar['hold_direct_max_distance_m'] == min(
         hold_reverse['max_direct_hold_distance_m'], 3.5
     )
+
+
+def test_build_mission_adapter_params_uses_launch_controller_id(
+    share, vehicle, mission_defaults,
+):
+    merged_nav2, _ = param_builder.build_nav2_params(
+        share,
+        vehicle,
+        str(share / 'config/nav2/profiles/real_safe.yaml'),
+        sim_time=False,
+        collision_monitor=True,
+        enable_shore_map=False,
+        enable_dynamic_tracker=False,
+        mppi_motion_model='lag_diffdrive',
+        mppi_backend='auto',
+    )
+    mission = param_builder.build_mission_adapter_params(
+        vehicle,
+        mission_defaults,
+        merged_nav2,
+        auto_pull=False,
+        mission_source='both',
+        enable_ws_gateway=False,
+        ws_bind_address='0.0.0.0',
+        ws_port='8765',
+        enable_telemetry=False,
+        telemetry_rate_hz=5.0,
+        lidar_enabled=False,
+        controller_id='nmpc_controller',
+    )
+    assert mission['standard_controller_id'] == 'nmpc_controller'
+    assert mission['cautious_controller_id'] == 'FollowPathSafe'

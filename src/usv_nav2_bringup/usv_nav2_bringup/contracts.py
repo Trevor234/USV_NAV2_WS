@@ -34,8 +34,10 @@ def validate_real_orin_contracts(
         raise ValueError('rc_override PWM range must match mavros_contract (1000/1500/2000 us)')
 
     if output_mode == 'mavros_rc_thrust' and thrust_input_mode == 'mppi_thrust':
-        if controller_id != 'FollowPath':
-            raise ValueError('mppi_thrust requires controller_id:=FollowPath')
+        if controller_id not in ('FollowPath', 'nmpc_controller'):
+            raise ValueError(
+                'mppi_thrust requires controller_id:=FollowPath or nmpc_controller'
+            )
 
 
 def load_ntrip_parameters(ntrip_params_file, ntrip_version):

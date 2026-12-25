@@ -34,6 +34,7 @@ topic_groups:
     - '^/speed_limit$'
     - '^/usv/(mppi_thrust|thrust/.*|fcu_bridge/.*)$'
     - '^/mppi/.*'
+    - '^/nmpc/.*'
   nav2_planning_bt:
     - '^/(plan|plan_smoothed|local_plan|received_global_plan|transformed_global_plan)$'
     - '^/path/.*'

@@ -40,6 +40,8 @@ def configure(context):
     mode = arg('output_mode')
     input_mode = arg('thrust_input_mode')
     controller = arg('controller_id')
+    ppo_enabled = arg('ppo_enabled')
+    gp_enabled = arg('gp_enabled')
     contracts.validate_real_orin_contracts(
         vehicle, mavros_config,
         output_mode=mode, thrust_input_mode=input_mode, controller_id=controller,
@@ -66,6 +68,8 @@ def configure(context):
         enable_dynamic_tracker=dynamic_tracker_enabled,
         mppi_motion_model='fossen_3dof' if direct_thrust else 'lag_diffdrive',
         mppi_backend=arg('mppi_backend'),
+        nmpc_ppo_enabled=ppo_enabled,
+        nmpc_gp_enabled=gp_enabled,
     )
     global_cm = merged_nav2['global_costmap']['global_costmap']['ros__parameters']
     global_costmap_res = float(global_cm.get('resolution', 0.25))
@@ -102,6 +106,7 @@ def configure(context):
         enable_telemetry=arg('enable_telemetry') == 'true',
         telemetry_rate_hz=float(arg('telemetry_rate_hz')),
         lidar_enabled=arg('enable_lidar') == 'true',
+        controller_id=controller,
     )
 
     actions = [
@@ -139,6 +144,8 @@ def configure(context):
             enable_dynamic_tracker=arg('enable_dynamic_tracker'),
             mppi_motion_model='fossen_3dof' if direct_thrust else 'lag_diffdrive',
             mppi_backend=arg('mppi_backend'),
+            ppo_enabled=ppo_enabled,
+            gp_enabled=gp_enabled,
         ),
         Node(
             package='usv_fcu_bridge', executable='fcu_bridge_node', output='screen',
@@ -302,7 +309,12 @@ def generate_launch_description():
                               choices=['inverse_dynamics', 'mppi_thrust']),
         DeclareLaunchArgument('require_battery', default_value='', choices=['', 'false', 'true']),
         DeclareLaunchArgument('controller_id', default_value='FollowPath',
-                              choices=['FollowPath', 'FollowPathSafe', 'FollowPathCPU']),
+                              choices=['FollowPath', 'FollowPathSafe', 'FollowPathCPU',
+                                       'nmpc_controller']),
+        DeclareLaunchArgument('ppo_enabled', default_value='',
+                              choices=['', 'true', 'false']),
+        DeclareLaunchArgument('gp_enabled', default_value='',
+                              choices=['', 'true', 'false']),
         DeclareLaunchArgument('planner_id', default_value='HybridAStar',
                               choices=['HybridAStar', 'GridAStar2D']),
         DeclareLaunchArgument('mppi_backend', default_value='auto', choices=['auto', 'cuda', 'cpu']),
