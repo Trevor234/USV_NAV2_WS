@@ -23,6 +23,7 @@
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2_ros/buffer.hpp"
 #include "tf2_ros/transform_listener.hpp"
+#include "usv_fcu_bridge/direct_thrust_gate.hpp"
 #include "usv_fcu_bridge/hold_reverse_guard.hpp"
 #include "usv_fcu_bridge/propulsion_monitor.hpp"
 #include "usv_fcu_bridge/safety_monitor.hpp"
@@ -130,6 +131,7 @@ public:
     config.state_timeout_s = declare_parameter("state_timeout_s", config.state_timeout_s);
     config.odom_timeout_s = declare_parameter("odom_timeout_s", legacy_odom_timeout);
     config.cmd_timeout_s = declare_parameter("cmd_timeout_s", legacy_cmd_timeout);
+    cmd_timeout_s_ = config.cmd_timeout_s;
     config.geofence_center_x = declare_parameter("geofence_center_x", config.geofence_center_x);
     config.geofence_center_y = declare_parameter("geofence_center_y", config.geofence_center_y);
     config.geofence_radius = declare_parameter("geofence_radius", config.geofence_radius);
@@ -308,6 +310,8 @@ public:
         "/mavros/setpoint_velocity/cmd_vel", 1);
     }
 
+    cmd_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
+      "/cmd_vel", 1, [this](const geometry_msgs::msg::TwistStamped & msg) {onCommand(msg);});
     if (direct_thrust_) {
       thrust_sub_ = create_subscription<geometry_msgs::msg::Vector3Stamped>(
         "/usv/mppi_thrust", 1, [this](const geometry_msgs::msg::Vector3Stamped & msg) {
@@ -316,9 +320,6 @@ public:
             finite(msg.vector);
           thrust_demand_ = {msg.vector.x, msg.vector.y};
         });
-    } else {
-      cmd_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
-        "/cmd_vel", 1, [this](const geometry_msgs::msg::TwistStamped & msg) {onCommand(msg);});
     }
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
       "/odom", rclcpp::SensorDataQoS().keep_last(1),
@@ -444,6 +445,14 @@ public:
 private:
   void onCommand(const geometry_msgs::msg::TwistStamped & msg)
   {
+    if (direct_thrust_) {
+      vel_gate_time_ = {stampNs(msg.header.stamp), Steady::now()};
+      updateVelocityGate(
+        vel_gate_, msg.header.frame_id == "base_link", vel_gate_time_.source_ns > 0,
+        finite(msg.twist.linear) && finite(msg.twist.angular),
+        msg.twist.linear.x, msg.twist.angular.z);
+      return;
+    }
     cmd_time_ = {stampNs(msg.header.stamp), Steady::now()};
     inputs_.command_valid = msg.header.frame_id == "base_link" && cmd_time_.source_ns > 0 &&
       finite(msg.twist.linear) && finite(msg.twist.angular);
@@ -690,6 +699,13 @@ private:
     } else {
       thrust = thrust_demand_;
     }
+    if (direct_thrust_) {
+      const double vel_gate_age = sampleAge(
+        vel_gate_time_, now().nanoseconds(), Steady::now(), use_sim_time_);
+      const bool vel_gate_fresh = velocityGateFresh(vel_gate_, vel_gate_age, cmd_timeout_s_);
+      thrust = gateDirectThrust(
+        thrust, report.active(), vel_gate_fresh, hold_reverse_report_, inputs_.u);
+    }
 
     if (rc_pub_) {
       mavros_msgs::msg::OverrideRCIn message;
@@ -761,6 +777,8 @@ private:
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
   bool vrx_{}, direct_thrust_{}, use_sim_time_{};
+  VelocityGateState vel_gate_;
+  double cmd_timeout_s_{0.5};
   double cycle_seconds_{};
   double default_vx_min_{0.0}, default_vx_max_{0.8}, max_override_vx_{0.8};
   int64_t previous_tick_{};
@@ -784,6 +802,7 @@ private:
   double latest_roll_rad_{missing}, latest_pitch_rad_{missing}, latest_pitch_rate_radps_{0.0};
   double latest_yaw_rate_{0.0};
   SampleTime state_time_, odom_time_, cmd_time_, battery_time_, hold_time_, reverse_permit_time_;
+  SampleTime vel_gate_time_;
   std::string fcu_mode_, odom_frame_, fence_frame_;
   Thrust thrust_demand_;
   Velocity velocity_demand_;
