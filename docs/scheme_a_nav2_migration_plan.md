@@ -33,7 +33,7 @@
 ### MC-4 · 架构极简化原则（能简化尽量简化）
 - **最小包增量**：
   - 路线 2：**0 个新包**（直接在现有 `src/usv_mppi_cuda` 源码基础上增量扩展）；
-  - 路线 1 / 路线 3：**最多 1 个新包**（例如 `src/usv_mpc_controller`），将精简后的 `acados_generated/` C 源码作为该包私有静态库直接内嵌（复用 `usv_perception` 内嵌 `unitree_lidar_sdk` 的模式），**不再拆分为 `usv_acados` + 控制器两个包**。
+  - 路线 1 / 路线 3：**最多 1 个新包**（路线 1 为 `src/usv_nmpc_controller`），将精简后的 `acados_generated/` C 源码作为该包私有静态库直接内嵌（复用 `usv_perception` 内嵌 `unitree_lidar_sdk` 的模式），**不再拆分为 `usv_acados` + 控制器两个包**。
 - **模块独立可开关**：新增的 `eso_enabled`、`gp_enabled`、`ppo_enabled` 均默认 `false`，全关时退化为纯标称控制器且与基线行为一致，方便逐项调试与消融对照。
 - **不造新话题/新抽象层**：复用现有标准话题与诊断风格（JSON `/status` + `nav_msgs/Path` 预测轨迹）。
 
@@ -66,23 +66,23 @@
 
 ## 3. 路线 1 极简计划：保留 3-DOF 动力学 NMPC（完整迁移方案 A）
 
-> **详细逐阶段执行规范**：见 [route1_execution_plan.md](route1_execution_plan.md)（含精确文件树、已校验 SHA-256 模型清单、`SchemeACore` 接口、最小安全门控与 `R1-M0 ~ R1-M5` 验收门禁）。
+> **详细逐阶段执行规范**：见 [route1_execution_plan.md](route1_execution_plan.md)（含精确文件树、已校验 SHA-256 模型清单、`NmpcCore` 接口、Gemini Advisor + Codex CLI `auto-deepseek-v4-1-flash-1214` 协同工作流、最小安全门控与 `R1-M0 ~ R1-M5` 验收门禁）。
 
 ### 3.1 架构与极简边界
 
 ```text
 Nav2 controller_server (20 Hz, 标准不变)
- └── FollowPathSchemeA (新建单包 src/usv_scheme_a_controller, nav2_core::Controller)
-      ├── 每 4 拍 (5 Hz, dt=0.2s) 同步调用 SchemeACore:
+ └── nmpc_controller (新建单包 src/usv_nmpc_controller, nav2_core::Controller)
+      ├── 每 4 拍 (5 Hz, dt=0.2s) 同步调用 NmpcCore:
       │    GpResidualModel -> DualHypothesisGpTrustGate (WF-ESO)
-      │    -> HorizonPolicySnapshot (Z2-PPO) -> AcadosBackend (内嵌 dynamic 生成码)
+      │    -> HorizonPolicySnapshot (Z2-PPO) -> AcadosDynamicBackend (内嵌 dynamic 生成码)
       ├── 返回标准 TwistStamped (base_link) 走 velocity_smoother -> collision_monitor
-      └── 发布 /usv/mppi_thrust (复用现有侧信道名或泛型化，承载 [T_L, T_R])
+      └── 发布 /usv/mppi_thrust (复用现有侧信道名，承载 [T_L, T_R])
            └── fcu_bridge (mavros_rc_thrust, MANUAL)
                 └── [最小安全修补] 监听 /cmd_vel 急停零速 + HoldReverseGuard 负推力门控
 ```
 
-- **包增量**：仅 **1 个新包** `src/usv_scheme_a_controller`（将精简后的 `acados_generated/dynamic/` 编为私有静态库，不再单拆 `usv_acados` 包）。
+- **包增量**：仅 **1 个新包** `src/usv_nmpc_controller`（插件名 `nmpc_controller`，将精简后的 `acados_generated/dynamic/` 编为私有静态库，不再单拆 `usv_acados` 包）。
 - **源码复用清单（只抽纯算法，零进程外壳）**：
   - 从 `scheme_a` `v10.3 Route B` 抽取：`acados_generated/dynamic/*`、`acados_backend.{hpp,cpp}`、`model_api.{hpp,cpp}`、`usv_model_dynamic.{hpp,cpp}`、`p1_input_core.{hpp,cpp}`、`gp_predictor.{hpp,cpp}`、`p1_world_dob.hpp`、`p1_gp_trust_gate.hpp`、`p1_horizon_policy.{hpp,cpp}`；
   - 彻底丢弃：`regulator.cpp`、`solver_worker.cpp`、`p1_model_transaction`、`p1_engine_session`、`usv_research_interfaces`、`usv_safety`、WeAct 电源节点；
@@ -101,7 +101,7 @@ Nav2 controller_server (20 Hz, 标准不变)
 
 | 阶段 | 内容 | 验收门禁 | 预计周期 |
 | --- | --- | --- | --- |
-| **R1-M0** | 创建单包 `src/usv_scheme_a_controller`，内嵌 `acados` 动态码 + 抽取 `SchemeACore`，更新 `test_vehicle_params.py` 白名单 | x86 编译 0 警告；与 `scheme_a` 离线克隆推力误差 `≤ 1e-11 N`；水动力冲突自动降级 GP 单测通过 | 4–5 天 |
+| **R1-M0** | 创建单包 `src/usv_nmpc_controller`，内嵌 `acados` 动态码 + 抽取 `NmpcCore`，更新 `test_vehicle_params.py` 白名单 | x86 编译 0 警告；与 `scheme_a` 离线克隆推力误差 `≤ 1e-11 N`；水动力冲突自动降级 GP 单测通过 | 4–5 天 |
 | **R1-M1** | 实现标准 `nav2_core::Controller` 插件 + 5 Hz 分频 + `setPlan` 适配 + `param_builder.py` 注册 | `usv_sim_bringup`（`vrx_thrust`）闭环跑通直线与弯道，参数 100% 来自 `usv_vehicle_params.yaml` | 4–5 天 |
 | **R1-M2** | `fcu_bridge` 推力模式最小安全门控（联动 `/cmd_vel` 急停 + `HoldReverseGuard`）+ SITL 故障注入 | 障碍急停、模式非 `MANUAL`、船艏上翘 100% 截零 | 2–3 天 |
 | **R1-M3** | Orin ARM64 编译与 `deploy_orin.sh` 适配 + 推进器标定 + 湖试 P/L 与 MPPI 对比 | Orin 求解 P95 `< 5 ms`，零超时；按 `01_实船对比实验大纲.md` 执行配对 | 4–6 天 |
@@ -198,18 +198,19 @@ planner -> smoother -> controller_server (20 Hz)
 | **预计工期** | 2–3 周（不含推进器标定） | **1 周上线 ESO / 3–4 周全套** | 4–5 周 |
 
 ### 选型决策一句话指南
-- **要尽快发/补测现有 *Ocean Engineering* 论文实船数据** → 选 **路线 1**（1 个独立标准插件 `FollowPathSchemeA`，不重训、不改 Nav2 拓扑，仅给 `fcu_bridge` 补最小安全门控）。
+- **要尽快发/补测现有 *Ocean Engineering* 论文实船数据** → 选 **路线 1**（1 个独立标准插件包 `usv_nmpc_controller`，插件名 `nmpc_controller`，不重训、不改 Nav2 拓扑，仅给 `fcu_bridge` 补最小安全门控）。
 - **要最简单、最稳、带完整避障、直接提升现有实船能力** → 选 **路线 2（2A）**（0 新包、直接改 `usv_mppi_cuda` 源码、1 周先把世界系漂移 ESO 推下水见效）。
 - **除非有明确刚需“不用推力 `MANUAL`、又要无采样抖动的开阔水域厘米级跟踪”**，否则不建议首发选路线 3。
-- **Nav2 原生支持多插件并存**：路线 1（`FollowPathSchemeA`）与路线 2（`FollowPath`）互不冲突，可按优先级分期落地。
+- **Nav2 原生支持多插件并存**：路线 1（`nmpc_controller`）与路线 2（`FollowPath`）互不冲突，可按优先级分期落地。
 
 ---
 
 ## 7. 启动 M0 前决策签核表
 
-| 决策项 | 可选项 | 待确认 |
+| 决策项 | 可选项 | 状态 |
 | --- | --- | --- |
-| **1. 首发主路线** | `路线 1（1 个新包保留动力学 NMPC）` / `路线 2（0 新包扩展 usv_mppi_cuda）` / `路线 3A（acados 运动学 MPC）` / `路线 3B（社区 prox_mpc）` | 待确认 |
-| **2. 路线 1 源模型**（若选路线 1） | `v10.3 Route B（代价权重调制，默认）` / `兼容 v9_fix（参考整形 4800）` | 待确认 |
-| **3. 首轮闭环验收环境** | `x86 Gazebo (usv_sim_bringup)` / `ArduRover SITL` / `Orin 实船湖试` | 待确认 |
-| **4. 远端分支推送** | 仅保留本地提交 / 推送 `main` 与 `feat/scheme-a-controller` 到 GitHub | 待确认 |
+| **1. 首发主路线** | `路线 1（1 个新包 src/usv_nmpc_controller，插件 nmpc_controller）` / `路线 2` / `路线 3A` / `路线 3B` | **已确定：路线 1** |
+| **2. 执行协同模式** | `Gemini Advisor + Codex CLI (auto-deepseek-v4-1-flash-1214)` | **已确定** |
+| **3. 路线 1 源模型** | `v10.3 Route B（代价权重调制，默认）` / `兼容 v9_fix（参考整形 4800）` | 默认 `v10.3 Route B`（向下兼容 `v9_fix`） |
+| **4. 首轮闭环验收环境** | `x86 Gazebo (usv_sim_bringup)` / `ArduRover SITL` / `Orin 实船湖试` | 按 `R1-M0 → M5` 依次推进 |
+| **5. 远端分支推送** | 仅保留本地提交 / 推送 `main` 与 `feat/scheme-a-controller` 到 GitHub | 待确认 |
