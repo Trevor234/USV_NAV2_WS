@@ -26,6 +26,20 @@ nvcc=/usr/local/cuda/bin/nvcc
 if [[ ! -x $nvcc ]]; then nvcc=$(command -v nvcc) || die '找不到 nvcc。'; fi
 cuda_version=$("$nvcc" --version)
 [[ $cuda_version == *'release 13.2,'* ]] || die '需要 CUDA 13.2。'
+acados_dir=
+for candidate in "${ACADOS_SOURCE_DIR:-}" /opt/acados "${HOME:+$HOME/acados}"; do
+    [[ -n $candidate ]] || continue
+    if [[ -f $candidate/include/acados_c/ocp_nlp_interface.h &&
+        -f $candidate/lib/libacados.so ]]; then
+        acados_dir=$candidate
+        break
+    fi
+done
+[[ -n $acados_dir ]] ||
+    die '未找到 acados（已检查 ACADOS_SOURCE_DIR、/opt/acados、$HOME/acados）。'
+acados_elf=$(file -b -- "$acados_dir/lib/libacados.so")
+[[ $acados_elf == *'ARM aarch64'* ]] ||
+    die "acados 非 ARM aarch64 ELF：$acados_dir/lib/libacados.so"
 revision=$(git -C "$workspace" rev-parse --short=12 HEAD)
 release_id=${1:-$(date -u +%Y%m%dT%H%M%SZ)-$revision}
 valid_release_id "$release_id" || die 'release_id 只能包含字母、数字、点、下划线及连字符，且须以字母或数字开头。'
@@ -56,6 +70,7 @@ printf '%s\n' "$revision" > "$release/.source-head"
         ROS_PYTHON_VERSION PYTHONPATH LD_LIBRARY_PATH
     export PATH="/usr/bin:/bin:$PATH"
     export MAKEFLAGS=-j2 CMAKE_BUILD_PARALLEL_LEVEL=2
+    export ACADOS_SOURCE_DIR="$acados_dir"
     set +u
     # shellcheck disable=SC1091
     source /opt/ros/jazzy/setup.bash
@@ -84,6 +99,7 @@ printf '%s\n' "$revision" > "$release/.source-head"
     ros2 run usv_mppi_cuda bench_mppi_cuda --backend cuda --model lag_diffdrive \
         --batch-sizes 1024 --time-steps 40 --iters 1 --warmup 0
     ros2 run usv_perception bench_water_filter --backend cuda --points 1000 --iters 1
+    ros2 run usv_nmpc_controller bench_nmpc --iters 5
     ros2 launch usv_nav2_bringup real_orin.launch.py --show-args
 ) |& tee "$release/deploy.log"
 

@@ -61,6 +61,27 @@ fi
 version g++
 version cmake
 
+section acados
+acados_dir=
+for candidate in "${ACADOS_SOURCE_DIR:-}" /opt/acados "${HOME:+$HOME/acados}"; do
+    [[ -n $candidate ]] || continue
+    if [[ -f $candidate/include/acados_c/ocp_nlp_interface.h &&
+        -f $candidate/lib/libacados.so ]]; then
+        acados_dir=$candidate
+        break
+    fi
+done
+if [[ -n $acados_dir ]]; then
+    printf 'ACADOS_SOURCE_DIR: %s\n' "$acados_dir"
+    acados_elf=$(file -b -- "$acados_dir/lib/libacados.so")
+    printf 'libacados.so: %s\n' "$acados_elf"
+    if [[ $(uname -m) == aarch64 && $acados_elf != *'ARM aarch64'* ]]; then
+        printf 'WARN: libacados.so is not ARM aarch64 on aarch64 host\n'
+    fi
+else
+    printf 'WARN: acados not found (checked ACADOS_SOURCE_DIR, /opt/acados, $HOME/acados)\n'
+fi
+
 section 'ROS and simulation packages'
 printf 'Active ROS_DISTRO: %s\n' "${ROS_DISTRO:-unset}"
 setups=(/opt/ros/*/setup.bash)
