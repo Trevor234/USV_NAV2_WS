@@ -2,7 +2,7 @@
 
 ## 工作空间与依赖边界
 
-- 所有源码、配置和文档修改限定在 `/home/trevor/usv_nav2_ws`，临时构建产物按任务要求处理。旧工作空间 `/home/trevor/USV` 严禁修改，只允许只读核对其中的 YAML 配置和 `vrx_model.py` / `vrx_model.yaml`。
+- 所有源码、配置和文档修改限定在 `/home/trevor/usv_nav2_ws` 与 `/home/trevor/usv_nav2_scheme_a_wt`（同属一个 Git 仓库的主工作树与链接工作树），临时构建产物按任务要求处理。旧工作空间 `/home/trevor/USV` 严禁修改，只允许只读核对其中的 YAML 配置和 `vrx_model.py` / `vrx_model.yaml`。
 - 严禁访问或修改板端既有的 `/home/trevor/usv_mpc_ws_scheme_a`。端侧目标为 Jetson Orin Nano Super、Ubuntu 24.04、JetPack 7.2.2、CUDA 13.2（`sm_87`）和 ROS 2 Jazzy。
 - 严禁把 SSH 密码、NTRIP 凭据和其他私密信息写入仓库文件。凭据由部署环境单独提供。
 - `usv_sim_bringup` 只可向端侧包建立依赖。所有十一个活跃端侧包（`usv_description`、`usv_localization`、`usv_perception`、`usv_cloud_filter`、`point_lio`、`usv_mppi_cuda`、`usv_fcu_bridge`、`usv_mission_adapter`、`usv_navigation`、`my_mapping_launcher`、`usv_nav2_bringup`；以及经 `COLCON_IGNORE` 归档的可选包）的构建、测试、运行及传递依赖均禁止引入 `usv_sim_bringup`、`gz`、VRX、Gazebo 及其桥接包。端侧必须能执行 `colcon build --packages-ignore usv_sim_bringup`。Nav2 组件按包选择，Jazzy 上游 `nav2_bringup` 会传递引入 Gazebo。
