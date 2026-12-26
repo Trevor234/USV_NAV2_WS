@@ -154,6 +154,7 @@ if(BUILD_TESTING)
   )
 
   ament_add_gtest(test_nmpc_plugin test/test_nmpc_plugin.cpp)
+  add_dependencies(test_nmpc_plugin usv_nmpc_controller)
   target_compile_options(test_nmpc_plugin PRIVATE -Wall -Wextra -Wpedantic)
   target_link_options(test_nmpc_plugin PRIVATE "LINKER:--no-as-needed")
   target_link_libraries(test_nmpc_plugin

@@ -62,19 +62,19 @@ NmpcCore::NmpcCore(const NmpcConfig & cfg)
 : cfg_(cfg),
   backend_(cfg_.hydro, cfg_.T_min, cfg_.T_max, cfg_.dT_max),
   trust_gate_(cfg_.hydro, make_eso_config(cfg_), make_trust_config(cfg_)),
-  gp_hash_matched_(GpMeanPredictor::hydro_matches_gp_nominal(cfg_.hydro))
+  gp_hash_matched_(GpMeanPredictor::hydro_matches_gp_nominal(cfg_.hydro)),
+  active_beta_gp_(
+    cfg_.gp_enabled ? (cfg_.eso_enabled ? trust_gate_.beta_gp() : 1.0) : 0.0)
 {
 }
 
 NmpcStepOutput NmpcCore::step(
   const Vector6d & current_state,
-  const ReferenceInput & ref_input,
   const ReferenceCache & ref_cache,
   double cruise_override,
   double dt_ctrl,
   const CollisionCheckFn & collision_check)
 {
-  (void)ref_input;
   NmpcStepOutput out;
   out.gp_hash_matched = gp_hash_matched_;
 
@@ -116,7 +116,6 @@ NmpcStepOutput NmpcCore::step(
   const bool heading_jump = !std::isfinite(heading_error) ||
     std::abs(heading_error) > 0.75 * kPi;
   if (heading_jump) {
-    backend_.reset_warm_start();
     gate_cand.reset();
     win_active = false;
     win_elapsed = 0.0;
@@ -132,17 +131,19 @@ NmpcStepOutput NmpcCore::step(
     win_integral += prev_anchor_ * dt_step;
   }
   const bool window_ready =
-    win_active && (win_elapsed >= kEstimatorUpdateDt - 1e-3);
+    win_active && (win_elapsed >= kEstimatorUpdateDt - 0.5 * kNmpcCtrlDt);
   const bool run_window_update = !has_pol || window_ready;
+  Eigen::Vector2d policy_prev_thrust = prev_anchor_;
   if (window_ready) {
     const Eigen::Vector2d u_avg_02s = win_integral / win_elapsed;
+    policy_prev_thrust = u_avg_02s;
     if (cfg_.eso_enabled) {
       Eigen::Vector3d gp_prev = Eigen::Vector3d::Zero();
       if (cfg_.gp_enabled) {
         Vector6d h1_prev = win_start;
         h1_prev.tail<3>() = gate_cand.h1_filtered_or_prev_velocity(win_start);
         gp_prev = GpMeanPredictor::predict_mean(
-          make_gp_input(h1_prev, u_avg_02s)).mean;
+          make_gp_input(h1_prev, u_avg_02s)).mean * (win_elapsed / kNmpcDt);
       }
       (void)gate_cand.update(
         win_start, u_avg_02s, current_state, gp_prev, win_elapsed);
@@ -175,7 +176,7 @@ NmpcStepOutput NmpcCore::step(
     Vector6d h1_curr = current_state;
     h1_curr.tail<3>() = gate_cand.h1_filtered_or_prev_velocity(current_state);
     gp_step_res = GpMeanPredictor::predict_mean(
-      make_gp_input(h1_curr, prev_anchor_)).mean;
+      make_gp_input(h1_curr, policy_prev_thrust)).mean;
   }
 
   const double cruise = cruise_override >= 0.0 ?
@@ -184,7 +185,7 @@ NmpcStepOutput NmpcCore::step(
   in.state6 = current_state;
   in.cache = &ref_cache;
   in.prog_idx = prog_cand;
-  in.prev_thrust = prev_anchor_;
+  in.prev_thrust = policy_prev_thrust;
   in.force_world = eso_cand.force_world();
   in.moment_r = eso_cand.moment_r();
   in.beta_gp = beta_gp_cand;
@@ -199,7 +200,12 @@ NmpcStepOutput NmpcCore::step(
   PolicyOutput pol;
   if (run_window_update) {
     if (cfg_.ppo_enabled) {
-      pol = policy_.evaluate_ppo_candidate(in, policy_cand);
+      if (heading_jump) {
+        PpoWeightPolicy fresh_policy;
+        pol = fresh_policy.evaluate_ppo_candidate(in, policy_cand);
+      } else {
+        pol = policy_.evaluate_ppo_candidate(in, policy_cand);
+      }
     } else {
       pol = policy_.step_analytic_prior(in);
     }
@@ -257,7 +263,7 @@ NmpcStepOutput NmpcCore::step(
 
   Eigen::Matrix<double, 3, 21> stage_residuals =
     Eigen::Matrix<double, 3, 21>::Zero();
-  const bool warm_start = backend_.has_warm_start();
+  const bool warm_start = backend_.has_warm_start() && !heading_jump;
   if (warm_start) {
     const auto & warm_x = backend_.get_warm_x();
     const auto & warm_u = backend_.get_warm_u();
@@ -297,7 +303,8 @@ NmpcStepOutput NmpcCore::step(
   backend_.set_anchor(prev_anchor_);
   SolveResult solve_res;
   backend_.solve(
-    current_state, ref, stage_residuals, chi_path, &solve_res, dt_step);
+    current_state, ref, stage_residuals, chi_path, &solve_res, dt_step,
+    heading_jump);
   out.solve_ms = solve_res.solver_time_ms;
   if (!solve_res.ok || !solve_res.finite ||
     !solve_res.x.allFinite() || !solve_res.u.allFinite())
@@ -326,6 +333,8 @@ NmpcStepOutput NmpcCore::step(
   backend_.accept_candidate(solve_res, dt_step);
   if (policy_cand.valid) {
     policy_.commit_candidate(policy_cand);
+  } else if (heading_jump) {
+    policy_.reset();
   }
   prog_idx_ = prog_cand;
   trust_gate_ = gate_cand;
@@ -377,6 +386,16 @@ void NmpcCore::reset()
 void NmpcCore::reset_path_progress()
 {
   prog_idx_ = -1;
+}
+
+void NmpcCore::notify_zero_thrust_applied()
+{
+  backend_.reset_warm_start();
+  prev_anchor_.setZero();
+  window_active_ = false;
+  window_start_state_.setZero();
+  window_elapsed_s_ = 0.0;
+  window_thrust_integral_.setZero();
 }
 
 Eigen::Matrix<double, kPGSize, 1> NmpcCore::backend_p_global() const

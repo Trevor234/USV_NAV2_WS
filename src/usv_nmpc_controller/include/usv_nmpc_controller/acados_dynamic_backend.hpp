@@ -44,7 +44,8 @@ public:
     const Eigen::Ref<const Eigen::MatrixXd> & stage_residuals,
     const Eigen::Ref<const Eigen::VectorXd> & path_tangent,
     SolveResult * out,
-    double stage0_dt_s = kNmpcDt);
+    double stage0_dt_s = kNmpcDt,
+    bool ignore_warm_start = false);
 
   void accept_candidate(const SolveResult & candidate, double dt_ctrl = kNmpcDt);
 

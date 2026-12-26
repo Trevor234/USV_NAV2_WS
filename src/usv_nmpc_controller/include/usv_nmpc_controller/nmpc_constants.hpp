@@ -88,8 +88,6 @@ inline constexpr double kHeadingPriorKCrab = 0.05;
 inline constexpr double kHeadingPriorKKappa = 0.50;
 inline constexpr double kHeadingPriorPsiMaxRad = 0.25;
 inline constexpr double kReferenceLeadS = 0.20;
-inline constexpr double kFrozenLeadS = kReferenceLeadS;
-inline constexpr double kBoxFrozenLeadS = 0.26;
 
 // Policy observation / policy constants.
 inline constexpr int kPpoObsDim = 80;

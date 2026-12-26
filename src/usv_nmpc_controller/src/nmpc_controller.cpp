@@ -171,7 +171,6 @@ public:
       reference_error_.clear();
       telemetry_ = Telemetry{};
       plan_ = Path{};
-      ref_input_ = ReferenceInput{};
       ref_cache_ = ReferenceCache{};
       path_transform_ = PathTransform{};
 
@@ -219,7 +218,6 @@ public:
     tf_.reset();
     clock_.reset();
     plan_ = Path{};
-    ref_input_ = ReferenceInput{};
     ref_cache_ = ReferenceCache{};
     path_transform_ = PathTransform{};
     trajectory_msg_ = Path{};
@@ -337,7 +335,6 @@ public:
     reference_dirty_ = true;
     if (plan_.poses.empty() || plan_.header.frame_id.empty()) {
       path_transform_ = PathTransform{};
-      ref_input_ = ReferenceInput{};
       ref_cache_ = ReferenceCache{};
       return;
     }
@@ -439,6 +436,9 @@ public:
         throw nav2_core::NoValidControl(
           reference_error_.empty() ? "USV NMPC reference path is invalid" : reference_error_);
       }
+      if (transform_updated) {
+        core_->reset_path_progress();
+      }
     }
 
     const double effective_cruise = std::max(0.0, std::min(cfg_.cruise_speed, speed_limit_));
@@ -461,7 +461,7 @@ public:
     NmpcStepOutput out;
     try {
       out = core_->step(
-        state6, ref_input_, ref_cache_, effective_cruise, dt_ctrl, collision_cb);
+        state6, ref_cache_, effective_cruise, dt_ctrl, collision_cb);
     } catch (const std::exception & e) {
       out = NmpcStepOutput{};
       out.error = e.what();
@@ -471,6 +471,9 @@ public:
       telemetry_.collision_blocked = out.collision_blocked;
       telemetry_.pending = true;
       publishThrust(now, 0.0, 0.0);
+      core_->notify_zero_thrust_applied();
+      last_tick_time_ = now;
+      has_prev_tick_ = true;
       throw nav2_core::NoValidControl(e.what());
     }
     if (!out.valid) {
@@ -480,6 +483,9 @@ public:
       telemetry_.collision_blocked = out.collision_blocked;
       telemetry_.pending = true;
       publishThrust(now, 0.0, 0.0);
+      core_->notify_zero_thrust_applied();
+      last_tick_time_ = now;
+      has_prev_tick_ = true;
       throw nav2_core::NoValidControl(
         out.error.empty() ? "USV NMPC failed to find a valid trajectory" : out.error);
     }
@@ -651,7 +657,7 @@ private:
 
   bool rebuildReferenceLocked()
   {
-    ref_input_ = ReferenceInput{};
+    ReferenceInput ref_input;
     ref_cache_ = ReferenceCache{};
     reference_error_.clear();
     reference_dirty_ = true;
@@ -828,27 +834,26 @@ private:
       }
     }
 
-    ref_input_.path.resize(count);
-    ref_input_.profile.resize(count);
+    ref_input.path.resize(count);
+    ref_input.profile.resize(count);
     for (std::size_t i = 0; i < count; ++i) {
-      ref_input_.path[i] = {sample_x[i], sample_y[i], headings[i]};
-      ref_input_.profile[i] = {
+      ref_input.path[i] = {sample_x[i], sample_y[i], headings[i]};
+      ref_input.profile[i] = {
         speeds[i], accelerations[i], yaw_rates[i], times[i]};
     }
     const auto stamp = plan_.header.stamp;
     if (stamp.sec != 0 || stamp.nanosec != 0) {
-      ref_input_.path_stamp = {
+      ref_input.path_stamp = {
         static_cast<int>(stamp.sec), static_cast<int>(stamp.nanosec)};
-      ref_input_.profile_stamp = ref_input_.path_stamp;
+      ref_input.profile_stamp = ref_input.path_stamp;
     }
     ++ref_sequence_;
-    ref_input_.path_sequence = ref_sequence_;
-    ref_input_.profile_sequence = ref_sequence_;
+    ref_input.path_sequence = ref_sequence_;
+    ref_input.profile_sequence = ref_sequence_;
     try {
-      ref_cache_ = ReferenceCache::build(ref_input_, target_speed, 0.6);
+      ref_cache_ = ReferenceCache::build(ref_input, target_speed, 0.6);
     } catch (const std::exception & e) {
       reference_error_ = e.what();
-      ref_input_ = ReferenceInput{};
       ref_cache_ = ReferenceCache{};
       reference_dirty_ = true;
       return false;
@@ -937,7 +942,6 @@ private:
   std::vector<std::pair<double, double>> footprint_points_;
   Path plan_;
   Path trajectory_msg_;
-  ReferenceInput ref_input_;
   ReferenceCache ref_cache_;
   PathTransform path_transform_;
   Telemetry telemetry_;

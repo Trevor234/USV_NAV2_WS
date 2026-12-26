@@ -260,6 +260,28 @@ protected:
     return pose;
   }
 
+  geometry_msgs::msg::PoseStamped makeRobotPose(
+    double x, std::int64_t stamp_ns) const
+  {
+    geometry_msgs::msg::PoseStamped pose;
+    pose.header.frame_id = "odom";
+    pose.header.stamp = rclcpp::Time(stamp_ns);
+    pose.pose.position.x = x;
+    pose.pose.orientation.w = 1.0;
+    return pose;
+  }
+
+  bool setMapToOdom(double x, std::int64_t stamp_ns)
+  {
+    geometry_msgs::msg::TransformStamped map_to_odom;
+    map_to_odom.header.frame_id = "map";
+    map_to_odom.child_frame_id = "odom";
+    map_to_odom.header.stamp = rclcpp::Time(stamp_ns);
+    map_to_odom.transform.translation.x = x;
+    map_to_odom.transform.rotation.w = 1.0;
+    return tf_->setTransform(map_to_odom, "nmpc_plugin_test", false);
+  }
+
   bool paintObstacle(
     double x_min, double y_min, double x_max, double y_max,
     unsigned char cost)
@@ -452,6 +474,24 @@ TEST_F(NmpcPluginTest, ObstacleCollisionZeroThrustAndThrow)
   EXPECT_DOUBLE_EQ(thrust.vector.x, 0.0);
   EXPECT_DOUBLE_EQ(thrust.vector.y, 0.0);
 
+  ASSERT_TRUE(paintObstacle(1.0, -0.5, 2.0, 0.5, 0));
+  ASSERT_TRUE(setClockNs(1100000000LL));
+  thrust_messages_.clear();
+  geometry_msgs::msg::TwistStamped resumed_command;
+  ASSERT_NO_THROW(
+    resumed_command = controller_->computeVelocityCommands(pose, velocity, nullptr));
+  EXPECT_EQ(resumed_command.header.frame_id, "base_link");
+  EXPECT_TRUE(std::isfinite(resumed_command.twist.linear.x));
+  EXPECT_TRUE(std::isfinite(resumed_command.twist.angular.z));
+  ASSERT_TRUE(waitUntil(
+    [this]() {
+      return !thrust_messages_.empty();
+    }, std::chrono::milliseconds(500)));
+  const auto & resumed_thrust = thrust_messages_.back();
+  EXPECT_EQ(resumed_thrust.header.frame_id, "base_link");
+  EXPECT_LE(std::abs(resumed_thrust.vector.x), 80.0 * 0.05 + 1e-2);
+  EXPECT_LE(std::abs(resumed_thrust.vector.y), 80.0 * 0.05 + 1e-2);
+
   deactivateAndCleanupController();
 }
 
@@ -513,6 +553,70 @@ TEST_F(NmpcPluginTest, ReplanGoalContinuityAndSpeedLimit)
   EXPECT_LE(std::abs(last_thrust.vector.x - prev_replan_left), 80.0 * 0.05 + 1e-2);
   EXPECT_LE(std::abs(last_thrust.vector.y - prev_replan_right), 80.0 * 0.05 + 1e-2);
 
+  spinFor(std::chrono::milliseconds(50));
+  ASSERT_TRUE(has_status_);
+  const auto status = nlohmann::json::parse(latest_status_);
+  EXPECT_EQ(status.at("solve_count").get<std::uint64_t>(), 4u);
+
+  deactivateAndCleanupController();
+}
+
+TEST_F(NmpcPluginTest, TransformJumpResetsPathProgress)
+{
+  ASSERT_TRUE(configureAndActivate());
+  ASSERT_TRUE(setClockNs(1000000000LL));
+  ASSERT_TRUE(setMapToOdom(0.0, 1000000000LL));
+
+  auto path = makeStraightPath(20.0);
+  path.header.frame_id = "map";
+  for (auto & pose : path.poses) {
+    pose.header.frame_id = "map";
+  }
+  controller_->setPlan(path);
+
+  const geometry_msgs::msg::Twist velocity;
+  const std::int64_t tick_stamps_ns[3] = {
+    1000000000LL, 1050000000LL, 1100000000LL};
+  const double robot_x[3] = {0.0, 0.05, 0.10};
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(setClockNs(tick_stamps_ns[i])) << "tick " << i;
+    ASSERT_TRUE(setMapToOdom(0.0, tick_stamps_ns[i])) << "tick " << i;
+    const auto pose = makeRobotPose(robot_x[i], tick_stamps_ns[i]);
+    geometry_msgs::msg::TwistStamped command;
+    ASSERT_NO_THROW(
+      command = controller_->computeVelocityCommands(pose, velocity, nullptr))
+      << "tick " << i;
+    EXPECT_EQ(command.header.frame_id, "base_link") << "tick " << i;
+    EXPECT_TRUE(std::isfinite(command.twist.linear.x)) << "tick " << i;
+    EXPECT_TRUE(std::isfinite(command.twist.angular.z)) << "tick " << i;
+    ASSERT_TRUE(waitForStatusSolveCount(
+      static_cast<std::uint64_t>(i + 1), std::chrono::milliseconds(1000)))
+      << "tick " << i;
+  }
+
+  ASSERT_TRUE(setMapToOdom(2.5, 1150000000LL));
+  ASSERT_TRUE(setClockNs(1150000000LL));
+  thrust_messages_.clear();
+
+  const auto jumped_pose = makeRobotPose(2.5, 1150000000LL);
+  geometry_msgs::msg::TwistStamped jumped_command;
+  ASSERT_NO_THROW(
+    jumped_command = controller_->computeVelocityCommands(
+      jumped_pose, velocity, nullptr));
+  EXPECT_EQ(jumped_command.header.frame_id, "base_link");
+  EXPECT_TRUE(std::isfinite(jumped_command.twist.linear.x));
+  EXPECT_TRUE(std::isfinite(jumped_command.twist.angular.z));
+
+  ASSERT_TRUE(waitUntil(
+    [this]() {
+      return !thrust_messages_.empty();
+    }, std::chrono::milliseconds(500)));
+  const auto & jumped_thrust = thrust_messages_.back();
+  EXPECT_EQ(jumped_thrust.header.frame_id, "base_link");
+  EXPECT_TRUE(std::isfinite(jumped_thrust.vector.x));
+  EXPECT_TRUE(std::isfinite(jumped_thrust.vector.y));
+
+  ASSERT_TRUE(waitForStatusSolveCount(4u, std::chrono::milliseconds(1000)));
   spinFor(std::chrono::milliseconds(50));
   ASSERT_TRUE(has_status_);
   const auto status = nlohmann::json::parse(latest_status_);

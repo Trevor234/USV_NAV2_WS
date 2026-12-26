@@ -23,8 +23,6 @@ struct WorldFrameEsoConfig
   double max_innov_moment_nm = kEsoMaxInnovMomentNm;
   double min_dt_s = kEsoMinDtS;
   double max_dt_s = kEsoMaxDtS;
-  bool compensate_delay_prediction = true;
-  bool filter_velocity_for_mpc = true;
 };
 
 class WorldFrameEso

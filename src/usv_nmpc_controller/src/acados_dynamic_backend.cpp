@@ -282,7 +282,8 @@ bool AcadosDynamicBackend::solve(
   const Eigen::Ref<const Eigen::MatrixXd> & stage_residuals,
   const Eigen::Ref<const Eigen::VectorXd> & path_tangent,
   SolveResult * out,
-  double stage0_dt_s)
+  double stage0_dt_s,
+  bool ignore_warm_start)
 {
   Impl & d = *impl_;
   if (out == nullptr) {
@@ -308,7 +309,8 @@ bool AcadosDynamicBackend::solve(
 
   *out = SolveResult{};
 
-  if (d.has_warm) {
+  const bool use_warm = d.has_warm && !ignore_warm_start;
+  if (use_warm) {
     const double current_psi = x0(2);
     const double shift = std::round(
       (current_psi - d.warm_x(2, 0)) / kTwoPi) * kTwoPi;
@@ -352,7 +354,7 @@ bool AcadosDynamicBackend::solve(
   Eigen::Matrix<double, USV_DYN_NMPC_NX, 1> x_guess;
   Eigen::Matrix<double, USV_DYN_NMPC_NU, 1> u_guess;
   for (int k = 0; k <= kNmpcN; ++k) {
-    if (d.has_warm) {
+    if (use_warm) {
       x_guess.head<6>() = d.warm_x.col(k);
       x_guess.tail<2>() = (k == 0) ? d.anchor : d.warm_u.col(k - 1);
     } else {
@@ -361,7 +363,7 @@ bool AcadosDynamicBackend::solve(
     ocp_nlp_out_set(d.config, d.dims, d.nlp_out, d.nlp_in, k, "x", x_guess.data());
   }
   for (int k = 0; k < kNmpcN; ++k) {
-    if (d.has_warm) {
+    if (use_warm) {
       u_guess = d.warm_u.col(k);
     } else {
       u_guess.setZero();

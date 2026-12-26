@@ -154,7 +154,7 @@ RunResult run_case(bool ppo_enabled, int iters)
 
   for (int i = 0; i < iters; ++i) {
     const usv_nmpc_controller::NmpcStepOutput out = core.step(
-      state, ref, cache, -1.0, usv_nmpc_controller::kNmpcCtrlDt);
+      state, cache, -1.0, usv_nmpc_controller::kNmpcCtrlDt);
     if (!out.valid) {
       result.ok = false;
       result.error = out.error;

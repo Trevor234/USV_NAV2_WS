@@ -699,7 +699,7 @@ TEST(NmpcCoreTest, AcadosMultiInstanceIsolation)
     state << 0.0, 0.0, 0.0, 1.0, 0.0, 0.0;
     for (int step = 0; step < 5; ++step) {
       const auto idx = static_cast<std::size_t>(step);
-      outputs[idx] = core.step(state, ref, cache, 1.0, kNmpcDt);
+      outputs[idx] = core.step(state, cache, 1.0, kNmpcDt);
       ASSERT_TRUE(outputs[idx].valid)
         << "isolated step " << step << " failed: " << outputs[idx].error;
       state = model.forward(
@@ -722,8 +722,8 @@ TEST(NmpcCoreTest, AcadosMultiInstanceIsolation)
 
   for (int step = 0; step < 5; ++step) {
     const auto idx = static_cast<std::size_t>(step);
-    const auto out_a = core_a.step(state_a, ref, cache, 1.0, kNmpcDt);
-    const auto out_b = core_b.step(state_b, ref, cache, 1.0, kNmpcDt);
+    const auto out_a = core_a.step(state_a, cache, 1.0, kNmpcDt);
+    const auto out_b = core_b.step(state_b, cache, 1.0, kNmpcDt);
     ASSERT_TRUE(out_a.valid) << "A interleaved step " << step << ": " << out_a.error;
     ASSERT_TRUE(out_b.valid) << "B interleaved step " << step << ": " << out_b.error;
     expect_outputs_near(out_a, iso_a[idx], "A[" + std::to_string(step) + "]");
@@ -875,7 +875,7 @@ TEST(NmpcCoreTest, Mc1HydroPriorityAndHashMismatch)
   state << 0.0, 0.0, 0.0, 0.8, 0.0, 0.0;
 
   for (int step = 0; step < 5; ++step) {
-    const auto out = core.step(state, ref, cache, 0.9, kNmpcDt);
+    const auto out = core.step(state, cache, 0.9, kNmpcDt);
     EXPECT_TRUE(out.valid) << "step " << step << ": " << out.error;
     EXPECT_TRUE(std::isfinite(out.T_left)) << "step " << step;
     EXPECT_TRUE(std::isfinite(out.T_right)) << "step " << step;
@@ -908,7 +908,7 @@ TEST(NmpcCoreTest, ClosedLoopSmokePAndL)
     double distance = 0.0;
 
     for (int tick = 0; tick < 25; ++tick) {
-      const auto out = core.step(state, ref, cache, 1.2, kNmpcDt);
+      const auto out = core.step(state, cache, 1.2, kNmpcDt);
       ASSERT_TRUE(out.valid) << "tick " << tick << ": " << out.error;
       ASSERT_TRUE(std::isfinite(out.T_left)) << "tick " << tick;
       ASSERT_TRUE(std::isfinite(out.T_right)) << "tick " << tick;
@@ -953,7 +953,7 @@ TEST(NmpcCoreTest, HeadingJumpResetGuard)
   state << 0.0, 0.0, 0.0, 1.0, 0.0, 0.0;
 
   for (int tick = 0; tick < 3; ++tick) {
-    const auto out = core.step(state, ref, cache, 1.0, kNmpcDt);
+    const auto out = core.step(state, cache, 1.0, kNmpcDt);
     ASSERT_TRUE(out.valid) << "pre-jump tick " << tick << ": " << out.error;
     ASSERT_TRUE(std::isfinite(out.T_left));
     ASSERT_TRUE(std::isfinite(out.T_right));
@@ -962,7 +962,7 @@ TEST(NmpcCoreTest, HeadingJumpResetGuard)
   }
 
   state(2) += kPi;
-  const auto jump_out = core.step(state, ref, cache, 1.0, kNmpcDt);
+  const auto jump_out = core.step(state, cache, 1.0, kNmpcDt);
   EXPECT_TRUE(jump_out.valid) << "jump step: " << jump_out.error;
   EXPECT_TRUE(std::isfinite(jump_out.T_left));
   EXPECT_TRUE(std::isfinite(jump_out.T_right));
@@ -976,7 +976,7 @@ TEST(NmpcCoreTest, HeadingJumpResetGuard)
   core.reset();
   core.reset_path_progress();
   for (int tick = 0; tick < 5; ++tick) {
-    const auto out = core.step(state, ref, cache, 1.0, kNmpcDt);
+    const auto out = core.step(state, cache, 1.0, kNmpcDt);
     EXPECT_TRUE(out.valid) << "post-reset tick " << tick << ": " << out.error;
     EXPECT_TRUE(std::isfinite(out.T_left));
     EXPECT_TRUE(std::isfinite(out.T_right));
@@ -1070,8 +1070,8 @@ TEST(NmpcCoreTest, CandidateRollbackOnCollisionPreservesPolicyAndWarmStart)
   Vector6d state;
   state << 0.0, 0.0, 0.0, 1.0, 0.0, 0.0;
   for (int step = 0; step < 5; ++step) {
-    const auto out = core.step(state, ref, cache, 1.0, kNmpcCtrlDt);
-    const auto shadow_out = shadow.step(state, ref, cache, 1.0, kNmpcCtrlDt);
+    const auto out = core.step(state, cache, 1.0, kNmpcCtrlDt);
+    const auto shadow_out = shadow.step(state, cache, 1.0, kNmpcCtrlDt);
     ASSERT_TRUE(out.valid) << "warmup " << step << ": " << out.error;
     ASSERT_TRUE(shadow_out.valid)
       << "shadow warmup " << step << ": " << shadow_out.error;
@@ -1081,7 +1081,7 @@ TEST(NmpcCoreTest, CandidateRollbackOnCollisionPreservesPolicyAndWarmStart)
   }
 
   const auto collided = core.step(
-    state, ref, cache, 1.0, kNmpcCtrlDt,
+    state, cache, 1.0, kNmpcCtrlDt,
     [](const Eigen::Matrix<double, 6, kNmpcN + 1> &) {return true;});
   EXPECT_FALSE(collided.valid);
   EXPECT_TRUE(collided.collision_blocked);
@@ -1093,8 +1093,8 @@ TEST(NmpcCoreTest, CandidateRollbackOnCollisionPreservesPolicyAndWarmStart)
   EXPECT_GE(collided.beta_gp, 0.0);
   EXPECT_LE(collided.beta_gp, 1.0);
 
-  const auto next_core = core.step(state, ref, cache, 1.0, kNmpcCtrlDt);
-  const auto next_shadow = shadow.step(state, ref, cache, 1.0, kNmpcCtrlDt);
+  const auto next_core = core.step(state, cache, 1.0, kNmpcCtrlDt);
+  const auto next_shadow = shadow.step(state, cache, 1.0, kNmpcCtrlDt);
   ASSERT_TRUE(next_core.valid) << "post-rollback: " << next_core.error;
   ASSERT_TRUE(next_shadow.valid)
     << "shadow post-rollback: " << next_shadow.error;
@@ -1117,7 +1117,7 @@ TEST(NmpcCoreTest, Stage0RateConstraint20HzEnforcesDtCtrl)
   double prev_t_right = 0.0;
   double max_delta = 0.0;
   for (int tick = 0; tick < 20; ++tick) {
-    const auto out = core.step(state, ref, cache, 1.2, kNmpcCtrlDt);
+    const auto out = core.step(state, cache, 1.2, kNmpcCtrlDt);
     ASSERT_TRUE(out.valid) << "tick " << tick << ": " << out.error;
     ASSERT_TRUE(std::isfinite(out.T_left)) << "tick " << tick;
     ASSERT_TRUE(std::isfinite(out.T_right)) << "tick " << tick;
@@ -1151,7 +1151,7 @@ TEST(NmpcCoreTest, EsoDisabledGpEnabledUsesFullBetaGpOne)
   Vector6d state;
   state << 0.0, 0.0, 0.0, 1.0, 0.0, 0.0;
   for (int tick = 0; tick < 24; ++tick) {
-    const auto out = core.step(state, ref, cache, 1.0, kNmpcCtrlDt);
+    const auto out = core.step(state, cache, 1.0, kNmpcCtrlDt);
     ASSERT_TRUE(out.valid) << "tick " << tick << ": " << out.error;
     EXPECT_DOUBLE_EQ(out.beta_gp, 1.0) << "tick " << tick;
     state = model.forward(state, Eigen::Vector2d(out.T_left, out.T_right));
@@ -1182,7 +1182,7 @@ TEST(NmpcCoreTest, ClosedLoop20HzSmokePAndL)
     double max_cte = 0.0;
 
     for (int tick = 0; tick < 100; ++tick) {
-      const auto out = core.step(state, ref, cache, 1.2, kNmpcCtrlDt);
+      const auto out = core.step(state, cache, 1.2, kNmpcCtrlDt);
       ASSERT_TRUE(out.valid) << "tick " << tick << ": " << out.error;
       ASSERT_TRUE(std::isfinite(out.T_left)) << "tick " << tick;
       ASSERT_TRUE(std::isfinite(out.T_right)) << "tick " << tick;
@@ -1219,6 +1219,194 @@ TEST(NmpcCoreTest, ClosedLoop20HzSmokePAndL)
       std::hypot(state(0), state(1) - 15.0) - 15.0);
     EXPECT_LT(final_cte, 0.5);
   }
+}
+
+TEST(NmpcCoreTest, NotifyZeroThrustResetsAnchorAndWindowPreservingEso)
+{
+  const auto ref = make_curved_reference(1.2);
+  const auto cache = ReferenceCache::build(ref, 1.2, 0.6);
+  NmpcConfig cfg;
+  cfg.cruise_speed = 1.2;
+  cfg.ppo_enabled = true;
+  NmpcCore core(cfg);
+  USVDynamicModel model(kNmpcCtrlDt, 2, cfg.hydro);
+
+  Vector6d state;
+  state << 0.0, 0.0, 0.0, 1.2, 0.0, 0.0;
+  NmpcStepOutput last_out;
+  for (int tick = 0; tick < 12; ++tick) {
+    last_out = core.step(state, cache, 1.2, kNmpcCtrlDt);
+    ASSERT_TRUE(last_out.valid) << "tick " << tick << ": " << last_out.error;
+    state = model.forward(
+      state, Eigen::Vector2d(last_out.T_left, last_out.T_right));
+    ASSERT_TRUE(state.allFinite()) << "tick " << tick;
+  }
+  EXPECT_GT(
+    std::max(std::abs(last_out.T_left), std::abs(last_out.T_right)), 5.0)
+    << "pre-notify anchor should be substantially non-zero";
+
+  core.notify_zero_thrust_applied();
+  const auto resumed = core.step(state, cache, 1.2, kNmpcCtrlDt);
+  ASSERT_TRUE(resumed.valid) << "post-notify: " << resumed.error;
+  EXPECT_LE(std::abs(resumed.T_left), cfg.dT_max * kNmpcCtrlDt + 1e-3);
+  EXPECT_LE(std::abs(resumed.T_right), cfg.dT_max * kNmpcCtrlDt + 1e-3);
+  EXPECT_DOUBLE_EQ(resumed.beta_gp, last_out.beta_gp);
+}
+
+TEST(NmpcCoreTest, WindowJitterTriggersOn4thTickAndScalesGp)
+{
+  const auto ref = make_curved_reference(1.2);
+  const auto cache = ReferenceCache::build(ref, 1.2, 0.6);
+  NmpcConfig cfg;
+  cfg.cruise_speed = 1.2;
+  cfg.ppo_enabled = true;
+  NmpcCore core(cfg);
+  constexpr double kJitterDt = 0.048;
+  USVDynamicModel model(kJitterDt, 2, cfg.hydro);
+
+  Vector6d state;
+  state << 0.0, 0.0, 0.0, 1.2, 0.0, 0.0;
+  const auto tick0 = core.step(state, cache, 1.2, kJitterDt);
+  ASSERT_TRUE(tick0.valid) << "tick 0: " << tick0.error;
+  state = model.forward(state, Eigen::Vector2d(tick0.T_left, tick0.T_right));
+  ASSERT_TRUE(state.allFinite()) << "tick 0";
+
+  for (int tick = 1; tick <= 3; ++tick) {
+    const auto out = core.step(state, cache, 1.2, kJitterDt);
+    ASSERT_TRUE(out.valid) << "tick " << tick << ": " << out.error;
+    EXPECT_DOUBLE_EQ(out.policy_ms, 0.0) << "tick " << tick;
+    EXPECT_DOUBLE_EQ(out.q_ct, tick0.q_ct) << "tick " << tick;
+    EXPECT_DOUBLE_EQ(out.q_psi, tick0.q_psi) << "tick " << tick;
+    EXPECT_DOUBLE_EQ(out.rd, tick0.rd) << "tick " << tick;
+    EXPECT_DOUBLE_EQ(out.rho_eso, tick0.rho_eso) << "tick " << tick;
+    state = model.forward(state, Eigen::Vector2d(out.T_left, out.T_right));
+    ASSERT_TRUE(state.allFinite()) << "tick " << tick;
+  }
+
+  const auto tick4 = core.step(state, cache, 1.2, kJitterDt);
+  ASSERT_TRUE(tick4.valid) << "tick 4: " << tick4.error;
+  EXPECT_GT(tick4.policy_ms, 0.0);
+  EXPECT_TRUE(std::isfinite(tick4.T_left));
+  EXPECT_TRUE(std::isfinite(tick4.T_right));
+  EXPECT_TRUE(std::isfinite(tick4.beta_gp));
+  EXPECT_TRUE(std::isfinite(tick4.q_ct));
+  EXPECT_TRUE(std::isfinite(tick4.q_psi));
+  EXPECT_TRUE(std::isfinite(tick4.rd));
+  EXPECT_TRUE(std::isfinite(tick4.rho_eso));
+  EXPECT_TRUE(tick4.next_state_02s.allFinite());
+  EXPECT_TRUE(tick4.X_pred.allFinite());
+}
+
+TEST(NmpcCoreTest, HeadingJumpCollisionRollbackIsSideEffectFreeAndCommitResetsPolicy)
+{
+  const auto ref = make_curved_reference(1.0);
+  const auto cache = ReferenceCache::build(ref, 1.0, 0.6);
+  NmpcConfig cfg;
+  cfg.cruise_speed = 1.0;
+  cfg.ppo_enabled = true;
+
+  NmpcCore core(cfg);
+  NmpcCore shadow(cfg);
+  USVDynamicModel model(kNmpcCtrlDt, 2, cfg.hydro);
+
+  Vector6d state;
+  state << 0.0, 0.0, 0.0, 1.0, 0.0, 0.0;
+  for (int step = 0; step < 6; ++step) {
+    const auto out = core.step(state, cache, 1.0, kNmpcCtrlDt);
+    const auto shadow_out = shadow.step(state, cache, 1.0, kNmpcCtrlDt);
+    ASSERT_TRUE(out.valid) << "warmup " << step << ": " << out.error;
+    ASSERT_TRUE(shadow_out.valid)
+      << "shadow warmup " << step << ": " << shadow_out.error;
+    expect_outputs_near(out, shadow_out, "warmup[" + std::to_string(step) + "]");
+    state = model.forward(state, Eigen::Vector2d(out.T_left, out.T_right));
+    ASSERT_TRUE(state.allFinite());
+  }
+
+  Vector6d jumped_state = state;
+  jumped_state(2) += kPi;
+  const auto collided = core.step(
+    jumped_state, cache, 1.0, kNmpcCtrlDt,
+    [](const Eigen::Matrix<double, 6, kNmpcN + 1> &) {return true;});
+  EXPECT_FALSE(collided.valid);
+  EXPECT_TRUE(collided.collision_blocked);
+  EXPECT_FALSE(collided.error.empty());
+
+  const auto next_core = core.step(state, cache, 1.0, kNmpcCtrlDt);
+  const auto next_shadow = shadow.step(state, cache, 1.0, kNmpcCtrlDt);
+  ASSERT_TRUE(next_core.valid)
+    << "post_heading_jump_rollback: " << next_core.error;
+  ASSERT_TRUE(next_shadow.valid)
+    << "shadow post_heading_jump_rollback: " << next_shadow.error;
+  expect_outputs_near(
+    next_core, next_shadow, "post_heading_jump_rollback");
+
+  const auto committed = core.step(jumped_state, cache, 1.0, kNmpcCtrlDt);
+  ASSERT_TRUE(committed.valid) << "heading_jump commit: " << committed.error;
+  EXPECT_TRUE(std::isfinite(committed.T_left));
+  EXPECT_TRUE(std::isfinite(committed.T_right));
+  EXPECT_TRUE(committed.next_state_02s.allFinite());
+  EXPECT_TRUE(committed.X_pred.allFinite());
+
+  EXPECT_GE(committed.q_ct, kBoxQctMin - kTol);
+  EXPECT_LE(committed.q_ct, kBoxQctMax + kTol);
+  EXPECT_GE(committed.q_psi, kBoxQpsiMin - kTol);
+  EXPECT_LE(committed.q_psi, kBoxQpsiMax + kTol);
+  EXPECT_GE(committed.rd, kBoxRdMin - kTol);
+  EXPECT_LE(committed.rd, kBoxRdMax + kTol);
+  EXPECT_GE(committed.rho_eso, kBoxRhoEsoMin - kTol);
+  EXPECT_LE(committed.rho_eso, kBoxRhoEsoMax + kTol);
+
+  const auto log_encode = [](double val, double lo, double hi) {
+      const double mid = 0.5 * (std::log(lo) + std::log(hi));
+      const double half = 0.5 * (std::log(hi) - std::log(lo));
+      return std::clamp((std::log(val) - mid) / half, -1.0, 1.0);
+    };
+  const auto log_decode = [](double action, double lo, double hi) {
+      const double a = std::clamp(action, -1.0, 1.0);
+      const double mid = 0.5 * (std::log(lo) + std::log(hi));
+      const double half = 0.5 * (std::log(hi) - std::log(lo));
+      return std::exp(mid + a * half);
+    };
+  const auto lin_encode = [](double val, double lo, double hi) {
+      const double mid = 0.5 * (lo + hi);
+      const double half = 0.5 * (hi - lo);
+      return std::clamp((val - mid) / half, -1.0, 1.0);
+    };
+  const auto lin_decode = [](double action, double lo, double hi) {
+      const double a = std::clamp(action, -1.0, 1.0);
+      const double mid = 0.5 * (lo + hi);
+      const double half = 0.5 * (hi - lo);
+      return mid + a * half;
+    };
+
+  const double init_a_qct = log_encode(kBoxInitQct, kBoxQctMin, kBoxQctMax);
+  const double init_a_qpsi = log_encode(kBoxInitQpsi, kBoxQpsiMin, kBoxQpsiMax);
+  const double init_a_rd = log_encode(kBoxInitRd, kBoxRdMin, kBoxRdMax);
+  const double init_a_rho = lin_encode(kBoxInitRhoEso, kBoxRhoEsoMin, kBoxRhoEsoMax);
+  EXPECT_GE(
+    committed.q_ct,
+    log_decode(init_a_qct - kBoxMaxDeltaAction, kBoxQctMin, kBoxQctMax) - kTol);
+  EXPECT_LE(
+    committed.q_ct,
+    log_decode(init_a_qct + kBoxMaxDeltaAction, kBoxQctMin, kBoxQctMax) + kTol);
+  EXPECT_GE(
+    committed.q_psi,
+    log_decode(init_a_qpsi - kBoxMaxDeltaAction, kBoxQpsiMin, kBoxQpsiMax) - kTol);
+  EXPECT_LE(
+    committed.q_psi,
+    log_decode(init_a_qpsi + kBoxMaxDeltaAction, kBoxQpsiMin, kBoxQpsiMax) + kTol);
+  EXPECT_GE(
+    committed.rd,
+    log_decode(init_a_rd - kBoxMaxDeltaAction, kBoxRdMin, kBoxRdMax) - kTol);
+  EXPECT_LE(
+    committed.rd,
+    log_decode(init_a_rd + kBoxMaxDeltaAction, kBoxRdMin, kBoxRdMax) + kTol);
+  EXPECT_GE(
+    committed.rho_eso,
+    lin_decode(init_a_rho - kBoxMaxDeltaAction, kBoxRhoEsoMin, kBoxRhoEsoMax) - kTol);
+  EXPECT_LE(
+    committed.rho_eso,
+    lin_decode(init_a_rho + kBoxMaxDeltaAction, kBoxRhoEsoMin, kBoxRhoEsoMax) + kTol);
 }
 
 }  // namespace usv_nmpc_controller

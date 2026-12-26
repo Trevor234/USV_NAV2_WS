@@ -60,7 +60,7 @@ public:
     }
     if (enabled()) {
       if (!eso_config.enabled) {
-        throw std::invalid_argument("gp_trust_enabled requires dob_enabled");
+        throw std::invalid_argument("gp_trust_enabled requires eso_enabled");
       }
       if (!(config.alpha_max > 0.0 && config.alpha_max <= 1.0) ||
         !positive(config.d0) || !positive(config.s_score) ||

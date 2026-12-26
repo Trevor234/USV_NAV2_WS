@@ -56,7 +56,6 @@ public:
 
   NmpcStepOutput step(
     const Vector6d & current_state,
-    const ReferenceInput & ref_input,
     const ReferenceCache & ref_cache,
     double cruise_override = -1.0,
     double dt_ctrl = kNmpcCtrlDt,
@@ -64,6 +63,7 @@ public:
 
   void reset();
   void reset_path_progress();
+  void notify_zero_thrust_applied();
 
   const NmpcConfig & config() const noexcept {return cfg_;}
   bool gp_hash_matched() const noexcept {return gp_hash_matched_;}
