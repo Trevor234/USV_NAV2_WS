@@ -1,7 +1,7 @@
 # 路线一执行计划：方案 A `v10.3 Route B`（GP + ESO + 动力学 NMPC + PPO）迁入 Nav2（Advisor + Codex CLI）
 
 > **文档角色**：路线一可逐阶段落地的工程执行规范（**仅保留 `v10.3 Route B`、编译期全固化零运行时 JSON、基于 Nav2 水动力重训 GP**）  
-> **更新日期**：2026-12-25 · **上游总纲与契约**：[scheme_a_nav2_migration_plan.md](scheme_a_nav2_migration_plan.md)（严格遵守 `MC-1 ~ MC-6`）  
+> **更新日期**：2026-12-25 · **上游总纲与契约**：[nmpc_nav2_migration_plan.md](nmpc_nav2_migration_plan.md)（严格遵守 `MC-1 ~ MC-6`）  
 > **协同角色**：**Gemini Advisor**（架构审定、契约守门、`git diff` 与 Gate 审查） + **Codex CLI Executor**（`auto-deepseek-v4-1-flash-1214`）  
 > **唯一开发工作树**：`/home/trevor/usv_nav2_scheme_a_wt`（分支 `feat/scheme-a-controller`）  
 > **只读参考源码树**：`/home/trevor/scheme_a/worktrees/usv_scheme_a_v10_routeb_wt`
@@ -27,7 +27,7 @@
 | 层级 | 来源与承载方式 | 包含参数 | 原则 |
 | --- | --- | --- | --- |
 | **第 1 层：船体物理与边界**（运行时自动注入） | `usv_vehicle_params.yaml` → `param_builder.py`（**MC-1 唯一真源**） | `mass, Iz, xg, d_thruster`, 19 项 `hydrodynamics`（含 `Yr_dot=0.0, Nv_dot=-0.363545`）, `T_max_forward, T_max_reverse, dT_max`, `half_length, half_beam`, `cruise_speed` | 禁止在 C++ 硬编码覆写；修改实船真值文件即全栈同步生效 |
-| **第 2 层：算法常量与冻结权重**（编译期 C++ 固化，**0 运行时 JSON**） | `nmpc_v10_constants.hpp` + 离线脚本生成的 `generated/gp_m64_weights.hpp`（~9.5 KB）与 `generated/ppo_v10_3_weights.hpp`（~78 KB） | ① `v10.3` NMPC 标称代价：`Q_base={30,85,60,25,1,8}`, `R={0.08,0.20}`, `Rd_base={0.75,0.75}`, `Qf_scale=8.0`, `drag_ff_gain=1.0`, `N=20, dt=0.2`, `frozen_lead_s=0.26`, `derived_from_psi`；<br>② WF-ESO（`pole=0.85, max_force=8.0, max_moment=2.0, max_innov=15/4`）+ TrustGate（`alpha_max=0.08, d0=0.2, s_score=0.12, alpha_beta=0.35, beta_init=0.5, sigma=(0.02,0.02,0.01)`）；<br>③ PPO 安全盒：`Q_ct∈[320,680], Q_psi∈[13.5,28.0], Rd∈[0.95,1.95], rho_eso∈[0.92,0.96], init=(580,15,1.5,0.945), max_delta=0.45, ratio≤44` + 解析先验（`k_crab=0.05, k_kappa=0.50, psi_max=0.25, d12_lead_s=0.20`）；<br>④ GP 均值权重（3×64 诱导点，**剔除不用的 `L_m_inv`/`L_B_inv`**，仅 1,167 doubles）与 PPO MLP 权重（9,604 doubles + `obs_mean/var[80]` + $O(80)$ 解析反射函数） | 彻底取消 9 份合同 JSON、613 KB GP JSON、375 KB PPO JSON 的运行时读盘解析与 `OpenSSL` 校验；保留离线工具 `scripts/export_v10_3_headers.py`，未来重训 GP/PPO 后一键重新生成头文件编译 |
+| **第 2 层：算法常量与冻结权重**（编译期 C++ 固化，**0 运行时 JSON**） | `nmpc_constants.hpp` + 离线脚本生成的 `generated/gp_residual_weights.hpp`（~9.5 KB）与 `generated/ppo_policy_weights.hpp`（~78 KB） | ① `v10.3` NMPC 标称代价：`Q_base={30,85,60,25,1,8}`, `R={0.08,0.20}`, `Rd_base={0.75,0.75}`, `Qf_scale=8.0`, `drag_ff_gain=1.0`, `N=20, dt=0.2`, `frozen_lead_s=0.26`, `derived_from_psi`；<br>② WF-ESO（`pole=0.85, max_force=8.0, max_moment=2.0, max_innov=15/4`）+ TrustGate（`alpha_max=0.08, d0=0.2, s_score=0.12, alpha_beta=0.35, beta_init=0.5, sigma=(0.02,0.02,0.01)`）；<br>③ PPO 安全盒：`Q_ct∈[320,680], Q_psi∈[13.5,28.0], Rd∈[0.95,1.95], rho_eso∈[0.92,0.96], init=(580,15,1.5,0.945), max_delta=0.45, ratio≤44` + 解析先验（`k_crab=0.05, k_kappa=0.50, psi_max=0.25, d12_lead_s=0.20`）；<br>④ GP 均值权重（3×64 诱导点，**剔除不用的 `L_m_inv`/`L_B_inv`**，仅 1,167 doubles）与 PPO MLP 权重（9,604 doubles + `obs_mean/var[80]` + $O(80)$ 解析反射函数） | 彻底取消 9 份合同 JSON、613 KB GP JSON、375 KB PPO JSON 的运行时读盘解析与 `OpenSSL` 校验；保留离线工具 `scripts/export_weight_headers.py`，未来重训 GP/PPO 后一键重新生成头文件编译 |
 | **第 3 层：运行期场景开关**（`base.yaml` 仅留 7 个参数） | Nav2 `base.yaml` / `profiles/*.yaml` | `eso_enabled (true)`、`gp_enabled (true)`、`ppo_enabled (true)`、`approach_distance (3.5)`、`min_approach_speed (0.25)`、`transform_tolerance (0.25)`、`enable_costmap_collision_check (true)` | `ppo_enabled:=false` 一键切回解析先验 `P`，方便湖试 P vs L 对比 |
 
 ### 1.3 协同工作流（Gemini Advisor + Codex CLI Executor）
@@ -60,29 +60,29 @@ src/usv_nmpc_controller/
 ├── usv_nmpc_controller.xml               # pluginlib 导出 usv_nmpc_controller::NmpcController
 ├── scripts/
 │   ├── retrain_gp_nav2_hydro.py          # 离线脚本：按 Nav2 真值水动力重算残差并调用 train_residual_gp 重训 M=64 GP
-│   └── export_v10_3_headers.py           # 离线脚本：将 GP/PPO JSON 导出为 generated/*.hpp（零方差矩阵、零稠密反射阵）
+│   └── export_weight_headers.py          # 离线脚本：将 GP/PPO JSON 导出为 generated/*.hpp（零方差矩阵、零稠密反射阵）
 ├── third_party/
 │   └── acados_generated/
 │       └── dynamic/                      # 仅拷贝 dynamic 生成码（C/H + usv_dyn_ocp.json，不含 kinematic）
 ├── include/usv_nmpc_controller/
 │   ├── generated/
-│   │   ├── gp_m64_weights.hpp            # ~9.5 KB：基于 Nav2 水动力重训的 3x64 均值 GP 常量表 + 源 SHA-256 注释
-│   │   └── ppo_v10_3_weights.hpp         # ~78 KB：v10.3 s101 (80->64->64->4 tanh) 权重 + obs_mean/var[80]
-│   ├── nmpc_v10_constants.hpp            # 全部编译期固化常量（NMPC 标称权重、WF-ESO、TrustGate、PPO 安全盒）
+│   │   ├── gp_residual_weights.hpp       # ~9.5 KB：基于 Nav2 水动力重训的 3x64 均值 GP 常量表 + 源 SHA-256 注释
+│   │   └── ppo_policy_weights.hpp        # ~78 KB：v10.3 s101 (80->64->64->4 tanh) 权重 + obs_mean/var[80]
+│   ├── nmpc_constants.hpp                # 全部编译期固化常量（NMPC 标称权重、WF-ESO、TrustGate、PPO 安全盒）
 │   ├── acados_dynamic_backend.hpp        # 仅保留 Dynamic 模型（剥离 Kinematic 分支）
 │   ├── usv_model_dynamic.hpp             # Fossen 3-DOF RK4（纯头文件/极简实现）
-│   ├── p1_input_core.hpp                 # ReferenceInput / ReferenceOptions / build_frozen_reference
+│   ├── reference_trajectory.hpp          # ReferenceInput / ReferenceOptions / build_frozen_reference
 │   ├── utils.hpp                         # normalize_angle / quaternion_to_yaw
 │   ├── gp_mean_predictor.hpp             # 极简无方差 3x64 Sparse ARD-RBF GP 均值推理（O(M)、零堆分配、Z2 对称化）
-│   ├── p1_world_dob.hpp                  # WorldFrameDob (WF-ESO)
-│   ├── p1_gp_trust_gate.hpp              # DualHypothesisGpTrustGate
-│   ├── ppo_v10_3_policy.hpp              # 极简定长 80-D obs-v5 + O(80) Z2 反射 + tanh MLP + 斜率护栏（~350 行）
+│   ├── world_frame_eso.hpp               # WorldFrameEso (WF-ESO)
+│   ├── gp_trust_gate.hpp                 # DualHypothesisGpTrustGate
+│   ├── ppo_weight_policy.hpp             # 极简定长 80-D obs-v5 + O(80) Z2 反射 + tanh MLP + 斜率护栏（~350 行）
 │   └── nmpc_core.hpp                     # ROS-free 确定性 1-tick 核心引擎
 ├── src/
 │   ├── acados_dynamic_backend.cpp        # 合并精简版 model_api + acados_backend（仅 Dynamic）
 │   ├── usv_model_dynamic.cpp
-│   ├── p1_input_core.cpp
-│   ├── ppo_v10_3_policy.cpp
+│   ├── reference_trajectory.cpp
+│   ├── ppo_weight_policy.cpp
 │   ├── nmpc_core.cpp                     # 串联 WF-ESO/TrustGate -> GP -> PPO -> Reference -> acados
 │   ├── nmpc_controller.cpp               # 标准 nav2_core::Controller 插件（仿 mppi_controller.cpp 结构）
 │   └── bench_nmpc.cpp                    # 轻量化板端/开发机微基准可执行文件（对标 bench_mppi_cuda）
@@ -101,7 +101,7 @@ struct NmpcConfig {
   usv_mpc::HydroParams hydro{};
   double T_min = -25.0, T_max = 25.0, dT_max = 80.0;
   double cruise_speed = 0.8;
-  // 仅保留 3 个核心模块开关（其余代价/ESO/Gate/PPO 安全盒全部编译期固化于 nmpc_v10_constants.hpp）
+  // 仅保留 3 个核心模块开关（其余代价/ESO/Gate/PPO 安全盒全部编译期固化于 nmpc_constants.hpp）
   bool eso_enabled = true;
   bool gp_enabled = true;   // 选项 A：默认开启，经 Nav2 水动力重训对齐 + TrustGate 在线仲裁
   bool ppo_enabled = true;  // false 时退化为解析先验 P（d12_2a 基准）
@@ -123,7 +123,7 @@ struct NmpcStepOutput {
 ```
 
 关键运行时行为规范：
-1. **水动力一致性检查（MC-1 / 选项 A）**：构造时校验 `config.hydro` 与 `gp_m64_weights.hpp` 中记录的 19 项训练水动力常量逐项比对（无需 OpenSSL！）；**无论是否一致，求解器与 WF-ESO 均无条件使用 `config.hydro`**；若存在偏差，置 `gp_hash_matched = false` 并在 ROS 插件打印 `RCLCPP_WARN` 提示重新运行 `retrain_gp_nav2_hydro.py`，运行期由 `DualHypothesisGpTrustGate` 自动调节 $\beta_{\text{GP}} \in [0, 1]$ 仲裁。
+1. **水动力一致性检查（MC-1 / 选项 A）**：构造时校验 `config.hydro` 与 `gp_residual_weights.hpp` 中记录的 19 项训练水动力常量逐项比对（无需 OpenSSL！）；**无论是否一致，求解器与 WF-ESO 均无条件使用 `config.hydro`**；若存在偏差，置 `gp_hash_matched = false` 并在 ROS 插件打印 `RCLCPP_WARN` 提示重新运行 `retrain_gp_nav2_hydro.py`，运行期由 `DualHypothesisGpTrustGate` 自动调节 $\beta_{\text{GP}} \in [0, 1]$ 仲裁。
 2. **每 5 Hz 拍（`dt = 0.2 s`）执行顺序**（严格对齐 `v10.3 Route B`）：
    - ① 若有上一拍状态与锚点 `anchor = [T_L_prev, T_R_prev]`：更新 `DualHypothesisGpTrustGate`（双分支 WF-ESO，或 `gp_enabled=false` 时仅更新无 GP 分支）；
    - ② 计算单调投影 `prog_idx`：
@@ -190,8 +190,8 @@ struct NmpcStepOutput {
 - **允许改动文件边界**：仅新增 `src/usv_nmpc_controller/**`（不碰其他包，不改只读源树 `/home/trevor/scheme_a` 与 `/ssd/USV`）。
 - **Executor 任务**：
   1. **重训 Nav2 对齐版 GP**：编写 `scripts/retrain_gp_nav2_hydro.py`，复用 `/ssd/USV/usv_rl/.venv/bin/python` 与 `scheme_a` 的 `collect_residual_dataset.py` + `train_residual_gp.py --symmetrize-z2 --force-m 64`，将标称水动力替换为 `usv_vehicle_params.yaml` 真值（`Yr_dot=0.0, Nv_dot=-0.363545`，目标哈希 `88830a20fda2d4dc014a261188d67689b874448f962ba9616acb23373e3e2e95`），在临时 scratch 目录产出重训后的 `gp_snapshot_nav2.json` 并记录校准集 RMSE/MAE/Coverage95；
-  2. **离线导出编译期常量头**：编写 `scripts/export_v10_3_headers.py`，从重训后的 `gp_snapshot_nav2.json`（只取均值参数，零方差阵）与冻结的 `v10.3 Route B` `route_b_policy.json`（SHA-256 `a6ee0213...`）生成 `include/usv_nmpc_controller/generated/{gp_m64_weights.hpp, ppo_v10_3_weights.hpp}`；
-  3. **构建精简单包**：搭建 `package.xml`、`CMakeLists.txt`（零 OpenSSL、固化 `INSTALL_RPATH`）、`usv_nmpc_controller.xml`、内嵌 `acados_generated/dynamic/`、`nmpc_v10_constants.hpp`、`acados_dynamic_backend`、定长 `gp_mean_predictor` + `ppo_v10_3_policy`、`nmpc_core`、`bench_nmpc` 与 `test_nmpc_core.cpp`。
+  2. **离线导出编译期常量头**：编写 `scripts/export_weight_headers.py`，从重训后的 `gp_snapshot_nav2.json`（只取均值参数，零方差阵）与冻结的 `v10.3 Route B` `route_b_policy.json`（SHA-256 `a6ee0213...`）生成 `include/usv_nmpc_controller/generated/{gp_residual_weights.hpp, ppo_policy_weights.hpp}`；
+  3. **构建精简单包**：搭建 `package.xml`、`CMakeLists.txt`（零 OpenSSL、固化 `INSTALL_RPATH`）、`usv_nmpc_controller.xml`、内嵌 `acados_generated/dynamic/`、`nmpc_constants.hpp`、`acados_dynamic_backend`、定长 `gp_mean_predictor` + `ppo_weight_policy`、`nmpc_core`、`bench_nmpc` 与 `test_nmpc_core.cpp`。
 - **验证命令**：
   ```bash
   cd /home/trevor/usv_nav2_scheme_a_wt
@@ -206,7 +206,7 @@ struct NmpcStepOutput {
   ```
 - **Advisor Gate R1-M0**：
   - `-Wall -Wextra -Wpedantic` 下手写 C++ 0 警告；清空 `LD_LIBRARY_PATH` 下 `ldd` 零 `not found` 且**不链接 `libcrypto`/`libssl`**；
-  - 重训后的 GP 在校准集上 RMSE 与原对称化 GP 相当或更优，且 `gp_m64_weights.hpp` 记录的 19 项水动力与 `usv_vehicle_params.yaml` 逐项相等；
+  - 重训后的 GP 在校准集上 RMSE 与原对称化 GP 相当或更优，且 `gp_residual_weights.hpp` 记录的 19 项水动力与 `usv_vehicle_params.yaml` 逐项相等；
   - `test_nmpc_core` 全绿：① acados 多实例隔离；② 固化 PPO（定长 $O(80)$ 反射）输出与原 `route_b_policy.json` 推理误差 `≤ 1e-12`；③ 固化 GP 均值输出与重训快照误差 `≤ 1e-12`；④ $\mathbb{Z}_2$ 左右舷镜像对称误差 `≤ 1e-12`；⑤ **MC-1 水动力优先测试**：传入修改后的 `Xu` 时，求解器立即使用新 `Xu` 且置 `gp_hash_matched=false`、TrustGate 正常仲裁不崩溃。
 
 ---
@@ -296,7 +296,7 @@ struct NmpcStepOutput {
 - **前置硬条件（未完成严禁带桨进入 `MANUAL` 闭环）**：
   1. **推进器 PWM（`1000–2000 µs`）–推力–7S 电压标定**：更新 `usv_vehicle_params.yaml` 中的 `thruster` 与 `rc_override`；
   2. **无桨台架检查**：核对切离 `MANUAL`、遮挡雷达触发 `collision_monitor`、抬起船艏触发 `HoldReverseGuard` 均瞬间回归中位 `1500 µs`；
-  3. **实船数据迭代 GP（可选但推荐）**：利用湖试辨识航次录包，再跑一次 `retrain_gp_nav2_hydro.py` + `export_v10_3_headers.py` 刷新 `gp_m64_weights.hpp`，即完成从仿真 GP 到实船 GP 的零架构改动升级；
+  3. **实船数据迭代 GP（可选但推荐）**：利用湖试辨识航次录包，再跑一次 `retrain_gp_nav2_hydro.py` + `export_weight_headers.py` 刷新 `gp_residual_weights.hpp`，即完成从仿真 GP 到实船 GP 的零架构改动升级；
   4. **湖试配对执行**：影子录包校验 → `ppo_enabled:=false` (P) vs `ppo_enabled:=true` (L) 配对 → `nmpc_controller` vs `FollowPath`（CUDA MPPI）同航线对照。
 
 ---
@@ -305,7 +305,7 @@ struct NmpcStepOutput {
 
 | 风险 | 触发场景 | 兜底对策 |
 | --- | --- | --- |
-| 实船后续再次更新水动力参数 | 辨识后修改 `usv_vehicle_params.yaml` 中的 `Xu/Xuu/Nr` | **MC-1 + 选项 A**：NMPC 与 ESO 立即生效新水动力，`gp_hash_matched=false` 打印 `WARN` 提示重跑 `retrain_gp_nav2_hydro.py` + `export_v10_3_headers.py`，运行期由 TrustGate $\beta_{\text{GP}}$ 自动仲裁（且可 `gp_enabled:=false` 硬关） |
+| 实船后续再次更新水动力参数 | 辨识后修改 `usv_vehicle_params.yaml` 中的 `Xu/Xuu/Nr` | **MC-1 + 选项 A**：NMPC 与 ESO 立即生效新水动力，`gp_hash_matched=false` 打印 `WARN` 提示重跑 `retrain_gp_nav2_hydro.py` + `export_weight_headers.py`，运行期由 TrustGate $\beta_{\text{GP}}$ 自动仲裁（且可 `gp_enabled:=false` 硬关） |
 | 重训 GP 影响 `v10.3` 预训练 PPO 适配度 | Nav2 非对称交叉项（9%）与原训练环境有细微差异 | PPO 的 80-D `obs-v5` 是在**全船体域随机化 + 硬件非理想应力**下训练的，对 9% 惯量交叉项差异高度鲁棒；且在 `R1-M0` 与 `R1-M2` 均会做 P vs L 闭环实测对比验证正向收益 |
 | Orin `deploy_orin.sh` 清空 `LD_LIBRARY_PATH` | 板端发布期 `ldd` 检查或 systemd 启动 | `CMakeLists.txt` 显式固化 `INSTALL_RPATH "${ACADOS_LIB_DIR}"` 并在 `R1-M0` 用 `env -u LD_LIBRARY_PATH ldd` 提前验收 |
 | 实船未标定 `25 N` 推力映射 | 直接用估算增益跑 `MANUAL` | `R1-M5` 设为上水强门禁，先标定与影子回放再带桨闭环 |

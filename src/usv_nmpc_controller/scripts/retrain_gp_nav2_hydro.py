@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Relabel Scheme A velocity residuals to Nav2 hydrodynamics and retrain the sparse GP."""
+"""Relabel velocity residuals to Nav2 hydrodynamics and retrain the sparse GP."""
 from __future__ import annotations
 
 import argparse
@@ -40,10 +40,7 @@ DEFAULT_TRAIN_SCRIPT = Path(
     "/home/trevor/scheme_a/worktrees/usv_scheme_a_v10_routeb_wt/"
     "research/scheme_a/learning/train_residual_gp.py"
 )
-DEFAULT_OUT_DIR = Path(
-    "/home/trevor/.gemini/antigravity/brain/"
-    "558f7d05-406d-46e3-8f40-6c2404c1b245/scratch/r1_m0_gp"
-)
+DEFAULT_OUT_DIR = Path("/tmp/usv_nmpc_gp_retrain")
 
 
 @dataclass(frozen=True)

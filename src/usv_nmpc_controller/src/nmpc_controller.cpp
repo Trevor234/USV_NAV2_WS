@@ -32,8 +32,8 @@
 #include "tf2_ros/buffer_interface.h"
 
 #include "usv_nmpc_controller/nmpc_core.hpp"
-#include "usv_nmpc_controller/nmpc_v10_constants.hpp"
-#include "usv_nmpc_controller/p1_input_core.hpp"
+#include "usv_nmpc_controller/nmpc_constants.hpp"
+#include "usv_nmpc_controller/reference_trajectory.hpp"
 #include "usv_nmpc_controller/utils.hpp"
 
 namespace usv_nmpc_controller
@@ -171,8 +171,8 @@ public:
       cached_out_ = NmpcStepOutput{};
       telemetry_ = Telemetry{};
       plan_ = Path{};
-      ref_input_ = usv_mpc::ReferenceInput{};
-      ref_cache_ = usv_mpc::ReferenceCache{};
+      ref_input_ = ReferenceInput{};
+      ref_cache_ = ReferenceCache{};
       path_transform_ = PathTransform{};
 
       core_ = std::make_unique<NmpcCore>(cfg_);
@@ -219,8 +219,8 @@ public:
     tf_.reset();
     clock_.reset();
     plan_ = Path{};
-    ref_input_ = usv_mpc::ReferenceInput{};
-    ref_cache_ = usv_mpc::ReferenceCache{};
+    ref_input_ = ReferenceInput{};
+    ref_cache_ = ReferenceCache{};
     path_transform_ = PathTransform{};
     trajectory_msg_ = Path{};
     telemetry_ = Telemetry{};
@@ -324,8 +324,8 @@ public:
     reference_dirty_ = true;
     if (plan_.poses.empty() || plan_.header.frame_id.empty()) {
       path_transform_ = PathTransform{};
-      ref_input_ = usv_mpc::ReferenceInput{};
-      ref_cache_ = usv_mpc::ReferenceCache{};
+      ref_input_ = ReferenceInput{};
+      ref_cache_ = ReferenceCache{};
       return;
     }
     if (have_refreshed) {
@@ -429,7 +429,7 @@ public:
     }
 
     const double effective_cruise = std::max(0.0, std::min(cfg_.cruise_speed, speed_limit_));
-    usv_mpc::Vector6d state6;
+    Vector6d state6;
     state6 << px, py, psi, u, v, r;
 
     double elapsed = has_cache_ ? (now - last_solve_time_).seconds() : 1e9;
@@ -643,8 +643,8 @@ private:
 
   bool rebuildReferenceLocked()
   {
-    ref_input_ = usv_mpc::ReferenceInput{};
-    ref_cache_ = usv_mpc::ReferenceCache{};
+    ref_input_ = ReferenceInput{};
+    ref_cache_ = ReferenceCache{};
     reference_error_.clear();
     reference_dirty_ = true;
     if (plan_.poses.empty()) {
@@ -779,7 +779,7 @@ private:
       std::vector<double> segment_kappa(count - 1, 0.0);
       for (std::size_t i = 0; i + 1 < count; ++i) {
         const double ds = std::max(1e-6, arcs[i + 1] - arcs[i]);
-        const double dpsi = usv_mpc::wrap_to_pi(headings[i + 1] - headings[i]);
+        const double dpsi = wrap_to_pi(headings[i + 1] - headings[i]);
         segment_kappa[i] = dpsi / ds;
       }
       for (std::size_t i = 0; i < count; ++i) {
@@ -837,11 +837,11 @@ private:
     ref_input_.path_sequence = ref_sequence_;
     ref_input_.profile_sequence = ref_sequence_;
     try {
-      ref_cache_ = usv_mpc::ReferenceCache::build(ref_input_, target_speed, 0.6);
+      ref_cache_ = ReferenceCache::build(ref_input_, target_speed, 0.6);
     } catch (const std::exception & e) {
       reference_error_ = e.what();
-      ref_input_ = usv_mpc::ReferenceInput{};
-      ref_cache_ = usv_mpc::ReferenceCache{};
+      ref_input_ = ReferenceInput{};
+      ref_cache_ = ReferenceCache{};
       reference_dirty_ = true;
       return false;
     }
@@ -929,8 +929,8 @@ private:
   std::vector<std::pair<double, double>> footprint_points_;
   Path plan_;
   Path trajectory_msg_;
-  usv_mpc::ReferenceInput ref_input_;
-  usv_mpc::ReferenceCache ref_cache_;
+  ReferenceInput ref_input_;
+  ReferenceCache ref_cache_;
   PathTransform path_transform_;
   Telemetry telemetry_;
   NmpcStepOutput cached_out_;

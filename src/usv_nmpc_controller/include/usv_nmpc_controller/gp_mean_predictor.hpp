@@ -7,8 +7,8 @@
 #include <cmath>
 #include <limits>
 
-#include "usv_nmpc_controller/generated/gp_m64_weights.hpp"
-#include "usv_nmpc_controller/nmpc_v10_constants.hpp"
+#include "usv_nmpc_controller/generated/gp_residual_weights.hpp"
+#include "usv_nmpc_controller/nmpc_constants.hpp"
 #include "usv_nmpc_controller/usv_model_dynamic.hpp"
 
 namespace usv_nmpc_controller
@@ -100,7 +100,7 @@ public:
   }
 
   static bool hydro_matches_gp_nominal(
-    const usv_mpc::HydroParams & hydro,
+    const HydroParams & hydro,
     double tol = kGpNominalTol) noexcept
   {
     if (!std::isfinite(tol) || tol < 0.0) {

@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace usv_mpc
+namespace usv_nmpc_controller
 {
 
 USVDynamicModel::USVDynamicModel(
@@ -118,4 +118,4 @@ Vector6d USVDynamicModel::forward_for_duration(
   return X;
 }
 
-}  // namespace usv_mpc
+}  // namespace usv_nmpc_controller

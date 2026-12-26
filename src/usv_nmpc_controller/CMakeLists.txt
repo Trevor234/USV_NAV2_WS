@@ -67,9 +67,9 @@ target_compile_options(usv_nmpc_acados_codegen PRIVATE -w)
 
 add_library(usv_nmpc_core STATIC
   src/usv_model_dynamic.cpp
-  src/p1_input_core.cpp
+  src/reference_trajectory.cpp
   src/acados_dynamic_backend.cpp
-  src/ppo_v10_3_policy.cpp
+  src/ppo_weight_policy.cpp
   src/nmpc_core.cpp
 )
 set_target_properties(usv_nmpc_core PROPERTIES
@@ -81,6 +81,7 @@ target_include_directories(usv_nmpc_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>
   PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/acados_generated/dynamic"
     "${ACADOS_INC_DIR}"
     "${ACADOS_INC_DIR}/blasfeo/include"
     "${ACADOS_INC_DIR}/hpipm/include"
@@ -110,9 +111,6 @@ target_link_options(usv_nmpc_controller PRIVATE
 )
 target_link_libraries(usv_nmpc_controller
   usv_nmpc_core
-  "${ACADOS_LIB_DIR}/libacados.so"
-  "${ACADOS_LIB_DIR}/libhpipm.so"
-  "${ACADOS_LIB_DIR}/libblasfeo.so"
   nlohmann_json::nlohmann_json
 )
 ament_target_dependencies(usv_nmpc_controller
@@ -132,9 +130,6 @@ target_compile_options(bench_nmpc PRIVATE -Wall -Wextra -Wpedantic)
 target_link_options(bench_nmpc PRIVATE "LINKER:--no-as-needed")
 target_link_libraries(bench_nmpc PRIVATE
   usv_nmpc_core
-  "${ACADOS_LIB_DIR}/libacados.so"
-  "${ACADOS_LIB_DIR}/libhpipm.so"
-  "${ACADOS_LIB_DIR}/libblasfeo.so"
 )
 set_target_properties(bench_nmpc PROPERTIES
   BUILD_RPATH "${ACADOS_LIB_DIR}"
@@ -152,9 +147,6 @@ if(BUILD_TESTING)
   target_link_options(test_nmpc_core PRIVATE "LINKER:--no-as-needed")
   target_link_libraries(test_nmpc_core
     usv_nmpc_core
-    "${ACADOS_LIB_DIR}/libacados.so"
-    "${ACADOS_LIB_DIR}/libhpipm.so"
-    "${ACADOS_LIB_DIR}/libblasfeo.so"
   )
   set_target_properties(test_nmpc_core PROPERTIES
     BUILD_RPATH "${ACADOS_LIB_DIR}"

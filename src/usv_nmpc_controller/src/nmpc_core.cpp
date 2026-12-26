@@ -7,7 +7,7 @@
 #include <string>
 
 #include "usv_nmpc_controller/gp_mean_predictor.hpp"
-#include "usv_nmpc_controller/p1_world_dob.hpp"
+#include "usv_nmpc_controller/world_frame_eso.hpp"
 
 namespace usv_nmpc_controller
 {
@@ -15,13 +15,11 @@ namespace usv_nmpc_controller
 namespace
 {
 
-constexpr double kPiValue = 3.14159265358979323846;
-
-WorldFrameDobConfig make_dob_config(const NmpcConfig & cfg)
+WorldFrameEsoConfig make_eso_config(const NmpcConfig & cfg)
 {
-  WorldFrameDobConfig dob_cfg;
-  dob_cfg.enabled = cfg.eso_enabled;
-  return dob_cfg;
+  WorldFrameEsoConfig eso_cfg;
+  eso_cfg.enabled = cfg.eso_enabled;
+  return eso_cfg;
 }
 
 DualHypothesisTrustConfig make_trust_config(const NmpcConfig & cfg)
@@ -32,7 +30,7 @@ DualHypothesisTrustConfig make_trust_config(const NmpcConfig & cfg)
 }
 
 Eigen::Matrix<double, 5, 1> make_gp_input(
-  const usv_mpc::Vector6d & state,
+  const Vector6d & state,
   const Eigen::Vector2d & thrust)
 {
   Eigen::Matrix<double, 5, 1> z;
@@ -41,8 +39,8 @@ Eigen::Matrix<double, 5, 1> make_gp_input(
 }
 
 int nearest_index(
-  const usv_mpc::ReferenceCache & cache,
-  const usv_mpc::Vector6d & state)
+  const ReferenceCache & cache,
+  const Vector6d & state)
 {
   int best_idx = 0;
   double best_d2 = std::numeric_limits<double>::infinity();
@@ -63,15 +61,15 @@ int nearest_index(
 NmpcCore::NmpcCore(const NmpcConfig & cfg)
 : cfg_(cfg),
   backend_(cfg_.hydro, cfg_.T_min, cfg_.T_max, cfg_.dT_max),
-  trust_gate_(cfg_.hydro, make_dob_config(cfg_), make_trust_config(cfg_)),
+  trust_gate_(cfg_.hydro, make_eso_config(cfg_), make_trust_config(cfg_)),
   gp_hash_matched_(GpMeanPredictor::hydro_matches_gp_nominal(cfg_.hydro))
 {
 }
 
 NmpcStepOutput NmpcCore::step(
-  const usv_mpc::Vector6d & current_state,
-  const usv_mpc::ReferenceInput & ref_input,
-  const usv_mpc::ReferenceCache & ref_cache,
+  const Vector6d & current_state,
+  const ReferenceInput & ref_input,
+  const ReferenceCache & ref_cache,
   double cruise_override)
 {
   NmpcStepOutput out;
@@ -85,21 +83,21 @@ NmpcStepOutput NmpcCore::step(
   if (prog_idx_ < 0) {
     prog_idx_ = nearest_index(ref_cache, current_state);
   }
-  prog_idx_ = usv_mpc::advance_progress(
+  prog_idx_ = advance_progress(
     ref_cache, current_state(0), current_state(1), prog_idx_);
   const int last_index = static_cast<int>(ref_cache.size()) - 1;
   prog_idx_ = std::clamp(prog_idx_, 0, last_index);
 
-  const double heading_error = usv_mpc::normalize_angle(
+  const double heading_error = normalize_angle(
     current_state(2) - ref_cache.psis[static_cast<std::size_t>(prog_idx_)]);
-  if (!std::isfinite(heading_error) || std::abs(heading_error) > 0.75 * kPiValue) {
+  if (!std::isfinite(heading_error) || std::abs(heading_error) > 0.75 * kPi) {
     backend_.reset_warm_start();
     trust_gate_.reset();
     has_prev_state_ = false;
   }
 
   double beta_gp = cfg_.gp_enabled ? trust_gate_.beta_gp() : 0.0;
-  WorldFrameDob active_dob;
+  WorldFrameEso active_eso;
   if (has_prev_state_ && cfg_.eso_enabled) {
     Eigen::Vector3d gp_prev = Eigen::Vector3d::Zero();
     if (cfg_.gp_enabled) {
@@ -110,10 +108,10 @@ NmpcStepOutput NmpcCore::step(
       prev_state_, prev_anchor_, current_state, gp_prev, kNmpcDt);
     if (cfg_.gp_enabled) {
       beta_gp = trust_gate_.beta_gp();
-      active_dob = trust_gate_.active_dob();
+      active_eso = trust_gate_.active_eso();
     } else {
       beta_gp = 0.0;
-      active_dob = trust_gate_.dob_no_gp();
+      active_eso = trust_gate_.eso_no_gp();
     }
   }
 
@@ -124,25 +122,16 @@ NmpcStepOutput NmpcCore::step(
   }
 
   const double cruise = cruise_override >= 0.0 ? cruise_override : cfg_.cruise_speed;
-  const Eigen::Vector2d force_world = active_dob.force_world();
-  const double moment_r = active_dob.moment_r();
-  const double cos_psi = std::cos(current_state(2));
-  const double sin_psi = std::sin(current_state(2));
+  const Eigen::Vector2d force_world = active_eso.force_world();
+  const double moment_r = active_eso.moment_r();
 
   PolicyInput in;
   in.state6 = current_state;
   in.cache = &ref_cache;
-  in.ref_cache = &ref_cache;
-  in.reference_cache = &ref_cache;
   in.prog_idx = prog_idx_;
   in.prev_thrust = prev_anchor_;
-  in.prev_anchor = prev_anchor_;
   in.force_world = force_world;
   in.moment_r = moment_r;
-  in.dob_force_body = Eigen::Vector2d(
-    cos_psi * force_world(0) + sin_psi * force_world(1),
-    -sin_psi * force_world(0) + cos_psi * force_world(1));
-  in.dob_moment_body = moment_r;
   in.beta_gp = beta_gp;
   in.score = trust_gate_.score();
   in.last_r0 = trust_gate_.last_r0();
@@ -150,9 +139,6 @@ NmpcStepOutput NmpcCore::step(
   in.last_d2 = trust_gate_.last_d2();
   in.last_eps0 = trust_gate_.last_eps0();
   in.gp_step_res = gp_step_res;
-  in.gp_resid_norm = gp_step_res.norm();
-  in.prev_solve_ms = prev_solve_ms_;
-  in.cruise_speed = cruise;
 
   const PolicyOutput pol = cfg_.ppo_enabled ?
     policy_.step_ppo(in) : policy_.step_analytic_prior(in);
@@ -174,11 +160,11 @@ NmpcStepOutput NmpcCore::step(
 
   backend_.update_cost_weights(pol.q_ct, pol.q_psi, pol.rd);
 
-  usv_mpc::ReferenceOptions options;
+  ReferenceOptions options;
   options.projection_mode = "polyline_time";
   options.lead_s = pol.lead_s;
   options.search_start_index = prog_idx_;
-  const Eigen::MatrixXd ref_dynamic = usv_mpc::build_frozen_reference(
+  const Eigen::MatrixXd ref_dynamic = build_frozen_reference(
     current_state, ref_input, kNmpcN, kNmpcDt,
     kReferenceStartOffset, cruise, options, nullptr);
   if (ref_dynamic.rows() != 6 || ref_dynamic.cols() != kNmpcN + 1 ||
@@ -190,7 +176,7 @@ NmpcStepOutput NmpcCore::step(
 
   Eigen::Matrix<double, 6, 21> ref = ref_dynamic;
   Eigen::Matrix<double, 21, 1> chi_path = ref.row(2).transpose();
-  PpoV103Policy::shape_and_unwrap_reference(
+  PpoWeightPolicy::shape_and_unwrap_reference(
     ref, chi_path, current_state(2), pol.delta_psi_ref, kNmpcDt);
   if (!ref.allFinite() || !chi_path.allFinite()) {
     out.error = "non-finite shaped reference";
@@ -203,8 +189,8 @@ NmpcStepOutput NmpcCore::step(
   const auto & warm_x = backend_.get_warm_x();
   const auto & warm_u = backend_.get_warm_u();
   for (int k = 0; k < kNmpcN; ++k) {
-    const usv_mpc::Vector6d x_k = warm_start ?
-      usv_mpc::Vector6d(warm_x.col(k)) : current_state;
+    const Vector6d x_k = warm_start ?
+      Vector6d(warm_x.col(k)) : current_state;
     const Eigen::Vector2d u_k = warm_start ?
       Eigen::Vector2d(warm_u.col(k)) : prev_anchor_;
     Eigen::Vector3d res = Eigen::Vector3d::Zero();
@@ -214,7 +200,7 @@ NmpcStepOutput NmpcCore::step(
     }
     if (cfg_.eso_enabled) {
       res += std::pow(pol.rho_eso, static_cast<double>(k)) *
-        active_dob.stage_velocity_residual(x_k(2), kNmpcDt);
+        active_eso.stage_velocity_residual(x_k(2), kNmpcDt);
     }
     stage_residuals.col(k) = res;
   }
@@ -243,7 +229,6 @@ NmpcStepOutput NmpcCore::step(
   prev_state_ = current_state;
   prev_anchor_ = Eigen::Vector2d(t_left, t_right);
   has_prev_state_ = true;
-  prev_solve_ms_ = solve_res.solver_time_ms;
 
   out.valid = true;
   out.T_left = t_left;
@@ -271,7 +256,6 @@ void NmpcCore::reset()
   has_prev_state_ = false;
   prev_state_.setZero();
   prev_anchor_.setZero();
-  prev_solve_ms_ = 0.0;
 }
 
 void NmpcCore::reset_path_progress()

@@ -9,6 +9,9 @@
 namespace usv_nmpc_controller
 {
 
+inline constexpr double kPi = 3.14159265358979323846;
+inline constexpr double kTwoPi = 2.0 * kPi;
+
 inline constexpr int kNmpcN = 20;
 inline constexpr double kNmpcDt = 0.2;
 inline constexpr int kReferenceStartOffset = 2;
@@ -21,7 +24,7 @@ inline constexpr std::array<double, 2> kRdBase = {0.75, 0.75};
 inline constexpr double kQfScale = 8.0;
 inline constexpr double kDragFfGain = 1.0;
 
-// Analytic prior P used when ppo_enabled=false (d12_2a baseline).
+// Analytic prior P used when ppo_enabled=false.
 inline constexpr double kPriorQct = 85.0;
 inline constexpr double kPriorQpsi = 60.0;
 inline constexpr double kPriorRd = 0.75;
@@ -65,7 +68,7 @@ inline constexpr double kGateLowExcRBadThresh = 1.0;
 inline constexpr double kGateLowExcDecayRate = 0.0;
 inline constexpr double kGateLowExcScoreTarget = 0.0;
 
-// Route B weight box (paper_inputs.json L_weight_box).
+// Policy cost-weight box (paper_inputs.json L_weight_box).
 inline constexpr double kBoxQctMin = 320.0;
 inline constexpr double kBoxQctMax = 680.0;
 inline constexpr double kBoxQpsiMin = 13.5;
@@ -80,16 +83,16 @@ inline constexpr double kBoxInitRd = 1.50;
 inline constexpr double kBoxInitRhoEso = 0.945;
 inline constexpr double kBoxMaxDeltaAction = 0.45;
 inline constexpr double kBoxMaxQctToQpsiRatio = 44.0;
-inline constexpr double kBoxD12KCrab = 0.05;
-inline constexpr double kBoxD12KKappa = 0.50;
-inline constexpr double kBoxD12PsiMaxRad = 0.25;
-inline constexpr double kBoxD12LeadS = 0.20;
+inline constexpr double kHeadingPriorKCrab = 0.05;
+inline constexpr double kHeadingPriorKKappa = 0.50;
+inline constexpr double kHeadingPriorPsiMaxRad = 0.25;
+inline constexpr double kReferenceLeadS = 0.20;
 inline constexpr double kBoxFrozenLeadS = 0.26;
 
-// v10.3 Route B observation / policy constants.
-inline constexpr int kPpoObsV5Dim = 80;
+// Policy observation / policy constants.
+inline constexpr int kPpoObsDim = 80;
 inline constexpr int kPpoHistoryWindowTicks = 4;
-inline constexpr int kPpoHistoryWindowV5Ticks = 8;
+inline constexpr int kPpoDelayWindowTicks = 8;
 inline constexpr int kPpoLookaheadDim = 8;
 inline constexpr std::array<double, kPpoLookaheadDim> kPpoDefaultLookaheadM = {
   0.4, 0.8, 1.4, 2.2, 3.2, 4.4, 5.8, 7.5
@@ -97,7 +100,7 @@ inline constexpr std::array<double, kPpoLookaheadDim> kPpoDefaultLookaheadM = {
 
 inline constexpr double kGpNominalTol = 1e-9;
 
-inline Eigen::Matrix<double, kPGSize, 1> make_nominal_p_global(const usv_mpc::HydroParams & hydro)
+inline Eigen::Matrix<double, kPGSize, 1> make_nominal_p_global(const HydroParams & hydro)
 {
   Eigen::Matrix<double, kPGSize, 1> pg;
   pg << hydro.mass, hydro.Iz, hydro.xg, hydro.d_thruster,

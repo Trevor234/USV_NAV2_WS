@@ -1,11 +1,11 @@
-#include "usv_nmpc_controller/p1_input_core.hpp"
+#include "usv_nmpc_controller/reference_trajectory.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 
-namespace usv_mpc
+namespace usv_nmpc_controller
 {
 namespace
 {
@@ -365,4 +365,4 @@ std::pair<double, double> compute_path_geometry_errors(
   return {e_ct, e_lag};
 }
 
-}  // namespace usv_mpc
+}  // namespace usv_nmpc_controller

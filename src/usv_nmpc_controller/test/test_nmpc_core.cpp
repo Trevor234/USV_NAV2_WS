@@ -9,8 +9,8 @@
 
 #include "usv_nmpc_controller/gp_mean_predictor.hpp"
 #include "usv_nmpc_controller/nmpc_core.hpp"
-#include "usv_nmpc_controller/nmpc_v10_constants.hpp"
-#include "usv_nmpc_controller/ppo_v10_3_policy.hpp"
+#include "usv_nmpc_controller/nmpc_constants.hpp"
+#include "usv_nmpc_controller/ppo_weight_policy.hpp"
 #include "usv_nmpc_controller/usv_model_dynamic.hpp"
 
 namespace usv_nmpc_controller
@@ -19,7 +19,6 @@ namespace
 {
 
 constexpr double kTol = 1e-12;
-constexpr double kPi = 3.141592653589793238462643383279502884;
 
 constexpr std::array<std::array<double, 5>, 5> kGpInputs = {{
   {0.8, 0.1, 0.05, 6.0, 4.0},
@@ -53,11 +52,11 @@ constexpr std::array<std::array<double, 4>, 5> kPpoRefActions = {{
   {0.5694832514923667, -0.7427935214159207, 0.3962648161299932, 0.503218271156024}
 }};
 
-constexpr std::array<std::array<double, kPpoObsV5Dim>, 5> make_ppo_obs_refs() noexcept
+constexpr std::array<std::array<double, kPpoObsDim>, 5> make_ppo_obs_refs() noexcept
 {
-  std::array<std::array<double, kPpoObsV5Dim>, 5> out{};
+  std::array<std::array<double, kPpoObsDim>, 5> out{};
   for (int k = 0; k < 5; ++k) {
-    for (int i = 0; i < kPpoObsV5Dim; ++i) {
+    for (int i = 0; i < kPpoObsDim; ++i) {
       const int raw = (i * 37 + k * 53) % 401 - 200;
       out[static_cast<std::size_t>(k)][static_cast<std::size_t>(i)] =
         static_cast<double>(raw) / 20.0;
@@ -117,13 +116,13 @@ void expect_outputs_near(
   }
 }
 
-usv_mpc::ReferenceInput make_curved_reference(
+ReferenceInput make_curved_reference(
   double speed,
   std::size_t count = 200,
   double spacing = 0.25,
   double radius = 15.0)
 {
-  usv_mpc::ReferenceInput ref;
+  ReferenceInput ref;
   ref.path.reserve(count);
   ref.profile.reserve(count);
   const double dtheta = spacing / radius;
@@ -142,12 +141,12 @@ usv_mpc::ReferenceInput make_curved_reference(
   return ref;
 }
 
-usv_mpc::ReferenceInput make_straight_reference(
+ReferenceInput make_straight_reference(
   double speed,
   std::size_t count = 200,
   double spacing = 0.25)
 {
-  usv_mpc::ReferenceInput ref;
+  ReferenceInput ref;
   ref.path.reserve(count);
   ref.profile.reserve(count);
   for (std::size_t i = 0; i < count; ++i) {
@@ -163,9 +162,9 @@ usv_mpc::ReferenceInput make_straight_reference(
   return ref;
 }
 
-usv_mpc::HydroParams make_modified_hydro()
+HydroParams make_modified_hydro()
 {
-  usv_mpc::HydroParams hydro{};
+  HydroParams hydro{};
   hydro.mass = 17.5;
   hydro.Iz = 2.6;
   hydro.Xu = -1.8;
@@ -173,10 +172,11 @@ usv_mpc::HydroParams make_modified_hydro()
   return hydro;
 }
 
-ObsV5 to_obs_v5(const std::array<double, kPpoObsV5Dim> & values) noexcept
+PolicyObservation to_observation(
+  const std::array<double, kPpoObsDim> & values) noexcept
 {
-  ObsV5 obs;
-  for (int i = 0; i < kPpoObsV5Dim; ++i) {
+  PolicyObservation obs;
+  for (int i = 0; i < kPpoObsDim; ++i) {
     obs(i) = values[static_cast<std::size_t>(i)];
   }
   return obs;
@@ -187,10 +187,10 @@ ObsV5 to_obs_v5(const std::array<double, kPpoObsV5Dim> & values) noexcept
 TEST(NmpcCoreTest, AcadosMultiInstanceIsolation)
 {
   const auto ref = make_curved_reference(1.0);
-  const auto cache = usv_mpc::ReferenceCache::build(ref, 1.0, 0.6);
+  const auto cache = ReferenceCache::build(ref, 1.0, 0.6);
 
   NmpcConfig cfg_a;
-  cfg_a.hydro = usv_mpc::HydroParams{};
+  cfg_a.hydro = HydroParams{};
   cfg_a.T_min = -25.0;
   cfg_a.T_max = 25.0;
 
@@ -204,8 +204,8 @@ TEST(NmpcCoreTest, AcadosMultiInstanceIsolation)
 
   auto run_isolated = [&](const NmpcConfig & cfg, std::array<NmpcStepOutput, 5> & outputs) {
     NmpcCore core(cfg);
-    usv_mpc::USVDynamicModel model(kNmpcDt, 4, cfg.hydro);
-    usv_mpc::Vector6d state;
+    USVDynamicModel model(kNmpcDt, 4, cfg.hydro);
+    Vector6d state;
     state << 0.0, 0.0, 0.0, 1.0, 0.0, 0.0;
     for (int step = 0; step < 5; ++step) {
       const auto idx = static_cast<std::size_t>(step);
@@ -223,10 +223,10 @@ TEST(NmpcCoreTest, AcadosMultiInstanceIsolation)
 
   NmpcCore core_a(cfg_a);
   NmpcCore core_b(cfg_b);
-  usv_mpc::USVDynamicModel model_a(kNmpcDt, 4, cfg_a.hydro);
-  usv_mpc::USVDynamicModel model_b(kNmpcDt, 4, cfg_b.hydro);
-  usv_mpc::Vector6d state_a;
-  usv_mpc::Vector6d state_b;
+  USVDynamicModel model_a(kNmpcDt, 4, cfg_a.hydro);
+  USVDynamicModel model_b(kNmpcDt, 4, cfg_b.hydro);
+  Vector6d state_a;
+  Vector6d state_b;
   state_a << 0.0, 0.0, 0.0, 1.0, 0.0, 0.0;
   state_b << 0.0, 0.0, 0.0, 1.0, 0.0, 0.0;
 
@@ -248,37 +248,33 @@ TEST(NmpcCoreTest, AcadosMultiInstanceIsolation)
   }
 }
 
-TEST(NmpcCoreTest, PpoV103ExactParityAndZ2Symmetry)
+TEST(NmpcCoreTest, PpoWeightPolicyExactParityAndZ2Symmetry)
 {
   for (int k = 0; k < 5; ++k) {
     const auto idx = static_cast<std::size_t>(k);
-    const ObsV5 obs = to_obs_v5(kPpoObsRefs[idx]);
-    const Eigen::Vector4d action = PpoV103Policy::infer_raw_action(obs);
+    const PolicyObservation obs = to_observation(kPpoObsRefs[idx]);
+    const Eigen::Vector4d action = PpoWeightPolicy::infer_raw_action(obs);
     expect_vector_near_array<4>(
       action, kPpoRefActions[idx], kTol, "ppo_ref[" + std::to_string(k) + "]");
 
-    const ObsV5 reflected = PpoV103Policy::reflect_obs_v5(obs);
-    const Eigen::Vector4d reflected_action = PpoV103Policy::infer_raw_action(reflected);
+    const PolicyObservation reflected = PpoWeightPolicy::reflect_observation(obs);
+    const Eigen::Vector4d reflected_action = PpoWeightPolicy::infer_raw_action(reflected);
     expect_vector_near<4>(
       reflected_action, action, kTol,
       "ppo_reflection[" + std::to_string(k) + "]");
   }
 
   const auto ref = make_curved_reference(1.0);
-  const auto cache = usv_mpc::ReferenceCache::build(ref, 1.0, 0.6);
+  const auto cache = ReferenceCache::build(ref, 1.0, 0.6);
   PolicyInput input;
   input.state6 << 0.8, 0.2, 0.1, 1.0, 0.05, 0.02;
   input.cache = &cache;
-  input.ref_cache = &cache;
-  input.reference_cache = &cache;
   input.prog_idx = 4;
   input.prev_thrust << 4.0, 4.0;
-  input.prev_anchor << 0.8, 0.2;
   input.beta_gp = 0.5;
   input.score = 0.2;
-  input.cruise_speed = 1.0;
 
-  PpoV103Policy policy;
+  PpoWeightPolicy policy;
   policy.reset();
   const auto first_out = policy.step_ppo(input);
   EXPECT_TRUE(first_out.raw_action.allFinite());
@@ -308,8 +304,6 @@ TEST(NmpcCoreTest, PpoV103ExactParityAndZ2Symmetry)
   extreme.prev_thrust << 100.0, -100.0;
   extreme.force_world << 500.0, -500.0;
   extreme.moment_r = 500.0;
-  extreme.dob_force_body << 100.0, -100.0;
-  extreme.dob_moment_body = 100.0;
   extreme.beta_gp = 1.0;
   extreme.score = 10.0;
   extreme.last_r0 = 100.0;
@@ -317,8 +311,6 @@ TEST(NmpcCoreTest, PpoV103ExactParityAndZ2Symmetry)
   extreme.last_d2 = 100.0;
   extreme.last_eps0 << 100.0, -100.0, 100.0;
   extreme.gp_step_res << 100.0, -100.0, 100.0;
-  extreme.gp_resid_norm = 100.0;
-  extreme.cruise_speed = 5.0;
 
   policy.reset();
   const auto extreme_out = policy.step_ppo(extreme);
@@ -372,7 +364,7 @@ TEST(NmpcCoreTest, GpMeanExactParityAndZ2Symmetry)
     EXPECT_DOUBLE_EQ(ood.mean(i), 0.0);
   }
 
-  EXPECT_TRUE(GpMeanPredictor::hydro_matches_gp_nominal(usv_mpc::HydroParams{}));
+  EXPECT_TRUE(GpMeanPredictor::hydro_matches_gp_nominal(HydroParams{}));
 }
 
 TEST(NmpcCoreTest, Mc1HydroPriorityAndHashMismatch)
@@ -387,9 +379,9 @@ TEST(NmpcCoreTest, Mc1HydroPriorityAndHashMismatch)
   EXPECT_NEAR(p_global(9), modified_xu, kTol);
 
   const auto ref = make_curved_reference(0.9);
-  const auto cache = usv_mpc::ReferenceCache::build(ref, 0.9, 0.6);
-  usv_mpc::USVDynamicModel model(kNmpcDt, 4, cfg.hydro);
-  usv_mpc::Vector6d state;
+  const auto cache = ReferenceCache::build(ref, 0.9, 0.6);
+  USVDynamicModel model(kNmpcDt, 4, cfg.hydro);
+  Vector6d state;
   state << 0.0, 0.0, 0.0, 0.8, 0.0, 0.0;
 
   for (int step = 0; step < 5; ++step) {
@@ -407,7 +399,7 @@ TEST(NmpcCoreTest, Mc1HydroPriorityAndHashMismatch)
 TEST(NmpcCoreTest, ClosedLoopSmokePAndL)
 {
   const auto ref = make_curved_reference(1.2);
-  const auto cache = usv_mpc::ReferenceCache::build(ref, 1.2, 0.6);
+  const auto cache = ReferenceCache::build(ref, 1.2, 0.6);
 
   for (const bool ppo_enabled : {false, true}) {
     SCOPED_TRACE(ppo_enabled ? "ppo_enabled=true (L)" : "ppo_enabled=false (P)");
@@ -415,9 +407,9 @@ TEST(NmpcCoreTest, ClosedLoopSmokePAndL)
     cfg.ppo_enabled = ppo_enabled;
     cfg.cruise_speed = 1.2;
     NmpcCore core(cfg);
-    usv_mpc::USVDynamicModel model(kNmpcDt, 4, cfg.hydro);
+    USVDynamicModel model(kNmpcDt, 4, cfg.hydro);
 
-    usv_mpc::Vector6d state;
+    Vector6d state;
     state << 0.0, 0.0, 0.0, 1.2, 0.0, 0.0;
     double prev_t_left = 0.0;
     double prev_t_right = 0.0;
@@ -461,13 +453,13 @@ TEST(NmpcCoreTest, ClosedLoopSmokePAndL)
 TEST(NmpcCoreTest, HeadingJumpResetGuard)
 {
   const auto ref = make_straight_reference(1.0);
-  const auto cache = usv_mpc::ReferenceCache::build(ref, 1.0, 0.6);
+  const auto cache = ReferenceCache::build(ref, 1.0, 0.6);
   NmpcConfig cfg;
   cfg.cruise_speed = 1.0;
   NmpcCore core(cfg);
-  usv_mpc::USVDynamicModel model(kNmpcDt, 4, cfg.hydro);
+  USVDynamicModel model(kNmpcDt, 4, cfg.hydro);
 
-  usv_mpc::Vector6d state;
+  Vector6d state;
   state << 0.0, 0.0, 0.0, 1.0, 0.0, 0.0;
 
   for (int tick = 0; tick < 3; ++tick) {

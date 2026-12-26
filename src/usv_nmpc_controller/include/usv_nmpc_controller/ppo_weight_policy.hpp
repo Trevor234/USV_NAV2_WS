@@ -4,14 +4,14 @@
 
 #include <Eigen/Dense>
 
-#include "usv_nmpc_controller/nmpc_v10_constants.hpp"
-#include "usv_nmpc_controller/p1_input_core.hpp"
+#include "usv_nmpc_controller/nmpc_constants.hpp"
+#include "usv_nmpc_controller/reference_trajectory.hpp"
 #include "usv_nmpc_controller/usv_model_dynamic.hpp"
 
 namespace usv_nmpc_controller
 {
 
-using ObsV5 = Eigen::Matrix<double, kPpoObsV5Dim, 1>;
+using PolicyObservation = Eigen::Matrix<double, kPpoObsDim, 1>;
 
 struct WeightModulationState
 {
@@ -25,18 +25,12 @@ struct WeightModulationState
 
 struct PolicyInput
 {
-  usv_mpc::Vector6d state6 = usv_mpc::Vector6d::Zero();
-  const usv_mpc::ReferenceCache * cache = nullptr;
-  const usv_mpc::ReferenceCache * ref_cache = nullptr;
-  const usv_mpc::ReferenceCache * reference_cache = nullptr;
+  Vector6d state6 = Vector6d::Zero();
+  const ReferenceCache * cache = nullptr;
   int prog_idx = 0;
   Eigen::Vector2d prev_thrust = Eigen::Vector2d::Zero();
-  Eigen::Vector2d prev_anchor = Eigen::Vector2d::Zero();
-
   Eigen::Vector2d force_world = Eigen::Vector2d::Zero();
   double moment_r = 0.0;
-  Eigen::Vector2d dob_force_body = Eigen::Vector2d::Zero();
-  double dob_moment_body = 0.0;
   double beta_gp = 0.5;
   double score = 0.0;
   double last_r0 = 0.0;
@@ -44,9 +38,6 @@ struct PolicyInput
   double last_d2 = 0.0;
   Eigen::Vector3d last_eps0 = Eigen::Vector3d::Zero();
   Eigen::Vector3d gp_step_res = Eigen::Vector3d::Zero();
-  double gp_resid_norm = 0.0;
-  double prev_solve_ms = 0.0;
-  double cruise_speed = 0.0;
   std::array<double, kPpoLookaheadDim> lookahead = kPpoDefaultLookaheadM;
 };
 
@@ -63,13 +54,13 @@ struct PolicyOutput
   double policy_ms = 0.0;
 };
 
-class PpoV103Policy
+class PpoWeightPolicy
 {
 public:
-  PpoV103Policy() noexcept;
+  PpoWeightPolicy() noexcept;
 
-  static ObsV5 reflect_obs_v5(const ObsV5 & obs) noexcept;
-  static Eigen::Vector4d infer_raw_action(const ObsV5 & obs) noexcept;
+  static PolicyObservation reflect_observation(const PolicyObservation & obs) noexcept;
+  static Eigen::Vector4d infer_raw_action(const PolicyObservation & obs) noexcept;
   static void shape_and_unwrap_reference(
       Eigen::Matrix<double, 6, 21> & ref,
       const Eigen::Matrix<double, 21, 1> & chi_path,
@@ -77,7 +68,7 @@ public:
       double delta_psi_ref,
       double dt);
 
-  ObsV5 build_obs_v5(const PolicyInput & in) noexcept;
+  PolicyObservation build_observation(const PolicyInput & in) noexcept;
   PolicyOutput step_ppo(const PolicyInput & in) noexcept;
   PolicyOutput step_analytic_prior(const PolicyInput & in) const noexcept;
 
@@ -114,7 +105,7 @@ private:
     bool lag_valid = false;
   };
 
-  static constexpr int kHistoryCapacity = kPpoHistoryWindowV5Ticks;
+  static constexpr int kHistoryCapacity = kPpoDelayWindowTicks;
 
   const HistorySlot & slot_from_back(int back) const noexcept;
   Eigen::Matrix<double, 16, 1> compute_extra16(
@@ -123,15 +114,13 @@ private:
       const Eigen::Vector4d & eff_weight_action,
       double kappa_now,
       double kappa_ahead) const noexcept;
-  Eigen::Matrix<double, 8, 1> compute_v5_delay_8() const noexcept;
+  Eigen::Matrix<double, 8, 1> compute_delay_features() const noexcept;
 
   WeightModulationState weight_state_{};
   std::array<HistorySlot, kHistoryCapacity> history_{};
   int next_ = 0;
   int size_ = 0;
 };
-
-using PpoPolicy = PpoV103Policy;
 
 }  // namespace usv_nmpc_controller
 

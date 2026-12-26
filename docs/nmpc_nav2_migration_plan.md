@@ -18,7 +18,7 @@
 - 实测核查：`usv_nav2_ws` 与 `v10.3 Route B` 原仿真合同（`contract_controlled_sim_energy_v2.json`）在 17 项水动力上一致，但存在 **2 项非对角附加质量差异**（Nav2 为实船原始辨识 `Yr_dot=0.0, Nv_dot=-0.363545`，哈希 `88830a20...`；原仿真合同为对称化 `Yr_dot=Nv_dot=-0.1817725`，哈希 `d35a427a...`）；船体 `1.21×0.62 m`、`tau_r=0.40 s`、PWM `1000–2000 µs`、电源 `/mavros/battery` 7S 一律按 Nav2 真值执行。
 - 处置与未来变更规则（已锁定选项 A + 重训 GP）：
   1. `acados` 动力学模型的 19 项水动力均由运行时 `p_global[0..18]` 从 `usv_vehicle_params.yaml` 下发，**无需重新 codegen**；
-  2. 移植 `R1-M0` 时**基于 Nav2 真值水动力重训 `M=64` 稀疏 GP** 并导出固化至 C++ 常量头（`gp_m64_weights.hpp`），使出厂即零水动力冲突；
+  2. 移植 `R1-M0` 时**基于 Nav2 真值水动力重训 `M=64` 稀疏 GP** 并导出固化至 C++ 常量头（`gp_residual_weights.hpp`），使出厂即零水动力冲突；
   3. 未来若 `usv_vehicle_params.yaml` 再次更新水动力，**严禁回退旧水动力参数**——控制器坚持采用 Nav2 参数，标记 `gp_hash_matched=false` 并打印 `WARN` 提示离线重训 GP；默认 `gp_enabled: true` 交由 `DualHypothesisGpTrustGate` 在线仲裁 $\beta_{\text{GP}} \in [0, 1]$，并支持 `gp_enabled:=false` 一键硬关；
   4. 放开旧 `model_constants.hpp` 中对 `±25 N / 80 N/s` 的死板相等断言，改为从 `param_builder.py` 读取 `usv_vehicle_params.yaml` 约束并通过 `lbu/ubu/lh/uh` 运行时下发（仅校验 `T_min < 0 < T_max, dT_max > 0`）。
 
@@ -67,7 +67,7 @@
 
 ## 3. 路线 1 极简计划：保留 3-DOF 动力学 NMPC（完整迁移方案 A）
 
-> **详细逐阶段执行规范**：见 [route1_execution_plan.md](route1_execution_plan.md)（含精确文件树、已校验 SHA-256 模型清单、`NmpcCore` 接口、Gemini Advisor + Codex CLI `auto-deepseek-v4-1-flash-1214` 协同工作流、最小安全门控与 `R1-M0 ~ R1-M5` 验收门禁）。
+> **详细逐阶段执行规范**：见 [nmpc_controller_execution_plan.md](nmpc_controller_execution_plan.md)（含精确文件树、已校验 SHA-256 模型清单、`NmpcCore` 接口、Gemini Advisor + Codex CLI `auto-deepseek-v4-1-flash-1214` 协同工作流、最小安全门控与 `R1-M0 ~ R1-M5` 验收门禁）。
 
 ### 3.1 架构与极简边界
 
@@ -85,8 +85,8 @@ Nav2 controller_server (20 Hz, 标准不变)
 
 - **包增量**：仅 **1 个新包** `src/usv_nmpc_controller`（插件名 `nmpc_controller`，将精简后的 `acados_generated/dynamic/` 编为私有静态库，不再单拆 `usv_acados` 包）。
 - **源码复用清单（仅 `v10.3 Route B`，零运行时 JSON、零进程外壳）**：
-  - 从 `scheme_a` `v10.3 Route B` 抽取：`acados_generated/dynamic/*`、`acados_backend`（仅 Dynamic）、`usv_model_dynamic`、`p1_input_core`、`p1_world_dob`、`p1_gp_trust_gate`、精简无方差 `gp_mean_predictor` 与定长 80-D `ppo_v10_3_policy`（代码量砍掉 ~60%）；
-  - 编译期固化：标称代价/ESO/TrustGate/安全盒常量写入 `nmpc_v10_constants.hpp`，重训对齐 Nav2 水动力的 `M=64` GP（~9.5 KB）与 `v10.3 s101` PPO 权重（~78 KB）由离线脚本生成 C++ 常量头，运行时零 JSON 读盘、零 `OpenSSL`；
+  - 从 `scheme_a` `v10.3 Route B` 抽取：`acados_generated/dynamic/*`、`acados_backend`（仅 Dynamic）、`usv_model_dynamic`、`reference_trajectory`、`world_frame_eso`、`gp_trust_gate`、精简无方差 `gp_mean_predictor` 与定长 80-D `ppo_weight_policy`（代码量砍掉 ~60%）；
+  - 编译期固化：标称代价/ESO/TrustGate/安全盒常量写入 `nmpc_constants.hpp`，重训对齐 Nav2 水动力的 `M=64` GP（~9.5 KB）与 `v10.3 s101` PPO 权重（~78 KB）由离线脚本生成 C++ 常量头，运行时零 JSON 读盘、零 `OpenSSL`；
   - 彻底丢弃：`v9`/`v9_fix`、`obs-v3`/`v4`、`L_m_inv`/`L_B_inv`、`regulator.cpp`、`solver_worker.cpp`、`usv_research_interfaces`、`usv_safety`、WeAct 电源节点；
   - Nav2 插件壳直接参照 `usv_mppi_cuda/src/mppi_controller.cpp`（复用 TF 缓存、生命周期管理、异步 5 ms 遥测定时器）。
 - **契约对齐要点**：

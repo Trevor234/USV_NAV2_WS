@@ -1,4 +1,4 @@
-#include "usv_nmpc_controller/ppo_v10_3_policy.hpp"
+#include "usv_nmpc_controller/ppo_weight_policy.hpp"
 
 #include <algorithm>
 #include <array>
@@ -6,7 +6,7 @@
 #include <cmath>
 #include <cstddef>
 
-#include "usv_nmpc_controller/generated/ppo_v10_3_weights.hpp"
+#include "usv_nmpc_controller/generated/ppo_policy_weights.hpp"
 #include "usv_nmpc_controller/utils.hpp"
 
 namespace usv_nmpc_controller
@@ -67,41 +67,6 @@ inline double lin_decode(double a, double lo, double hi) noexcept
   return mid + ac * half;
 }
 
-inline const usv_mpc::ReferenceCache * resolved_cache(const PolicyInput & in) noexcept
-{
-  if (in.reference_cache != nullptr) return in.reference_cache;
-  if (in.ref_cache != nullptr) return in.ref_cache;
-  return in.cache;
-}
-
-inline Eigen::Vector2d resolved_prev_control(const PolicyInput & in) noexcept
-{
-  if (in.prev_thrust[0] != 0.0 || in.prev_thrust[1] != 0.0) return in.prev_thrust;
-  if (in.prev_anchor[0] != 0.0 || in.prev_anchor[1] != 0.0) return in.prev_anchor;
-  return in.prev_thrust;
-}
-
-inline Eigen::Vector2d resolved_force_world(const PolicyInput & in) noexcept
-{
-  if (in.force_world[0] != 0.0 || in.force_world[1] != 0.0) return in.force_world;
-  if (in.dob_force_body[0] != 0.0 || in.dob_force_body[1] != 0.0)
-  {
-    const double psi = in.state6[2];
-    const double c = std::cos(psi);
-    const double s = std::sin(psi);
-    return Eigen::Vector2d(
-        c * in.dob_force_body[0] - s * in.dob_force_body[1],
-        s * in.dob_force_body[0] + c * in.dob_force_body[1]);
-  }
-  return in.force_world;
-}
-
-inline double resolved_moment_r(const PolicyInput & in) noexcept
-{
-  if (in.moment_r != 0.0 || in.dob_moment_body == 0.0) return in.moment_r;
-  return in.dob_moment_body;
-}
-
 struct ReferenceSample
 {
   bool valid = false;
@@ -120,7 +85,7 @@ inline ReferenceSample sample_reference(
     const PolicyInput & in, double x, double y) noexcept
 {
   ReferenceSample out;
-  const usv_mpc::ReferenceCache * cache = resolved_cache(in);
+  const ReferenceCache * cache = in.cache;
   if (cache == nullptr || cache->empty()) return out;
 
   const int n = static_cast<int>(cache->size());
@@ -147,14 +112,14 @@ inline ReferenceSample sample_reference(
 inline double analytic_delta_psi(
     const PolicyInput & in, double kappa_ahead) noexcept
 {
-  const Eigen::Vector2d fw = resolved_force_world(in);
+  const Eigen::Vector2d fw = in.force_world;
   const double psi = in.state6[2];
   const double w_bv = -std::sin(psi) * fw[0] + std::cos(psi) * fw[1];
-  const double raw = kBoxD12KCrab * w_bv + kBoxD12KKappa * kappa_ahead;
-  return std::clamp(raw, -kBoxD12PsiMaxRad, kBoxD12PsiMaxRad);
+  const double raw = kHeadingPriorKCrab * w_bv + kHeadingPriorKKappa * kappa_ahead;
+  return std::clamp(raw, -kHeadingPriorPsiMaxRad, kHeadingPriorPsiMaxRad);
 }
 
-inline void decode_route_b_weights(
+inline void decode_cost_weights(
     const double action[4],
     double & q_ct,
     double & q_psi,
@@ -177,12 +142,12 @@ inline void decode_route_b_weights(
 
 }  // namespace
 
-PpoV103Policy::PpoV103Policy() noexcept
+PpoWeightPolicy::PpoWeightPolicy() noexcept
 {
   reset();
 }
 
-void PpoV103Policy::reset() noexcept
+void PpoWeightPolicy::reset() noexcept
 {
   for (auto & slot : history_)
   {
@@ -198,9 +163,10 @@ void PpoV103Policy::reset() noexcept
   weight_state_.initialized = false;
 }
 
-ObsV5 PpoV103Policy::reflect_obs_v5(const ObsV5 & obs) noexcept
+PolicyObservation PpoWeightPolicy::reflect_observation(
+    const PolicyObservation & obs) noexcept
 {
-  ObsV5 out = obs;
+  PolicyObservation out = obs;
   out[41] = obs[42];
   out[42] = obs[41];
   for (const int idx : kZ2NegatedObsIndices)
@@ -210,10 +176,11 @@ ObsV5 PpoV103Policy::reflect_obs_v5(const ObsV5 & obs) noexcept
   return out;
 }
 
-Eigen::Vector4d PpoV103Policy::infer_raw_action(const ObsV5 & obs) noexcept
+Eigen::Vector4d PpoWeightPolicy::infer_raw_action(
+    const PolicyObservation & obs) noexcept
 {
-  ObsV5 normalized;
-  for (int i = 0; i < kPpoObsV5Dim; ++i)
+  PolicyObservation normalized;
+  for (int i = 0; i < kPpoObsDim; ++i)
   {
     const double var = generated::kPpoObsVar[i] + generated::kPpoEpsilon;
     double v = (obs[i] - generated::kPpoObsMean[i]) / std::sqrt(var);
@@ -223,7 +190,7 @@ Eigen::Vector4d PpoV103Policy::infer_raw_action(const ObsV5 & obs) noexcept
   normalized[3] = 0.0;
   normalized[4] = 0.0;
 
-  const ObsV5 mirrored = reflect_obs_v5(normalized);
+  const PolicyObservation mirrored = reflect_observation(normalized);
   Eigen::Matrix<double, 64, 1> h1_c;
   Eigen::Matrix<double, 64, 1> h2_c;
   Eigen::Matrix<double, 64, 1> h1_m;
@@ -234,7 +201,7 @@ Eigen::Vector4d PpoV103Policy::infer_raw_action(const ObsV5 & obs) noexcept
   for (int o = 0; o < 64; ++o)
   {
     double sum = generated::kPpoB0[o];
-    for (int i = 0; i < kPpoObsV5Dim; ++i)
+    for (int i = 0; i < kPpoObsDim; ++i)
     {
       sum += generated::kPpoW0[o][i] * normalized[i];
     }
@@ -262,7 +229,7 @@ Eigen::Vector4d PpoV103Policy::infer_raw_action(const ObsV5 & obs) noexcept
   for (int o = 0; o < 64; ++o)
   {
     double sum = generated::kPpoB0[o];
-    for (int i = 0; i < kPpoObsV5Dim; ++i)
+    for (int i = 0; i < kPpoObsDim; ++i)
     {
       sum += generated::kPpoW0[o][i] * mirrored[i];
     }
@@ -296,7 +263,7 @@ Eigen::Vector4d PpoV103Policy::infer_raw_action(const ObsV5 & obs) noexcept
   return out;
 }
 
-const PpoV103Policy::HistorySlot & PpoV103Policy::slot_from_back(int back) const noexcept
+const PpoWeightPolicy::HistorySlot & PpoWeightPolicy::slot_from_back(int back) const noexcept
 {
   int idx = next_ - 1 - back;
   idx %= kHistoryCapacity;
@@ -304,7 +271,7 @@ const PpoV103Policy::HistorySlot & PpoV103Policy::slot_from_back(int back) const
   return history_[static_cast<std::size_t>(idx)];
 }
 
-void PpoV103Policy::record_tick(
+void PpoWeightPolicy::record_tick(
     const Eigen::Vector2d & u_applied,
     double v_meas,
     double r_meas,
@@ -346,21 +313,21 @@ void PpoV103Policy::record_tick(
   if (size_ < kHistoryCapacity) ++size_;
 }
 
-void PpoV103Policy::record_tick(const PolicyInput & in) noexcept
+void PpoWeightPolicy::record_tick(const PolicyInput & in) noexcept
 {
   const ReferenceSample sample = sample_reference(in, in.state6[0], in.state6[1]);
-  const Eigen::Vector2d fw = resolved_force_world(in);
+  const Eigen::Vector2d fw = in.force_world;
   const double psi = in.state6[2];
   const double c = std::cos(psi);
   const double s = std::sin(psi);
   const double w_bu = c * fw[0] + s * fw[1];
   const double w_bv = -s * fw[0] + c * fw[1];
   record_tick(
-      resolved_prev_control(in), in.state6[4], in.state6[5], sample.e_ct,
-      w_bu, w_bv, in.last_eps0, resolved_moment_r(in));
+      in.prev_thrust, in.state6[4], in.state6[5], sample.e_ct,
+      w_bu, w_bv, in.last_eps0, in.moment_r);
 }
 
-Eigen::Matrix<double, 16, 1> PpoV103Policy::compute_extra16(
+Eigen::Matrix<double, 16, 1> PpoWeightPolicy::compute_extra16(
     double e_ct,
     double e_lag,
     const Eigen::Vector4d & eff_weight_action,
@@ -485,7 +452,7 @@ Eigen::Matrix<double, 16, 1> PpoV103Policy::compute_extra16(
   return extra;
 }
 
-Eigen::Matrix<double, 8, 1> PpoV103Policy::compute_v5_delay_8() const noexcept
+Eigen::Matrix<double, 8, 1> PpoWeightPolicy::compute_delay_features() const noexcept
 {
   Eigen::Matrix<double, 8, 1> vals = Eigen::Matrix<double, 8, 1>::Zero();
 
@@ -590,9 +557,9 @@ Eigen::Matrix<double, 8, 1> PpoV103Policy::compute_v5_delay_8() const noexcept
   return vals;
 }
 
-ObsV5 PpoV103Policy::build_obs_v5(const PolicyInput & in) noexcept
+PolicyObservation PpoWeightPolicy::build_observation(const PolicyInput & in) noexcept
 {
-  const usv_mpc::Vector6d & s = in.state6;
+  const Vector6d & s = in.state6;
   const double xs = s[0];
   const double ys = s[1];
   const double psi = s[2];
@@ -603,12 +570,12 @@ ObsV5 PpoV103Policy::build_obs_v5(const PolicyInput & in) noexcept
   const double s_p = std::sin(psi);
 
   const ReferenceSample sample = sample_reference(in, xs, ys);
-  const double e_psi = usv_mpc::normalize_angle(psi - sample.psi_ref);
-  const Eigen::Vector2d fw = resolved_force_world(in);
-  const double m_r = resolved_moment_r(in);
+  const double e_psi = normalize_angle(psi - sample.psi_ref);
+  const Eigen::Vector2d fw = in.force_world;
+  const double m_r = in.moment_r;
   const double w_bu = c_p * fw[0] + s_p * fw[1];
   const double w_bv = -s_p * fw[0] + c_p * fw[1];
-  const Eigen::Vector2d prev_u = resolved_prev_control(in);
+  const Eigen::Vector2d prev_u = in.prev_thrust;
 
   record_tick(prev_u, v, r, sample.e_ct, w_bu, w_bv, in.last_eps0, m_r);
 
@@ -619,9 +586,9 @@ ObsV5 PpoV103Policy::build_obs_v5(const PolicyInput & in) noexcept
   }
   const Eigen::Matrix<double, 16, 1> extra16 = compute_extra16(
       sample.e_ct, sample.e_lag, eff_weight_action, sample.kappa_now, sample.kappa_ahead);
-  const Eigen::Matrix<double, 8, 1> delay8 = compute_v5_delay_8();
+  const Eigen::Matrix<double, 8, 1> delay8 = compute_delay_features();
 
-  ObsV5 obs;
+  PolicyObservation obs;
   int idx = 0;
   auto push = [&](double value) noexcept {
     obs[idx++] = f32_round(value);
@@ -637,7 +604,7 @@ ObsV5 PpoV103Policy::build_obs_v5(const PolicyInput & in) noexcept
   push(sample.v_ref);
   push(sample.r_ref);
 
-  const usv_mpc::ReferenceCache * cache = resolved_cache(in);
+  const ReferenceCache * cache = in.cache;
   if (sample.valid && cache != nullptr)
   {
     const int n = static_cast<int>(cache->size());
@@ -694,10 +661,10 @@ ObsV5 PpoV103Policy::build_obs_v5(const PolicyInput & in) noexcept
   return obs;
 }
 
-PolicyOutput PpoV103Policy::step_ppo(const PolicyInput & in) noexcept
+PolicyOutput PpoWeightPolicy::step_ppo(const PolicyInput & in) noexcept
 {
   const auto t0 = std::chrono::steady_clock::now();
-  const ObsV5 obs = build_obs_v5(in);
+  const PolicyObservation obs = build_observation(in);
   const Eigen::Vector4d raw = infer_raw_action(obs);
 
   Eigen::Vector4d clipped;
@@ -717,7 +684,7 @@ PolicyOutput PpoV103Policy::step_ppo(const PolicyInput & in) noexcept
   double q_psi = kBoxInitQpsi;
   double rd = kBoxInitRd;
   double rho_eso = kBoxInitRhoEso;
-  decode_route_b_weights(weight_state_.prev_action, q_ct, q_psi, rd, rho_eso);
+  decode_cost_weights(weight_state_.prev_action, q_ct, q_psi, rd, rho_eso);
   weight_state_.q_ct = q_ct;
   weight_state_.q_psi = q_psi;
   weight_state_.rd = rd;
@@ -731,7 +698,7 @@ PolicyOutput PpoV103Policy::step_ppo(const PolicyInput & in) noexcept
   out.q_psi = q_psi;
   out.rd = rd;
   out.rho_eso = rho_eso;
-  out.lead_s = kBoxD12LeadS;
+  out.lead_s = kReferenceLeadS;
   out.delta_psi_ref = delta_psi;
   out.raw_action = raw;
   out.clipped_action = clipped;
@@ -740,7 +707,7 @@ PolicyOutput PpoV103Policy::step_ppo(const PolicyInput & in) noexcept
   return out;
 }
 
-PolicyOutput PpoV103Policy::step_analytic_prior(const PolicyInput & in) const noexcept
+PolicyOutput PpoWeightPolicy::step_analytic_prior(const PolicyInput & in) const noexcept
 {
   const ReferenceSample sample = sample_reference(in, in.state6[0], in.state6[1]);
   PolicyOutput out;
@@ -753,7 +720,7 @@ PolicyOutput PpoV103Policy::step_analytic_prior(const PolicyInput & in) const no
   return out;
 }
 
-void PpoV103Policy::shape_and_unwrap_reference(
+void PpoWeightPolicy::shape_and_unwrap_reference(
     Eigen::Matrix<double, 6, 21> & ref,
     const Eigen::Matrix<double, 21, 1> & chi_path,
     double current_psi,
@@ -761,7 +728,7 @@ void PpoV103Policy::shape_and_unwrap_reference(
     double dt)
 {
   const double delta_psi = (delta_psi_ref != 0.0)
-      ? std::clamp(delta_psi_ref, -kBoxD12PsiMaxRad, kBoxD12PsiMaxRad) : 0.0;
+      ? std::clamp(delta_psi_ref, -kHeadingPriorPsiMaxRad, kHeadingPriorPsiMaxRad) : 0.0;
   for (int k = 0; k < 21; ++k)
   {
     ref(2, k) = chi_path[static_cast<Eigen::Index>(k)] + delta_psi;
@@ -772,7 +739,7 @@ void PpoV103Policy::shape_and_unwrap_reference(
   {
     if (k + 1 < 21)
     {
-      r_kin = usv_mpc::normalize_angle(ref(2, k + 1) - ref(2, k)) / dt;
+      r_kin = normalize_angle(ref(2, k + 1) - ref(2, k)) / dt;
     }
     ref(5, k) = r_kin;
   }
@@ -780,7 +747,7 @@ void PpoV103Policy::shape_and_unwrap_reference(
   double heading = current_psi;
   for (int k = 0; k < 21; ++k)
   {
-    heading += usv_mpc::normalize_angle(ref(2, k) - heading);
+    heading += normalize_angle(ref(2, k) - heading);
     ref(2, k) = heading;
   }
 }

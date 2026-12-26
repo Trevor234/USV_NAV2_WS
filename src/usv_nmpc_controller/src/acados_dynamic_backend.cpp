@@ -1,7 +1,7 @@
 #include "usv_nmpc_controller/acados_dynamic_backend.hpp"
 
 #include <acados_c/ocp_nlp_interface.h>
-#include "../third_party/acados_generated/dynamic/acados_solver_usv_dyn_nmpc.h"
+#include "acados_solver_usv_dyn_nmpc.h"
 
 #include <algorithm>
 #include <array>
@@ -25,14 +25,12 @@ namespace usv_nmpc_controller
 namespace
 {
 
-constexpr double kTwoPi = 2.0 * 3.14159265358979323846;
-
 bool status_extractable(int status)
 {
   return status == 0 || status == 2 || status == 7;
 }
 
-void validate_hydro(const usv_mpc::HydroParams & hydro)
+void validate_hydro(const HydroParams & hydro)
 {
   const std::array<double, 19> values = {
     hydro.mass, hydro.Iz, hydro.xg, hydro.d_thruster,
@@ -51,7 +49,7 @@ void validate_hydro(const usv_mpc::HydroParams & hydro)
 }
 
 void write_hydro_to_p_global(
-  const usv_mpc::HydroParams & hydro,
+  const HydroParams & hydro,
   Eigen::Matrix<double, kPGSize, 1> & p_global)
 {
   p_global[kPGOffsetHydro + 0] = hydro.mass;
@@ -80,7 +78,7 @@ void write_hydro_to_p_global(
 struct AcadosDynamicBackend::Impl
 {
   Impl(
-    const usv_mpc::HydroParams & hydro,
+    const HydroParams & hydro,
     double t_min_in,
     double t_max_in,
     double dt_max_in)
@@ -189,7 +187,7 @@ struct AcadosDynamicBackend::Impl
     }
   }
 
-  usv_mpc::HydroParams hydro_params;
+  HydroParams hydro_params;
   double t_min;
   double t_max;
   double dt_max;
@@ -209,7 +207,7 @@ struct AcadosDynamicBackend::Impl
 };
 
 AcadosDynamicBackend::AcadosDynamicBackend(
-  const usv_mpc::HydroParams & hydro,
+  const HydroParams & hydro,
   double t_min,
   double t_max,
   double dt_max)
@@ -240,7 +238,7 @@ void AcadosDynamicBackend::update_cost_weights(double q_ct, double q_psi, double
   impl_->set_p_global_or_throw();
 }
 
-void AcadosDynamicBackend::update_hydro_params(const usv_mpc::HydroParams & hydro)
+void AcadosDynamicBackend::update_hydro_params(const HydroParams & hydro)
 {
   validate_hydro(hydro);
   write_hydro_to_p_global(hydro, impl_->p_global);
@@ -326,7 +324,7 @@ bool AcadosDynamicBackend::solve(
       stage_params(i) = reference(i, k);
     }
     const double solved_psi = ref_psi_prev +
-      usv_mpc::wrap_to_pi(stage_params(2) - ref_psi_prev);
+      wrap_to_pi(stage_params(2) - ref_psi_prev);
     stage_params(2) = solved_psi;
     ref_psi_prev = solved_psi;
     stage_params(6) = stage_residuals(0, k);

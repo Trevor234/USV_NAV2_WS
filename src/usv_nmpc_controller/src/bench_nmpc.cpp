@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "usv_nmpc_controller/nmpc_core.hpp"
-#include "usv_nmpc_controller/p1_input_core.hpp"
+#include "usv_nmpc_controller/reference_trajectory.hpp"
 #include "usv_nmpc_controller/usv_model_dynamic.hpp"
 
 namespace
@@ -76,12 +76,12 @@ void print_stats(const char * name, const Stats & stats)
             << " max=" << stats.max << '\n';
 }
 
-usv_mpc::ReferenceInput make_reference(double cruise)
+usv_nmpc_controller::ReferenceInput make_reference(double cruise)
 {
   const int count = 200;
   const double spacing = 0.25;
   const double radius = 10.0;
-  usv_mpc::ReferenceInput ref;
+  usv_nmpc_controller::ReferenceInput ref;
   ref.path.reserve(static_cast<std::size_t>(count));
   ref.profile.reserve(static_cast<std::size_t>(count));
   for (int i = 0; i < count; ++i) {
@@ -101,8 +101,8 @@ usv_mpc::ReferenceInput make_reference(double cruise)
 }
 
 double cross_track_error(
-  const usv_mpc::Vector6d & state,
-  const usv_mpc::ReferenceInput & ref)
+  const usv_nmpc_controller::Vector6d & state,
+  const usv_nmpc_controller::ReferenceInput & ref)
 {
   if (ref.path.empty()) {
     return std::numeric_limits<double>::infinity();
@@ -140,10 +140,11 @@ RunResult run_case(bool ppo_enabled, int iters)
   cfg.ppo_enabled = ppo_enabled;
   usv_nmpc_controller::NmpcCore core(cfg);
 
-  const usv_mpc::ReferenceInput ref = make_reference(cfg.cruise_speed);
-  const usv_mpc::ReferenceCache cache = usv_mpc::ReferenceCache::build(ref);
-  usv_mpc::USVDynamicModel model(usv_nmpc_controller::kNmpcDt, 4, cfg.hydro);
-  usv_mpc::Vector6d state = usv_mpc::Vector6d::Zero();
+  const usv_nmpc_controller::ReferenceInput ref = make_reference(cfg.cruise_speed);
+  const usv_nmpc_controller::ReferenceCache cache =
+    usv_nmpc_controller::ReferenceCache::build(ref);
+  usv_nmpc_controller::USVDynamicModel model(usv_nmpc_controller::kNmpcDt, 4, cfg.hydro);
+  usv_nmpc_controller::Vector6d state = usv_nmpc_controller::Vector6d::Zero();
 
   std::vector<double> solve_times;
   std::vector<double> policy_times;

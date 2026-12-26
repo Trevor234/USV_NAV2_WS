@@ -7,9 +7,9 @@
 #include <stdexcept>
 
 #include "usv_nmpc_controller/gp_mean_predictor.hpp"
-#include "usv_nmpc_controller/nmpc_v10_constants.hpp"
-#include "usv_nmpc_controller/p1_world_dob.hpp"
+#include "usv_nmpc_controller/nmpc_constants.hpp"
 #include "usv_nmpc_controller/usv_model_dynamic.hpp"
+#include "usv_nmpc_controller/world_frame_eso.hpp"
 
 namespace usv_nmpc_controller
 {
@@ -44,11 +44,11 @@ class DualHypothesisGpTrustGate
 {
 public:
   explicit DualHypothesisGpTrustGate(
-    const usv_mpc::HydroParams & hydro = {},
-    const WorldFrameDobConfig & dob_config = {},
+    const HydroParams & hydro = {},
+    const WorldFrameEsoConfig & eso_config = {},
     const DualHypothesisTrustConfig & config = {})
   : config_(config), hydro_(hydro),
-    dob_no_gp_(hydro, dob_config), dob_with_gp_(hydro, dob_config)
+    eso_no_gp_(hydro, eso_config), eso_with_gp_(hydro, eso_config)
   {
     if (!positive(config.low_exc_d2_thresh) ||
       !positive(config.low_exc_r_bad_thresh) ||
@@ -59,7 +59,7 @@ public:
       throw std::invalid_argument("invalid low-excitation GP trust gate configuration");
     }
     if (enabled()) {
-      if (!dob_config.enabled) {
+      if (!eso_config.enabled) {
         throw std::invalid_argument("gp_trust_enabled requires dob_enabled");
       }
       if (!(config.alpha_max > 0.0 && config.alpha_max <= 1.0) ||
@@ -83,8 +83,8 @@ public:
 
   void reset()
   {
-    dob_no_gp_.reset();
-    dob_with_gp_.reset();
+    eso_no_gp_.reset();
+    eso_with_gp_.reset();
     score_ = j0_ = j1_ = last_d2_ = last_delta_ = last_r0_ = last_r1_ = 0.0;
     last_eps0_.setZero();
     beta_gp_ = config_.beta_init;
@@ -92,9 +92,9 @@ public:
   }
 
   bool update(
-    const usv_mpc::Vector6d & prev_state,
+    const Vector6d & prev_state,
     const Eigen::Vector2d & prev_control,
-    const usv_mpc::Vector6d & curr_state,
+    const Vector6d & curr_state,
     const Eigen::Vector3d & gp_residual_h1,
     double dt_s)
   {
@@ -102,8 +102,8 @@ public:
       return false;
     }
 
-    auto no_gp = dob_no_gp_;
-    auto with_gp = dob_with_gp_;
+    auto no_gp = eso_no_gp_;
+    auto with_gp = eso_with_gp_;
     Eigen::Vector3d e0;
     Eigen::Vector3d e1;
     const bool ok0 = no_gp.update(
@@ -160,8 +160,8 @@ public:
     const double exp_z = std::exp(-std::abs(z));
     const double beta_raw = (z >= 0.0 ? 1.0 : exp_z) / (1.0 + exp_z);
 
-    dob_no_gp_ = no_gp;
-    dob_with_gp_ = with_gp;
+    eso_no_gp_ = no_gp;
+    eso_with_gp_ = with_gp;
     score_ = score;
     j0_ = j0;
     j1_ = j1;
@@ -195,66 +195,66 @@ public:
   double last_r1() const {return last_r1_;}
   const Eigen::Vector3d & last_eps0() const {return last_eps0_;}
   std::uint64_t updates() const {return updates_;}
-  const WorldFrameDob & dob_no_gp() const {return dob_no_gp_;}
-  const WorldFrameDob & dob_with_gp() const {return dob_with_gp_;}
+  const WorldFrameEso & eso_no_gp() const {return eso_no_gp_;}
+  const WorldFrameEso & eso_with_gp() const {return eso_with_gp_;}
 
   bool has_velocity_estimate() const
   {
-    return dob_no_gp_.has_velocity_estimate() &&
-           dob_with_gp_.has_velocity_estimate();
+    return eso_no_gp_.has_velocity_estimate() &&
+           eso_with_gp_.has_velocity_estimate();
   }
 
   Eigen::Vector3d filtered_velocity() const
   {
-    return (1.0 - beta_gp_) * dob_no_gp_.filtered_velocity() +
-           beta_gp_ * dob_with_gp_.filtered_velocity();
+    return (1.0 - beta_gp_) * eso_no_gp_.filtered_velocity() +
+           beta_gp_ * eso_with_gp_.filtered_velocity();
   }
 
   Eigen::Vector2d force_world() const
   {
-    return (1.0 - beta_gp_) * dob_no_gp_.force_world() +
-           beta_gp_ * dob_with_gp_.force_world();
+    return (1.0 - beta_gp_) * eso_no_gp_.force_world() +
+           beta_gp_ * eso_with_gp_.force_world();
   }
 
   double moment_r() const
   {
-    return (1.0 - beta_gp_) * dob_no_gp_.moment_r() +
-           beta_gp_ * dob_with_gp_.moment_r();
+    return (1.0 - beta_gp_) * eso_no_gp_.moment_r() +
+           beta_gp_ * eso_with_gp_.moment_r();
   }
 
   Eigen::Vector3d stage_velocity_residual(double psi_rad, double dt_s) const
   {
-    return (1.0 - beta_gp_) * dob_no_gp_.stage_velocity_residual(psi_rad, dt_s) +
-           beta_gp_ * dob_with_gp_.stage_velocity_residual(psi_rad, dt_s);
+    return (1.0 - beta_gp_) * eso_no_gp_.stage_velocity_residual(psi_rad, dt_s) +
+           beta_gp_ * eso_with_gp_.stage_velocity_residual(psi_rad, dt_s);
   }
 
-  WorldFrameDob blended_dob() const
+  WorldFrameEso blended_eso() const
   {
     const auto force = force_world();
     std::optional<Eigen::Vector3d> velocity;
     if (has_velocity_estimate()) {
       velocity = filtered_velocity();
     }
-    return WorldFrameDob::from_wrench_estimate(
-      hydro_, {force[0], force[1], moment_r()}, dob_no_gp_.config(), velocity);
+    return WorldFrameEso::from_wrench_estimate(
+      hydro_, {force[0], force[1], moment_r()}, eso_no_gp_.config(), velocity);
   }
 
-  WorldFrameDob active_dob() const
+  WorldFrameEso active_eso() const
   {
-    return blended_dob();
+    return blended_eso();
   }
 
   Eigen::Vector3d h1_filtered_or_prev_velocity(
-    const usv_mpc::Vector6d & prev_state) const
+    const Vector6d & prev_state) const
   {
-    if (dob_with_gp_.has_velocity_estimate()) {
-      return dob_with_gp_.filtered_velocity();
+    if (eso_with_gp_.has_velocity_estimate()) {
+      return eso_with_gp_.filtered_velocity();
     }
     return prev_state.tail<3>();
   }
 
   Eigen::Vector3d obs_filtered_or_state(
-    const usv_mpc::Vector6d & obs_state) const
+    const Vector6d & obs_state) const
   {
     if (has_velocity_estimate()) {
       return filtered_velocity();
@@ -273,18 +273,18 @@ private:
     return (v[0] * v[0] + v[1] * v[1]) + v[2] * v[2];
   }
 
-  double wrench_cost(const WorldFrameDob & dob) const
+  double wrench_cost(const WorldFrameEso & eso) const
   {
-    const auto force = dob.force_world();
+    const auto force = eso.force_world();
     const double f = std::hypot(force[0], force[1]) / config_.f_ref_n;
-    const double m = dob.moment_r() / config_.m_ref_nm;
+    const double m = eso.moment_r() / config_.m_ref_nm;
     return config_.gamma_d * (f * f + m * m);
   }
 
   DualHypothesisTrustConfig config_;
-  usv_mpc::HydroParams hydro_;
-  WorldFrameDob dob_no_gp_;
-  WorldFrameDob dob_with_gp_;
+  HydroParams hydro_;
+  WorldFrameEso eso_no_gp_;
+  WorldFrameEso eso_with_gp_;
   double score_;
   double beta_gp_;
   double j0_;

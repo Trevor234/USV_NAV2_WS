@@ -4,7 +4,7 @@
 
 #include <memory>
 
-#include "usv_nmpc_controller/nmpc_v10_constants.hpp"
+#include "usv_nmpc_controller/nmpc_constants.hpp"
 #include "usv_nmpc_controller/usv_model_dynamic.hpp"
 
 namespace usv_nmpc_controller
@@ -24,7 +24,7 @@ class AcadosDynamicBackend
 {
 public:
   explicit AcadosDynamicBackend(
-    const usv_mpc::HydroParams & hydro,
+    const HydroParams & hydro,
     double t_min,
     double t_max,
     double dt_max);
@@ -35,7 +35,7 @@ public:
 
   void set_anchor(const Eigen::Vector2d & anchor);
   void update_cost_weights(double q_ct, double q_psi, double rd);
-  void update_hydro_params(const usv_mpc::HydroParams & hydro);
+  void update_hydro_params(const HydroParams & hydro);
   void reset_warm_start();
 
   bool solve(

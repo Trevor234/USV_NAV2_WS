@@ -6,13 +6,13 @@
 #include <optional>
 #include <stdexcept>
 
-#include "usv_nmpc_controller/nmpc_v10_constants.hpp"
+#include "usv_nmpc_controller/nmpc_constants.hpp"
 #include "usv_nmpc_controller/usv_model_dynamic.hpp"
 
 namespace usv_nmpc_controller
 {
 
-struct WorldFrameDobConfig
+struct WorldFrameEsoConfig
 {
   bool enabled = false;
   double pole_force = kEsoPoleForce;
@@ -27,14 +27,12 @@ struct WorldFrameDobConfig
   bool filter_velocity_for_mpc = true;
 };
 
-using WorldFrameDOBConfig = WorldFrameDobConfig;
-
-class WorldFrameDob
+class WorldFrameEso
 {
 public:
-  explicit WorldFrameDob(
-    const usv_mpc::HydroParams & hydro = {},
-    const WorldFrameDobConfig & config = {})
+  explicit WorldFrameEso(
+    const HydroParams & hydro = {},
+    const WorldFrameEsoConfig & config = {})
   : hydro_(hydro), config_(config),
     m11_(hydro.mass - hydro.Xu_dot), m22_(hydro.mass - hydro.Yv_dot),
     m23_(hydro.mass * hydro.xg - hydro.Yr_dot),
@@ -59,10 +57,10 @@ public:
     }
   }
 
-  static WorldFrameDob from_wrench_estimate(
-    const usv_mpc::HydroParams & hydro,
+  static WorldFrameEso from_wrench_estimate(
+    const HydroParams & hydro,
     const Eigen::Vector3d & wrench_world,
-    const WorldFrameDobConfig & base_config = {},
+    const WorldFrameEsoConfig & base_config = {},
     const std::optional<Eigen::Vector3d> & velocity = std::nullopt)
   {
     if (!wrench_world.allFinite() || (velocity && !velocity->allFinite())) {
@@ -70,21 +68,21 @@ public:
     }
     auto config = base_config;
     config.enabled = true;
-    WorldFrameDob dob(hydro, config);
-    dob.fx_world_ = wrench_world[0];
-    dob.fy_world_ = wrench_world[1];
-    dob.moment_r_ = wrench_world[2];
+    WorldFrameEso eso(hydro, config);
+    eso.fx_world_ = wrench_world[0];
+    eso.fy_world_ = wrench_world[1];
+    eso.moment_r_ = wrench_world[2];
     if (velocity) {
-      dob.nu_hat_ = *velocity;
-      dob.has_nu_hat_ = true;
+      eso.nu_hat_ = *velocity;
+      eso.has_nu_hat_ = true;
     }
-    return dob;
+    return eso;
   }
 
   bool update(
-    const usv_mpc::Vector6d & prev_state,
+    const Vector6d & prev_state,
     const Eigen::Vector2d & prev_control,
-    const usv_mpc::Vector6d & curr_state,
+    const Vector6d & curr_state,
     const Eigen::Vector3d & gp_residual_prev,
     double dt_s,
     Eigen::Vector3d * out_innovation = nullptr)
@@ -96,11 +94,11 @@ public:
     {
       return false;
     }
-    usv_mpc::Vector6d x_prev_hat = prev_state;
+    Vector6d x_prev_hat = prev_state;
     if (has_nu_hat_) {
       x_prev_hat.tail<3>() = nu_hat_;
     }
-    const auto nominal = usv_mpc::USVDynamicModel(dt_s, 4, hydro_).forward(
+    const auto nominal = USVDynamicModel(dt_s, 4, hydro_).forward(
       x_prev_hat, prev_control);
     const Eigen::Vector3d nu_pred = nominal.tail<3>() + gp_residual_prev +
       stage_velocity_residual(prev_state(2), dt_s);
@@ -174,7 +172,7 @@ public:
   bool has_velocity_estimate() const {return has_nu_hat_;}
   Eigen::Vector3d filtered_velocity() const {return nu_hat_;}
   std::uint64_t updates() const {return updates_;}
-  const WorldFrameDobConfig & config() const {return config_;}
+  const WorldFrameEsoConfig & config() const {return config_;}
 
 private:
   static bool nonnegative(double value)
@@ -192,8 +190,8 @@ private:
     }
   }
 
-  usv_mpc::HydroParams hydro_;
-  WorldFrameDobConfig config_;
+  HydroParams hydro_;
+  WorldFrameEsoConfig config_;
   double m11_;
   double m22_;
   double m23_;

@@ -11,7 +11,7 @@
 #include "usv_nmpc_controller/usv_model_dynamic.hpp"
 #include "usv_nmpc_controller/utils.hpp"
 
-namespace usv_mpc
+namespace usv_nmpc_controller
 {
 
 inline constexpr int kReplayHorizonWindowBack = 5;
@@ -104,4 +104,4 @@ std::pair<double, double> compute_path_geometry_errors(
   const ReferenceCache & cache,
   int prog_idx) noexcept;
 
-}  // namespace usv_mpc
+}  // namespace usv_nmpc_controller

@@ -4,7 +4,7 @@
 
 #include <stdexcept>
 
-namespace usv_mpc
+namespace usv_nmpc_controller
 {
 
 using Vector6d = Eigen::Matrix<double, 6, 1>;
@@ -65,4 +65,4 @@ private:
   HydroParams params_;
 };
 
-}  // namespace usv_mpc
+}  // namespace usv_nmpc_controller

@@ -2,7 +2,7 @@
 
 #include <cmath>
 
-namespace usv_mpc
+namespace usv_nmpc_controller
 {
 
 inline double normalize_angle(double angle)
@@ -22,4 +22,4 @@ inline double quaternion_to_yaw(double qx, double qy, double qz, double qw)
   return std::atan2(siny_cosp, cosy_cosp);
 }
 
-}  // namespace usv_mpc
+}  // namespace usv_nmpc_controller
