@@ -117,7 +117,7 @@ public:
       h.Nvv = param("Nvv", h.Nvv);
       h.Nrr = param("Nrr", h.Nrr);
       half_length_ = param("half_length", 0.6);
-      half_beam_ = param("half_beam", 0.45);
+      half_beam_ = param("half_beam", 0.31);
       const double t_max_forward = param("T_max_forward", 25.0);
       const double t_max_reverse = param("T_max_reverse", 25.0);
       c.T_max = t_max_forward;
@@ -165,10 +165,10 @@ public:
       active_ = false;
       solve_count_ = 0;
       ref_sequence_ = 0;
-      has_cache_ = false;
+      has_prev_tick_ = false;
+      last_tick_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
       reference_dirty_ = true;
       reference_error_.clear();
-      cached_out_ = NmpcStepOutput{};
       telemetry_ = Telemetry{};
       plan_ = Path{};
       ref_input_ = ReferenceInput{};
@@ -224,8 +224,8 @@ public:
     path_transform_ = PathTransform{};
     trajectory_msg_ = Path{};
     telemetry_ = Telemetry{};
-    cached_out_ = NmpcStepOutput{};
-    has_cache_ = false;
+    has_prev_tick_ = false;
+    last_tick_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
     reference_dirty_ = true;
     reference_error_.clear();
     solve_count_ = 0;
@@ -240,8 +240,8 @@ public:
     if (core_) {
       core_->reset();
     }
-    has_cache_ = false;
-    cached_out_ = NmpcStepOutput{};
+    has_prev_tick_ = false;
+    last_tick_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
     telemetry_.pending = false;
     solve_count_ = 0;
     if (traj_pub_) {
@@ -267,8 +267,8 @@ public:
     if (timer_) {
       timer_->cancel();
     }
-    has_cache_ = false;
-    cached_out_ = NmpcStepOutput{};
+    has_prev_tick_ = false;
+    last_tick_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
     telemetry_.pending = false;
     if (core_) {
       core_->reset();
@@ -293,7 +293,6 @@ public:
 
   void setPlan(const Path & plan) override
   {
-    const std::lock_guard<std::mutex> publication_lock(publication_mutex_);
     PathTransform refreshed;
     bool have_refreshed = false;
     if (!plan.header.frame_id.empty()) {
@@ -307,6 +306,20 @@ public:
     }
     bool same_goal = false;
     if (!plan_.poses.empty() && !plan.poses.empty() &&
+      path_transform_.valid &&
+      (have_refreshed || plan.header.frame_id == local_frame_))
+    {
+      const auto & previous = plan_.poses.back().pose.position;
+      const auto & next = plan.poses.back().pose.position;
+      const tf2::Vector3 previous_goal =
+        path_transform_.local_from_plan * tf2::Vector3(previous.x, previous.y, 0.0);
+      const tf2::Transform next_transform = have_refreshed ?
+        refreshed.local_from_plan : tf2::Transform::getIdentity();
+      const tf2::Vector3 next_goal =
+        next_transform * tf2::Vector3(next.x, next.y, 0.0);
+      same_goal = std::hypot(
+        next_goal.x() - previous_goal.x(), next_goal.y() - previous_goal.y()) < 0.5;
+    } else if (!plan_.poses.empty() && !plan.poses.empty() &&
       plan_.header.frame_id == plan.header.frame_id)
     {
       const auto & previous = plan_.poses.back().pose.position;
@@ -317,8 +330,8 @@ public:
       core_->reset_path_progress();
     } else {
       core_->reset();
-      cached_out_ = NmpcStepOutput{};
-      has_cache_ = false;
+      has_prev_tick_ = false;
+      last_tick_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
     }
     plan_ = plan;
     reference_dirty_ = true;
@@ -432,69 +445,64 @@ public:
     Vector6d state6;
     state6 << px, py, psi, u, v, r;
 
-    double elapsed = has_cache_ ? (now - last_solve_time_).seconds() : 1e9;
-    if (has_cache_ && (elapsed < 0.0 || elapsed > 0.6)) {
+    double dt_ctrl = has_prev_tick_ ? (now - last_tick_time_).seconds() : kNmpcCtrlDt;
+    if (has_prev_tick_ && (dt_ctrl <= 0.0 || dt_ctrl > 0.6)) {
       core_->reset();
-      has_cache_ = false;
+      has_prev_tick_ = false;
+      dt_ctrl = kNmpcCtrlDt;
     }
+    dt_ctrl = std::clamp(dt_ctrl, 1e-3, kNmpcDt);
 
-    if (!has_cache_ || elapsed >= 0.195) {
-      NmpcStepOutput out;
-      try {
-        out = core_->step(state6, ref_input_, ref_cache_, effective_cruise);
-      } catch (const std::exception & e) {
-        has_cache_ = false;
-        telemetry_.out = NmpcStepOutput{};
-        telemetry_.stamp = now;
-        telemetry_.solve_count = solve_count_;
-        telemetry_.collision_blocked = false;
-        telemetry_.pending = true;
-        publishThrust(now, 0.0, 0.0);
-        throw nav2_core::NoValidControl(e.what());
-      }
-      if (!out.valid) {
-        has_cache_ = false;
-        telemetry_.out = out;
-        telemetry_.stamp = now;
-        telemetry_.solve_count = solve_count_;
-        telemetry_.collision_blocked = false;
-        telemetry_.pending = true;
-        publishThrust(now, 0.0, 0.0);
-        throw nav2_core::NoValidControl(
-          out.error.empty() ? "USV NMPC failed to find a valid trajectory" : out.error);
-      }
-      if (trajectoryCollides(out.X_pred)) {
-        has_cache_ = false;
-        telemetry_.out = out;
-        telemetry_.stamp = now;
-        telemetry_.solve_count = solve_count_;
-        telemetry_.collision_blocked = true;
-        telemetry_.pending = true;
-        publishThrust(now, 0.0, 0.0);
-        throw nav2_core::NoValidControl("NMPC predicted trajectory collides with obstacle");
-      }
-      cached_out_ = out;
-      last_solve_time_ = now;
-      has_cache_ = true;
-      elapsed = 0.0;
-      ++solve_count_;
+    const auto collision_cb = [this](
+      const Eigen::Matrix<double, 6, kNmpcN + 1> & x_pred) {
+        return trajectoryCollides(x_pred);
+      };
+
+    NmpcStepOutput out;
+    try {
+      out = core_->step(
+        state6, ref_input_, ref_cache_, effective_cruise, dt_ctrl, collision_cb);
+    } catch (const std::exception & e) {
+      out = NmpcStepOutput{};
+      out.error = e.what();
       telemetry_.out = out;
       telemetry_.stamp = now;
       telemetry_.solve_count = solve_count_;
-      telemetry_.collision_blocked = false;
+      telemetry_.collision_blocked = out.collision_blocked;
       telemetry_.pending = true;
+      publishThrust(now, 0.0, 0.0);
+      throw nav2_core::NoValidControl(e.what());
+    }
+    if (!out.valid) {
+      telemetry_.out = out;
+      telemetry_.stamp = now;
+      telemetry_.solve_count = solve_count_;
+      telemetry_.collision_blocked = out.collision_blocked;
+      telemetry_.pending = true;
+      publishThrust(now, 0.0, 0.0);
+      throw nav2_core::NoValidControl(
+        out.error.empty() ? "USV NMPC failed to find a valid trajectory" : out.error);
     }
 
-    publishThrust(now, cached_out_.T_left, cached_out_.T_right);
+    last_tick_time_ = now;
+    has_prev_tick_ = true;
+    ++solve_count_;
+    telemetry_.out = out;
+    telemetry_.stamp = now;
+    telemetry_.solve_count = solve_count_;
+    telemetry_.collision_blocked = false;
+    telemetry_.pending = true;
+
+    publishThrust(now, out.T_left, out.T_right);
 
     geometry_msgs::msg::TwistStamped output;
     output.header.stamp = now;
     output.header.frame_id = "base_link";
-    const double alpha = std::clamp(elapsed / kNmpcDt, 0.0, 1.0);
-    const double u0 = cached_out_.X_pred(3, 0);
-    const double u1 = cached_out_.X_pred(3, 1);
-    const double r0 = cached_out_.X_pred(5, 0);
-    const double r1 = cached_out_.X_pred(5, 1);
+    const double alpha = std::clamp(dt_ctrl / kNmpcDt, 0.0, 1.0);
+    const double u0 = out.X_pred(3, 0);
+    const double u1 = out.X_pred(3, 1);
+    const double r0 = out.X_pred(5, 0);
+    const double r1 = out.X_pred(5, 1);
     output.twist.linear.x = (1.0 - alpha) * u0 + alpha * u1;
     output.twist.angular.z = (1.0 - alpha) * r0 + alpha * r1;
     return output;
@@ -920,7 +928,7 @@ private:
   std::unique_ptr<NmpcCore> core_;
   NmpcConfig cfg_;
   double half_length_{0.6};
-  double half_beam_{0.45};
+  double half_beam_{0.31};
   double max_override_speed_{1.2};
   double speed_limit_{1.2};
   double approach_distance_{3.5};
@@ -933,9 +941,8 @@ private:
   ReferenceCache ref_cache_;
   PathTransform path_transform_;
   Telemetry telemetry_;
-  NmpcStepOutput cached_out_;
-  rclcpp::Time last_solve_time_{0, 0, RCL_ROS_TIME};
-  bool has_cache_{};
+  rclcpp::Time last_tick_time_{0, 0, RCL_ROS_TIME};
+  bool has_prev_tick_{false};
   bool reference_dirty_{true};
   std::string reference_error_;
   std::uint64_t solve_count_{};

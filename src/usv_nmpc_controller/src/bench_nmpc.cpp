@@ -143,7 +143,8 @@ RunResult run_case(bool ppo_enabled, int iters)
   const usv_nmpc_controller::ReferenceInput ref = make_reference(cfg.cruise_speed);
   const usv_nmpc_controller::ReferenceCache cache =
     usv_nmpc_controller::ReferenceCache::build(ref);
-  usv_nmpc_controller::USVDynamicModel model(usv_nmpc_controller::kNmpcDt, 4, cfg.hydro);
+  usv_nmpc_controller::USVDynamicModel model(
+    usv_nmpc_controller::kNmpcCtrlDt, 2, cfg.hydro);
   usv_nmpc_controller::Vector6d state = usv_nmpc_controller::Vector6d::Zero();
 
   std::vector<double> solve_times;
@@ -152,7 +153,8 @@ RunResult run_case(bool ppo_enabled, int iters)
   policy_times.reserve(static_cast<std::size_t>(iters));
 
   for (int i = 0; i < iters; ++i) {
-    const usv_nmpc_controller::NmpcStepOutput out = core.step(state, ref, cache);
+    const usv_nmpc_controller::NmpcStepOutput out = core.step(
+      state, ref, cache, -1.0, usv_nmpc_controller::kNmpcCtrlDt);
     if (!out.valid) {
       result.ok = false;
       result.error = out.error;
@@ -171,7 +173,7 @@ RunResult run_case(bool ppo_enabled, int iters)
 
 int parse_iters(int argc, char ** argv)
 {
-  int iters = 100;
+  int iters = 200;
   for (int i = 1; i < argc; ++i) {
     const std::string arg(argv[i]);
     if (arg == "--iters") {
@@ -195,7 +197,7 @@ int parse_iters(int argc, char ** argv)
 
 int main(int argc, char ** argv)
 {
-  int iters = 100;
+  int iters = 200;
   try {
     iters = parse_iters(argc, argv);
   } catch (const std::exception & ex) {

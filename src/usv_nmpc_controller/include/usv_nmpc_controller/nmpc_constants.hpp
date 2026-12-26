@@ -14,8 +14,9 @@ inline constexpr double kTwoPi = 2.0 * kPi;
 
 inline constexpr int kNmpcN = 20;
 inline constexpr double kNmpcDt = 0.2;
+inline constexpr double kNmpcCtrlDt = 0.05;         // 20 Hz control tick
+inline constexpr double kEstimatorUpdateDt = 0.20;  // 0.20 s ESO/TrustGate/PPO window
 inline constexpr int kReferenceStartOffset = 2;
-inline constexpr double kFrozenLeadS = 0.26;
 
 // Nominal cost: Q = [lag, cross-track, yaw, surge, sway, yaw-rate].
 inline constexpr std::array<double, 6> kQBase = {30.0, 85.0, 60.0, 25.0, 1.0, 8.0};
@@ -87,6 +88,7 @@ inline constexpr double kHeadingPriorKCrab = 0.05;
 inline constexpr double kHeadingPriorKKappa = 0.50;
 inline constexpr double kHeadingPriorPsiMaxRad = 0.25;
 inline constexpr double kReferenceLeadS = 0.20;
+inline constexpr double kFrozenLeadS = kReferenceLeadS;
 inline constexpr double kBoxFrozenLeadS = 0.26;
 
 // Policy observation / policy constants.

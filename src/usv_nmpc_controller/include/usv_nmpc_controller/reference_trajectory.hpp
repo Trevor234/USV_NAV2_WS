@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "usv_nmpc_controller/nmpc_constants.hpp"
 #include "usv_nmpc_controller/usv_model_dynamic.hpp"
 #include "usv_nmpc_controller/utils.hpp"
 
@@ -79,6 +80,8 @@ struct ReferenceCache
   std::vector<double> vs;
   std::vector<double> rs;
   std::vector<double> arcs;
+  std::vector<double> times;
+  bool has_synced_profile = false;
   std::vector<double> kappas;
   std::vector<double> kappa_ahead;
 
@@ -90,6 +93,15 @@ struct ReferenceCache
     double cruise_fallback = 0.6,
     double curvature_lookahead_m = 0.6);
 };
+
+Eigen::Matrix<double, 6, kNmpcN + 1> build_frozen_reference_cached(
+  const Vector6d & current_state,
+  const ReferenceCache & cache,
+  double dt,
+  int offset,
+  double cruise,
+  const ReferenceOptions & options,
+  ReferenceMetadata * evidence = nullptr);
 
 int advance_progress(
   const ReferenceCache & cache,

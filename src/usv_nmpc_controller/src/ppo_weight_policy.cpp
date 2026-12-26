@@ -263,15 +263,19 @@ Eigen::Vector4d PpoWeightPolicy::infer_raw_action(
   return out;
 }
 
-const PpoWeightPolicy::HistorySlot & PpoWeightPolicy::slot_from_back(int back) const noexcept
+const PpoWeightPolicy::HistorySlot & PpoWeightPolicy::slot_from_back(
+    const HistoryBuffer & history, int next, int back) noexcept
 {
-  int idx = next_ - 1 - back;
+  int idx = next - 1 - back;
   idx %= kHistoryCapacity;
   if (idx < 0) idx += kHistoryCapacity;
-  return history_[static_cast<std::size_t>(idx)];
+  return history[static_cast<std::size_t>(idx)];
 }
 
-void PpoWeightPolicy::record_tick(
+void PpoWeightPolicy::push_slot(
+    HistoryBuffer & history,
+    int & next,
+    int & size,
     const Eigen::Vector2d & u_applied,
     double v_meas,
     double r_meas,
@@ -290,17 +294,17 @@ void PpoWeightPolicy::record_tick(
   slot.w_bv = w_bv;
   slot.w_br = w_br;
 
-  if (size_ >= 1)
+  if (size >= 1)
   {
-    const HistorySlot & prev1 = slot_from_back(0);
+    const HistorySlot & prev1 = slot_from_back(history, next, 0);
     slot.du = u_applied - prev1.u_applied;
     slot.du_valid = true;
   }
-  if (size_ >= 3)
+  if (size >= 3)
   {
-    const Eigen::Vector2d & u1 = slot_from_back(0).u_applied;
-    const Eigen::Vector2d & u2 = slot_from_back(1).u_applied;
-    const Eigen::Vector2d & u3 = slot_from_back(2).u_applied;
+    const Eigen::Vector2d & u1 = slot_from_back(history, next, 0).u_applied;
+    const Eigen::Vector2d & u2 = slot_from_back(history, next, 1).u_applied;
+    const Eigen::Vector2d & u3 = slot_from_back(history, next, 2).u_applied;
     slot.df0 = ((u1[0] + u1[1]) - (u2[0] + u2[1])) / 10.0;
     slot.dt0 = ((u1[1] - u1[0]) - (u2[1] - u2[0])) / 10.0;
     slot.dt1 = ((u2[1] - u2[0]) - (u3[1] - u3[0])) / 10.0;
@@ -308,12 +312,16 @@ void PpoWeightPolicy::record_tick(
     slot.lag_valid = true;
   }
 
-  history_[static_cast<std::size_t>(next_)] = slot;
-  next_ = (next_ + 1) % kHistoryCapacity;
-  if (size_ < kHistoryCapacity) ++size_;
+  history[static_cast<std::size_t>(next)] = slot;
+  next = (next + 1) % kHistoryCapacity;
+  if (size < kHistoryCapacity) ++size;
 }
 
-void PpoWeightPolicy::record_tick(const PolicyInput & in) noexcept
+void PpoWeightPolicy::push_tick_from_input(
+    const PolicyInput & in,
+    HistoryBuffer & history,
+    int & next,
+    int & size) noexcept
 {
   const ReferenceSample sample = sample_reference(in, in.state6[0], in.state6[1]);
   const Eigen::Vector2d fw = in.force_world;
@@ -322,26 +330,50 @@ void PpoWeightPolicy::record_tick(const PolicyInput & in) noexcept
   const double s = std::sin(psi);
   const double w_bu = c * fw[0] + s * fw[1];
   const double w_bv = -s * fw[0] + c * fw[1];
-  record_tick(
+  push_slot(
+      history, next, size,
       in.prev_thrust, in.state6[4], in.state6[5], sample.e_ct,
       w_bu, w_bv, in.last_eps0, in.moment_r);
 }
 
+void PpoWeightPolicy::record_tick(
+    const Eigen::Vector2d & u_applied,
+    double v_meas,
+    double r_meas,
+    double e_ct,
+    double w_bu,
+    double w_bv,
+    const Eigen::Vector3d & eps0,
+    double w_br) noexcept
+{
+  push_slot(
+      history_, next_, size_, u_applied, v_meas, r_meas, e_ct,
+      w_bu, w_bv, eps0, w_br);
+}
+
+void PpoWeightPolicy::record_tick(const PolicyInput & in) noexcept
+{
+  push_tick_from_input(in, history_, next_, size_);
+}
+
 Eigen::Matrix<double, 16, 1> PpoWeightPolicy::compute_extra16(
+    const HistoryBuffer & history,
+    int next,
+    int size,
     double e_ct,
     double e_lag,
     const Eigen::Vector4d & eff_weight_action,
     double kappa_now,
-    double kappa_ahead) const noexcept
+    double kappa_ahead) noexcept
 {
   Eigen::Matrix<double, 16, 1> extra = Eigen::Matrix<double, 16, 1>::Zero();
-  const int n5 = std::min(size_, 5);
+  const int n5 = std::min(size, 5);
 
   std::array<Eigen::Vector2d, 5> u_pts;
   std::array<Eigen::Vector2d, 5> vr_pts;
   for (int i = 0; i < n5; ++i)
   {
-    const HistorySlot & slot = slot_from_back(n5 - 1 - i);
+    const HistorySlot & slot = slot_from_back(history, next, n5 - 1 - i);
     u_pts[static_cast<std::size_t>(i)] = slot.u_applied;
     vr_pts[static_cast<std::size_t>(i)] = slot.vr;
   }
@@ -397,38 +429,39 @@ Eigen::Matrix<double, 16, 1> PpoWeightPolicy::compute_extra16(
     vr_jitter = std::sqrt(sq_sum / static_cast<double>(2 * cnt));
   }
 
-  const int n_ect = std::min(size_, 4);
+  const int n_ect = std::min(size, 4);
   double ect_abs_mean = std::abs(e_ct);
   if (n_ect > 0)
   {
     double sum = 0.0;
     for (int i = 0; i < n_ect; ++i)
     {
-      sum += std::abs(slot_from_back(i).e_ct);
+      sum += std::abs(slot_from_back(history, next, i).e_ct);
     }
     ect_abs_mean = sum / static_cast<double>(n_ect);
   }
-  const double delta_ect = (size_ >= 2)
-      ? (slot_from_back(0).e_ct - slot_from_back(1).e_ct) : 0.0;
+  const double delta_ect = (size >= 2)
+      ? (slot_from_back(history, next, 0).e_ct -
+         slot_from_back(history, next, 1).e_ct) : 0.0;
 
-  const int n_wb = std::min(size_, 4);
+  const int n_wb = std::min(size, 4);
   double wb_mag = 0.0;
   if (n_wb > 0)
   {
     double sum = 0.0;
     for (int i = 0; i < n_wb; ++i)
     {
-      const HistorySlot & slot = slot_from_back(i);
+      const HistorySlot & slot = slot_from_back(history, next, i);
       sum += Eigen::Vector2d(slot.w_bu, slot.w_bv).norm();
     }
     wb_mag = sum / static_cast<double>(n_wb);
   }
   double delta_w_bu = 0.0;
   double delta_w_bv = 0.0;
-  if (size_ >= 2)
+  if (size >= 2)
   {
-    const HistorySlot & newest = slot_from_back(0);
-    const HistorySlot & prev = slot_from_back(1);
+    const HistorySlot & newest = slot_from_back(history, next, 0);
+    const HistorySlot & prev = slot_from_back(history, next, 1);
     delta_w_bu = newest.w_bu - prev.w_bu;
     delta_w_bv = newest.w_bv - prev.w_bv;
   }
@@ -452,20 +485,22 @@ Eigen::Matrix<double, 16, 1> PpoWeightPolicy::compute_extra16(
   return extra;
 }
 
-Eigen::Matrix<double, 8, 1> PpoWeightPolicy::compute_delay_features() const noexcept
+Eigen::Matrix<double, 8, 1> PpoWeightPolicy::compute_delay_features(
+    const HistoryBuffer & history, int next, int size) noexcept
 {
   Eigen::Matrix<double, 8, 1> vals = Eigen::Matrix<double, 8, 1>::Zero();
 
-  std::array<const HistorySlot *, kHistoryCapacity> selected;
+  std::array<const HistorySlot *, kPpoDelayWindowTicks> selected;
   int n_j = 0;
-  for (int i = size_ - 1; i >= 0; --i)
+  for (int back = 0; back < size; ++back)
   {
-    const HistorySlot & slot = slot_from_back(i);
-    if (slot.lag_valid && n_j < kHistoryCapacity)
+    const HistorySlot & slot = slot_from_back(history, next, back);
+    if (slot.lag_valid && n_j < kPpoDelayWindowTicks)
     {
       selected[static_cast<std::size_t>(n_j++)] = &slot;
     }
   }
+  std::reverse(selected.begin(), selected.begin() + n_j);
 
   if (n_j > 0)
   {
@@ -524,16 +559,17 @@ Eigen::Matrix<double, 8, 1> PpoWeightPolicy::compute_delay_features() const noex
       vals[5] = static_cast<double>(flips) / static_cast<double>(3 * (n_j - 1));
       vals[6] = ac_num / (ac_den + 0.25);
 
-      std::array<Eigen::Vector2d, kHistoryCapacity> du_w;
+      std::array<Eigen::Vector2d, kPpoDelayWindowTicks> du_w;
       int ndu = 0;
-      for (int i = size_ - 1; i >= 0; --i)
+      for (int back = 0; back < size; ++back)
       {
-        const HistorySlot & slot = slot_from_back(i);
-        if (slot.du_valid && ndu < kHistoryCapacity)
+        const HistorySlot & slot = slot_from_back(history, next, back);
+        if (slot.du_valid && ndu < kPpoDelayWindowTicks)
         {
           du_w[static_cast<std::size_t>(ndu++)] = slot.du;
         }
       }
+      std::reverse(du_w.begin(), du_w.begin() + ndu);
       if (ndu >= 2)
       {
         double du_num = 0.0;
@@ -557,7 +593,12 @@ Eigen::Matrix<double, 8, 1> PpoWeightPolicy::compute_delay_features() const noex
   return vals;
 }
 
-PolicyObservation PpoWeightPolicy::build_observation(const PolicyInput & in) noexcept
+PolicyObservation PpoWeightPolicy::build_observation_from_history(
+    const PolicyInput & in,
+    const HistoryBuffer & history,
+    int next,
+    int size,
+    const WeightModulationState & weight_state) noexcept
 {
   const Vector6d & s = in.state6;
   const double xs = s[0];
@@ -577,16 +618,17 @@ PolicyObservation PpoWeightPolicy::build_observation(const PolicyInput & in) noe
   const double w_bv = -s_p * fw[0] + c_p * fw[1];
   const Eigen::Vector2d prev_u = in.prev_thrust;
 
-  record_tick(prev_u, v, r, sample.e_ct, w_bu, w_bv, in.last_eps0, m_r);
-
   Eigen::Vector4d eff_weight_action;
   for (int i = 0; i < 4; ++i)
   {
-    eff_weight_action[i] = weight_state_.prev_action[i];
+    eff_weight_action[i] = weight_state.prev_action[i];
   }
   const Eigen::Matrix<double, 16, 1> extra16 = compute_extra16(
-      sample.e_ct, sample.e_lag, eff_weight_action, sample.kappa_now, sample.kappa_ahead);
-  const Eigen::Matrix<double, 8, 1> delay8 = compute_delay_features();
+      history, next, size,
+      sample.e_ct, sample.e_lag, eff_weight_action,
+      sample.kappa_now, sample.kappa_ahead);
+  const Eigen::Matrix<double, 8, 1> delay8 =
+      compute_delay_features(history, next, size);
 
   PolicyObservation obs;
   int idx = 0;
@@ -661,10 +703,32 @@ PolicyObservation PpoWeightPolicy::build_observation(const PolicyInput & in) noe
   return obs;
 }
 
-PolicyOutput PpoWeightPolicy::step_ppo(const PolicyInput & in) noexcept
+PolicyObservation PpoWeightPolicy::build_observation(const PolicyInput & in) noexcept
+{
+  push_tick_from_input(in, history_, next_, size_);
+  return build_observation_from_history(in, history_, next_, size_, weight_state_);
+}
+
+double PpoWeightPolicy::compute_heading_prior_delta(const PolicyInput & in) noexcept
+{
+  const ReferenceSample sample = sample_reference(in, in.state6[0], in.state6[1]);
+  return analytic_delta_psi(in, sample.valid ? sample.kappa_ahead : 0.0);
+}
+
+PolicyOutput PpoWeightPolicy::evaluate_ppo_candidate(
+    const PolicyInput & in, PolicyCandidate & cand) const noexcept
 {
   const auto t0 = std::chrono::steady_clock::now();
-  const PolicyObservation obs = build_observation(in);
+
+  cand.history = history_;
+  cand.next = next_;
+  cand.size = size_;
+  cand.weight_state = weight_state_;
+  cand.valid = false;
+
+  push_tick_from_input(in, cand.history, cand.next, cand.size);
+  const PolicyObservation obs = build_observation_from_history(
+      in, cand.history, cand.next, cand.size, cand.weight_state);
   const Eigen::Vector4d raw = infer_raw_action(obs);
 
   Eigen::Vector4d clipped;
@@ -672,26 +736,23 @@ PolicyOutput PpoWeightPolicy::step_ppo(const PolicyInput & in) noexcept
   {
     const double target = std::clamp(raw[i], -1.0, 1.0);
     const double delta = std::clamp(
-        target - weight_state_.prev_action[i],
+        target - cand.weight_state.prev_action[i],
         -kBoxMaxDeltaAction, kBoxMaxDeltaAction);
-    weight_state_.prev_action[i] = std::clamp(
-        weight_state_.prev_action[i] + delta, -1.0, 1.0);
-    clipped[i] = weight_state_.prev_action[i];
+    cand.weight_state.prev_action[i] = std::clamp(
+        cand.weight_state.prev_action[i] + delta, -1.0, 1.0);
+    clipped[i] = cand.weight_state.prev_action[i];
   }
-  weight_state_.initialized = true;
+  cand.weight_state.initialized = true;
 
   double q_ct = kBoxInitQct;
   double q_psi = kBoxInitQpsi;
   double rd = kBoxInitRd;
   double rho_eso = kBoxInitRhoEso;
-  decode_cost_weights(weight_state_.prev_action, q_ct, q_psi, rd, rho_eso);
-  weight_state_.q_ct = q_ct;
-  weight_state_.q_psi = q_psi;
-  weight_state_.rd = rd;
-  weight_state_.rho_eso = rho_eso;
-
-  const ReferenceSample sample = sample_reference(in, in.state6[0], in.state6[1]);
-  const double delta_psi = analytic_delta_psi(in, sample.valid ? sample.kappa_ahead : 0.0);
+  decode_cost_weights(cand.weight_state.prev_action, q_ct, q_psi, rd, rho_eso);
+  cand.weight_state.q_ct = q_ct;
+  cand.weight_state.q_psi = q_psi;
+  cand.weight_state.rd = rd;
+  cand.weight_state.rho_eso = rho_eso;
 
   PolicyOutput out;
   out.q_ct = q_ct;
@@ -699,24 +760,44 @@ PolicyOutput PpoWeightPolicy::step_ppo(const PolicyInput & in) noexcept
   out.rd = rd;
   out.rho_eso = rho_eso;
   out.lead_s = kReferenceLeadS;
-  out.delta_psi_ref = delta_psi;
+  out.delta_psi_ref = compute_heading_prior_delta(in);
   out.raw_action = raw;
   out.clipped_action = clipped;
   const auto t1 = std::chrono::steady_clock::now();
   out.policy_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  cand.valid = true;
+  return out;
+}
+
+void PpoWeightPolicy::commit_candidate(const PolicyCandidate & cand) noexcept
+{
+  if (!cand.valid)
+  {
+    return;
+  }
+  history_ = cand.history;
+  next_ = cand.next;
+  size_ = cand.size;
+  weight_state_ = cand.weight_state;
+}
+
+PolicyOutput PpoWeightPolicy::step_ppo(const PolicyInput & in) noexcept
+{
+  PolicyCandidate cand;
+  auto out = evaluate_ppo_candidate(in, cand);
+  commit_candidate(cand);
   return out;
 }
 
 PolicyOutput PpoWeightPolicy::step_analytic_prior(const PolicyInput & in) const noexcept
 {
-  const ReferenceSample sample = sample_reference(in, in.state6[0], in.state6[1]);
   PolicyOutput out;
   out.q_ct = kPriorQct;
   out.q_psi = kPriorQpsi;
   out.rd = kPriorRd;
   out.rho_eso = kPriorRhoEso;
-  out.lead_s = kFrozenLeadS;
-  out.delta_psi_ref = analytic_delta_psi(in, sample.valid ? sample.kappa_ahead : 0.0);
+  out.lead_s = kReferenceLeadS;
+  out.delta_psi_ref = compute_heading_prior_delta(in);
   return out;
 }
 

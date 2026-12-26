@@ -43,9 +43,10 @@ public:
     const Eigen::Ref<const Eigen::MatrixXd> & reference,
     const Eigen::Ref<const Eigen::MatrixXd> & stage_residuals,
     const Eigen::Ref<const Eigen::VectorXd> & path_tangent,
-    SolveResult * out);
+    SolveResult * out,
+    double stage0_dt_s = kNmpcDt);
 
-  void accept_candidate(const SolveResult & candidate);
+  void accept_candidate(const SolveResult & candidate, double dt_ctrl = kNmpcDt);
 
   const Eigen::Matrix<double, 6, kNmpcN + 1> & get_warm_x() const;
   const Eigen::Matrix<double, 2, kNmpcN> & get_warm_u() const;

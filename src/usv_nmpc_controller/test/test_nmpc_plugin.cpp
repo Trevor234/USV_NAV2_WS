@@ -351,7 +351,7 @@ TEST_F(NmpcPluginTest, PluginlibLoadAndLifecycle)
   controller_.reset();
 }
 
-TEST_F(NmpcPluginTest, RateDecoupling20HzTo5HzAndBaseLinkFrame)
+TEST_F(NmpcPluginTest, FullRate20HzSolveAndBaseLinkFrame)
 {
   ASSERT_TRUE(configureAndActivate());
   ASSERT_TRUE(setClockNs(1000000000LL));
@@ -361,6 +361,8 @@ TEST_F(NmpcPluginTest, RateDecoupling20HzTo5HzAndBaseLinkFrame)
   const geometry_msgs::msg::Twist velocity;
   thrust_messages_.clear();
 
+  double prev_left = 0.0;
+  double prev_right = 0.0;
   for (int i = 0; i < 20; ++i) {
     const std::int64_t clock_ns = 1000000000LL +
       static_cast<std::int64_t>(i) * 50000000LL;
@@ -384,11 +386,17 @@ TEST_F(NmpcPluginTest, RateDecoupling20HzTo5HzAndBaseLinkFrame)
       (rclcpp::Time(thrust.header.stamp) -
       rclcpp::Time(command.header.stamp)).seconds());
     EXPECT_LT(stamp_delta, 1e-6) << "tick " << i;
+    EXPECT_LE(std::abs(thrust.vector.x - prev_left), 80.0 * 0.05 + 1e-2)
+      << "tick " << i << " left thrust delta";
+    EXPECT_LE(std::abs(thrust.vector.y - prev_right), 80.0 * 0.05 + 1e-2)
+      << "tick " << i << " right thrust delta";
+    prev_left = thrust.vector.x;
+    prev_right = thrust.vector.y;
   }
 
-  ASSERT_TRUE(waitForStatusSolveCount(5u, std::chrono::milliseconds(1000)));
+  ASSERT_TRUE(waitForStatusSolveCount(20u, std::chrono::milliseconds(1000)));
   const auto status = nlohmann::json::parse(latest_status_);
-  EXPECT_EQ(status.at("solve_count").get<std::uint64_t>(), 5u);
+  EXPECT_EQ(status.at("solve_count").get<std::uint64_t>(), 20u);
   EXPECT_TRUE(status.at("gp_hash_matched").get<bool>());
   EXPECT_FALSE(status.at("collision_blocked").get<bool>());
 
@@ -422,7 +430,7 @@ TEST_F(NmpcPluginTest, ObstacleCollisionZeroThrustAndThrow)
     }, std::chrono::milliseconds(500)));
 
   ASSERT_TRUE(paintObstacle(1.0, -0.5, 2.0, 0.5, 254));
-  ASSERT_TRUE(setClockNs(1250000000LL));
+  ASSERT_TRUE(setClockNs(1050000000LL));
   thrust_messages_.clear();
 
   bool threw_no_valid_control = false;
@@ -461,35 +469,54 @@ TEST_F(NmpcPluginTest, ReplanGoalContinuityAndSpeedLimit)
   ASSERT_TRUE(waitForStatusSolveCount(1u, std::chrono::milliseconds(1000)));
 
   EXPECT_NO_THROW(controller_->setSpeedLimit(0.4, false));
-  ASSERT_TRUE(setClockNs(1250000000LL));
+  ASSERT_TRUE(setClockNs(1050000000LL));
   ASSERT_NO_THROW(
     command = controller_->computeVelocityCommands(pose, velocity, nullptr));
   EXPECT_EQ(command.header.frame_id, "base_link");
   ASSERT_TRUE(waitForStatusSolveCount(2u, std::chrono::milliseconds(1000)));
 
   EXPECT_NO_THROW(controller_->setSpeedLimit(50.0, true));
-  ASSERT_TRUE(setClockNs(1500000000LL));
+  ASSERT_TRUE(setClockNs(1100000000LL));
   ASSERT_NO_THROW(
     command = controller_->computeVelocityCommands(pose, velocity, nullptr));
   EXPECT_EQ(command.header.frame_id, "base_link");
   EXPECT_TRUE(std::isfinite(command.twist.linear.x));
   EXPECT_TRUE(std::isfinite(command.twist.angular.z));
   ASSERT_TRUE(waitForStatusSolveCount(3u, std::chrono::milliseconds(1000)));
+  ASSERT_TRUE(waitUntil(
+    [this]() {
+      return thrust_messages_.size() >= 3u;
+    }, std::chrono::milliseconds(500)));
+  const double prev_replan_left = thrust_messages_.back().vector.x;
+  const double prev_replan_right = thrust_messages_.back().vector.y;
+  const double prev_replan_speed = command.twist.linear.x;
 
   auto replanned = path;
   replanned.poses.back().pose.position.x += 0.3;
   EXPECT_NO_THROW(controller_->setPlan(replanned));
+  ASSERT_TRUE(setClockNs(1150000000LL));
   geometry_msgs::msg::TwistStamped continued;
   ASSERT_NO_THROW(
     continued = controller_->computeVelocityCommands(pose, velocity, nullptr));
   EXPECT_EQ(continued.header.frame_id, "base_link");
   EXPECT_TRUE(std::isfinite(continued.twist.linear.x));
   EXPECT_TRUE(std::isfinite(continued.twist.angular.z));
+  EXPECT_NEAR(continued.twist.linear.x, prev_replan_speed, 0.05);
+
+  ASSERT_TRUE(waitForStatusSolveCount(4u, std::chrono::milliseconds(1000)));
+  ASSERT_TRUE(waitUntil(
+    [this]() {
+      return thrust_messages_.size() >= 4u;
+    }, std::chrono::milliseconds(500)));
+  const auto & last_thrust = thrust_messages_.back();
+  EXPECT_EQ(last_thrust.header.frame_id, "base_link");
+  EXPECT_LE(std::abs(last_thrust.vector.x - prev_replan_left), 80.0 * 0.05 + 1e-2);
+  EXPECT_LE(std::abs(last_thrust.vector.y - prev_replan_right), 80.0 * 0.05 + 1e-2);
 
   spinFor(std::chrono::milliseconds(50));
   ASSERT_TRUE(has_status_);
   const auto status = nlohmann::json::parse(latest_status_);
-  EXPECT_EQ(status.at("solve_count").get<std::uint64_t>(), 3u);
+  EXPECT_EQ(status.at("solve_count").get<std::uint64_t>(), 4u);
 
   deactivateAndCleanupController();
 }

@@ -47,7 +47,7 @@ struct PolicyOutput
   double q_psi = kPriorQpsi;
   double rd = kPriorRd;
   double rho_eso = kPriorRhoEso;
-  double lead_s = kFrozenLeadS;
+  double lead_s = kReferenceLeadS;
   double delta_psi_ref = 0.0;
   Eigen::Vector4d raw_action = Eigen::Vector4d::Zero();
   Eigen::Vector4d clipped_action = Eigen::Vector4d::Zero();
@@ -57,36 +57,6 @@ struct PolicyOutput
 class PpoWeightPolicy
 {
 public:
-  PpoWeightPolicy() noexcept;
-
-  static PolicyObservation reflect_observation(const PolicyObservation & obs) noexcept;
-  static Eigen::Vector4d infer_raw_action(const PolicyObservation & obs) noexcept;
-  static void shape_and_unwrap_reference(
-      Eigen::Matrix<double, 6, 21> & ref,
-      const Eigen::Matrix<double, 21, 1> & chi_path,
-      double current_psi,
-      double delta_psi_ref,
-      double dt);
-
-  PolicyObservation build_observation(const PolicyInput & in) noexcept;
-  PolicyOutput step_ppo(const PolicyInput & in) noexcept;
-  PolicyOutput step_analytic_prior(const PolicyInput & in) const noexcept;
-
-  void record_tick(const PolicyInput & in) noexcept;
-  void record_tick(
-      const Eigen::Vector2d & u_applied,
-      double v_meas,
-      double r_meas,
-      double e_ct,
-      double w_bu,
-      double w_bv,
-      const Eigen::Vector3d & eps0,
-      double w_br) noexcept;
-  void reset() noexcept;
-
-  const WeightModulationState & weight_state() const noexcept {return weight_state_;}
-
-private:
   struct HistorySlot
   {
     Eigen::Vector2d u_applied = Eigen::Vector2d::Zero();
@@ -105,16 +75,89 @@ private:
     bool lag_valid = false;
   };
 
-  static constexpr int kHistoryCapacity = kPpoDelayWindowTicks;
+  static constexpr int kHistoryCapacity = kPpoDelayWindowTicks + 3;
 
-  const HistorySlot & slot_from_back(int back) const noexcept;
-  Eigen::Matrix<double, 16, 1> compute_extra16(
+  struct PolicyCandidate
+  {
+    std::array<HistorySlot, kHistoryCapacity> history{};
+    int next = 0;
+    int size = 0;
+    WeightModulationState weight_state{};
+    bool valid = false;
+  };
+
+  PpoWeightPolicy() noexcept;
+
+  static PolicyObservation reflect_observation(const PolicyObservation & obs) noexcept;
+  static Eigen::Vector4d infer_raw_action(const PolicyObservation & obs) noexcept;
+  static double compute_heading_prior_delta(const PolicyInput & in) noexcept;
+  static void shape_and_unwrap_reference(
+      Eigen::Matrix<double, 6, 21> & ref,
+      const Eigen::Matrix<double, 21, 1> & chi_path,
+      double current_psi,
+      double delta_psi_ref,
+      double dt);
+
+  PolicyObservation build_observation(const PolicyInput & in) noexcept;
+  PolicyOutput evaluate_ppo_candidate(
+      const PolicyInput & in, PolicyCandidate & cand) const noexcept;
+  void commit_candidate(const PolicyCandidate & cand) noexcept;
+  PolicyOutput step_ppo(const PolicyInput & in) noexcept;
+  PolicyOutput step_analytic_prior(const PolicyInput & in) const noexcept;
+
+  void record_tick(const PolicyInput & in) noexcept;
+  void record_tick(
+      const Eigen::Vector2d & u_applied,
+      double v_meas,
+      double r_meas,
+      double e_ct,
+      double w_bu,
+      double w_bv,
+      const Eigen::Vector3d & eps0,
+      double w_br) noexcept;
+  void reset() noexcept;
+
+  const WeightModulationState & weight_state() const noexcept {return weight_state_;}
+
+private:
+  using HistoryBuffer = std::array<HistorySlot, kHistoryCapacity>;
+
+  static const HistorySlot & slot_from_back(
+      const HistoryBuffer & history, int next, int back) noexcept;
+  static void push_slot(
+      HistoryBuffer & history,
+      int & next,
+      int & size,
+      const Eigen::Vector2d & u_applied,
+      double v_meas,
+      double r_meas,
+      double e_ct,
+      double w_bu,
+      double w_bv,
+      const Eigen::Vector3d & eps0,
+      double w_br) noexcept;
+  static void push_tick_from_input(
+      const PolicyInput & in,
+      HistoryBuffer & history,
+      int & next,
+      int & size) noexcept;
+  static Eigen::Matrix<double, 16, 1> compute_extra16(
+      const HistoryBuffer & history,
+      int next,
+      int size,
       double e_ct,
       double e_lag,
       const Eigen::Vector4d & eff_weight_action,
       double kappa_now,
-      double kappa_ahead) const noexcept;
-  Eigen::Matrix<double, 8, 1> compute_delay_features() const noexcept;
+      double kappa_ahead) noexcept;
+  static Eigen::Matrix<double, 8, 1> compute_delay_features(
+      const HistoryBuffer & history, int next, int size) noexcept;
+  static PolicyObservation build_observation_from_history(
+      const PolicyInput & in,
+      const HistoryBuffer & history,
+      int next,
+      int size,
+      const WeightModulationState & weight_state) noexcept;
 
   WeightModulationState weight_state_{};
   std::array<HistorySlot, kHistoryCapacity> history_{};

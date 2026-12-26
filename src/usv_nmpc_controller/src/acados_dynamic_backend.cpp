@@ -10,8 +10,6 @@
 #include <stdexcept>
 #include <string>
 
-#include "usv_nmpc_controller/utils.hpp"
-
 static_assert(USV_DYN_NMPC_N == usv_nmpc_controller::kNmpcN, "dynamic codegen N mismatch");
 static_assert(USV_DYN_NMPC_NX == 8, "dynamic codegen nx mismatch");
 static_assert(USV_DYN_NMPC_NU == 2, "dynamic codegen nu mismatch");
@@ -137,6 +135,25 @@ struct AcadosDynamicBackend::Impl
         }
       }
       set_p_global_or_throw();
+
+      double lbu[2] = {t_min, t_min};
+      double ubu[2] = {t_max, t_max};
+      for (int k = 0; k < kNmpcN; ++k) {
+        set_constraint("lbu", k, lbu);
+        set_constraint("ubu", k, ubu);
+      }
+
+      double lh_pred[2] = {-dt_max * kNmpcDt, -dt_max * kNmpcDt};
+      double uh_pred[2] = {dt_max * kNmpcDt, dt_max * kNmpcDt};
+      for (int k = 1; k < kNmpcN; ++k) {
+        set_constraint("lh", k, lh_pred);
+        set_constraint("uh", k, uh_pred);
+      }
+
+      double lh_stage0[2] = {-dt_max * kNmpcCtrlDt, -dt_max * kNmpcCtrlDt};
+      double uh_stage0[2] = {dt_max * kNmpcCtrlDt, dt_max * kNmpcCtrlDt};
+      set_constraint("lh", 0, lh_stage0);
+      set_constraint("uh", 0, uh_stage0);
     } catch (...) {
       release_capsule();
       throw;
@@ -264,7 +281,8 @@ bool AcadosDynamicBackend::solve(
   const Eigen::Ref<const Eigen::MatrixXd> & reference,
   const Eigen::Ref<const Eigen::MatrixXd> & stage_residuals,
   const Eigen::Ref<const Eigen::VectorXd> & path_tangent,
-  SolveResult * out)
+  SolveResult * out,
+  double stage0_dt_s)
 {
   Impl & d = *impl_;
   if (out == nullptr) {
@@ -305,28 +323,18 @@ bool AcadosDynamicBackend::solve(
   d.set_constraint("lbx", 0, x0_aug.data());
   d.set_constraint("ubx", 0, x0_aug.data());
 
-  double lbu[2] = {d.t_min, d.t_min};
-  double ubu[2] = {d.t_max, d.t_max};
-  double lh[2] = {-d.dt_max, -d.dt_max};
-  double uh[2] = {d.dt_max, d.dt_max};
-  for (int k = 0; k < kNmpcN; ++k) {
-    d.set_constraint("lbu", k, lbu);
-    d.set_constraint("ubu", k, ubu);
-    d.set_constraint("lh", k, lh);
-    d.set_constraint("uh", k, uh);
-  }
+  const double stage0_dt = std::clamp(stage0_dt_s, 1e-3, kNmpcDt);
+  double lh0[2] = {-d.dt_max * stage0_dt, -d.dt_max * stage0_dt};
+  double uh0[2] = {d.dt_max * stage0_dt, d.dt_max * stage0_dt};
+  d.set_constraint("lh", 0, lh0);
+  d.set_constraint("uh", 0, uh0);
 
-  double ref_psi_prev = x0(2);
   Eigen::Matrix<double, USV_DYN_NMPC_NP, 1> stage_params;
   for (int k = 0; k <= kNmpcN; ++k) {
     stage_params.setZero();
     for (int i = 0; i < 6; ++i) {
       stage_params(i) = reference(i, k);
     }
-    const double solved_psi = ref_psi_prev +
-      wrap_to_pi(stage_params(2) - ref_psi_prev);
-    stage_params(2) = solved_psi;
-    ref_psi_prev = solved_psi;
     stage_params(6) = stage_residuals(0, k);
     stage_params(7) = stage_residuals(1, k);
     stage_params(8) = stage_residuals(2, k);
@@ -395,15 +403,24 @@ bool AcadosDynamicBackend::solve(
   return finite;
 }
 
-void AcadosDynamicBackend::accept_candidate(const SolveResult & candidate)
+void AcadosDynamicBackend::accept_candidate(
+  const SolveResult & candidate,
+  double dt_ctrl)
 {
   Impl & d = *impl_;
   if (!candidate.finite || !candidate.x.allFinite() || !candidate.u.allFinite()) {
     throw std::logic_error("accept_candidate requires a finite candidate");
   }
-  d.warm_x.leftCols(kNmpcN) = candidate.x.rightCols(kNmpcN);
+  const double alpha = std::clamp(dt_ctrl / kNmpcDt, 0.0, 1.0);
+  for (int k = 0; k < kNmpcN; ++k) {
+    d.warm_x.col(k) =
+      (1.0 - alpha) * candidate.x.col(k) + alpha * candidate.x.col(k + 1);
+  }
   d.warm_x.col(kNmpcN) = candidate.x.col(kNmpcN);
-  d.warm_u.leftCols(kNmpcN - 1) = candidate.u.rightCols(kNmpcN - 1);
+  for (int k = 0; k < kNmpcN - 1; ++k) {
+    d.warm_u.col(k) =
+      (1.0 - alpha) * candidate.u.col(k) + alpha * candidate.u.col(k + 1);
+  }
   d.warm_u.col(kNmpcN - 1) = candidate.u.col(kNmpcN - 1);
   d.anchor = candidate.u.col(0);
   d.has_warm = true;

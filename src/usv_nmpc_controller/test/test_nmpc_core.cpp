@@ -2,10 +2,13 @@
 
 #include <Eigen/Dense>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <deque>
 #include <string>
+#include <vector>
 
 #include "usv_nmpc_controller/gp_mean_predictor.hpp"
 #include "usv_nmpc_controller/nmpc_core.hpp"
@@ -182,6 +185,493 @@ PolicyObservation to_observation(
   return obs;
 }
 
+inline double ref_f32_round(double value) noexcept
+{
+  return static_cast<double>(static_cast<float>(value));
+}
+
+inline double ref_f32_clip20(double value) noexcept
+{
+  const float fv = static_cast<float>(value);
+  return static_cast<double>(std::max(-20.0f, std::min(20.0f, fv)));
+}
+
+inline double ref_f32_clip10(double value) noexcept
+{
+  const float fv = static_cast<float>(value);
+  return static_cast<double>(std::max(-10.0f, std::min(10.0f, fv)));
+}
+
+inline double ref_log_encode(double val, double lo, double hi) noexcept
+{
+  const double mid = 0.5 * (std::log(lo) + std::log(hi));
+  const double half = 0.5 * (std::log(hi) - std::log(lo));
+  return std::clamp((std::log(val) - mid) / half, -1.0, 1.0);
+}
+
+inline double ref_lin_encode(double val, double lo, double hi) noexcept
+{
+  const double mid = 0.5 * (lo + hi);
+  const double half = 0.5 * (hi - lo);
+  return std::clamp((val - mid) / half, -1.0, 1.0);
+}
+
+struct RefObsSample
+{
+  bool valid = false;
+  double psi_ref = 0.0;
+  double v_ref = 0.0;
+  double r_ref = 0.0;
+  double s0 = 0.0;
+  double kappa_now = 0.0;
+  double kappa_ahead = 0.0;
+  double e_ct = 0.0;
+  double e_lag = 0.0;
+};
+
+RefObsSample ref_obs_sample(const PolicyInput & in) noexcept
+{
+  RefObsSample out;
+  const ReferenceCache * cache = in.cache;
+  if (cache == nullptr || cache->empty()) {
+    return out;
+  }
+  const int n = static_cast<int>(cache->size());
+  const int idx = std::clamp(in.prog_idx, 0, n - 1);
+  const std::size_t si = static_cast<std::size_t>(idx);
+  out.valid = true;
+  out.psi_ref = cache->psis[si];
+  out.v_ref = cache->vs[si];
+  out.r_ref = cache->rs[si];
+  out.s0 = cache->arcs[si];
+  out.kappa_now = cache->kappas[si];
+  out.kappa_ahead = cache->kappa_ahead[si];
+  const double dx = in.state6(0) - cache->xs[si];
+  const double dy = in.state6(1) - cache->ys[si];
+  const double c = std::cos(out.psi_ref);
+  const double s = std::sin(out.psi_ref);
+  out.e_lag = c * dx + s * dy;
+  out.e_ct = -s * dx + c * dy;
+  return out;
+}
+
+// Independent inline port of the Python ObsV4HistoryBuffer reference
+// (window=4, window_v5=8, maxlen=11).
+struct RefObsSlot
+{
+  Eigen::Vector2d u_applied = Eigen::Vector2d::Zero();
+  Eigen::Vector2d vr = Eigen::Vector2d::Zero();
+  Eigen::Vector3d eps0 = Eigen::Vector3d::Zero();
+  Eigen::Vector2d du = Eigen::Vector2d::Zero();
+  double e_ct = 0.0;
+  double w_bu = 0.0;
+  double w_bv = 0.0;
+  double w_br = 0.0;
+  double df0 = 0.0;
+  double dt0 = 0.0;
+  double dt1 = 0.0;
+  double f_cm = 0.0;
+  bool du_valid = false;
+  bool lag_valid = false;
+};
+
+struct RefObsV4HistoryBuffer
+{
+  static constexpr int kWindow = 4;
+  static constexpr int kWindowV5 = 8;
+  static constexpr int kMaxLen = kWindowV5 + 3;
+
+  std::deque<RefObsSlot> slots;
+  Eigen::Vector4d prev_action = Eigen::Vector4d::Zero();
+
+  RefObsV4HistoryBuffer()
+  {
+    prev_action[0] = ref_log_encode(kBoxInitQct, kBoxQctMin, kBoxQctMax);
+    prev_action[1] = ref_log_encode(kBoxInitQpsi, kBoxQpsiMin, kBoxQpsiMax);
+    prev_action[2] = ref_log_encode(kBoxInitRd, kBoxRdMin, kBoxRdMax);
+    prev_action[3] = ref_lin_encode(kBoxInitRhoEso, kBoxRhoEsoMin, kBoxRhoEsoMax);
+  }
+
+  const RefObsSlot & from_back(int back) const
+  {
+    return slots[slots.size() - 1 - static_cast<std::size_t>(back)];
+  }
+
+  void push(const PolicyInput & in)
+  {
+    const RefObsSample sample = ref_obs_sample(in);
+    const double psi = in.state6(2);
+    const double c = std::cos(psi);
+    const double s = std::sin(psi);
+
+    RefObsSlot slot;
+    slot.u_applied = in.prev_thrust;
+    slot.vr = Eigen::Vector2d(in.state6(4), in.state6(5));
+    slot.eps0 = in.last_eps0;
+    slot.e_ct = sample.e_ct;
+    slot.w_bu = c * in.force_world[0] + s * in.force_world[1];
+    slot.w_bv = -s * in.force_world[0] + c * in.force_world[1];
+    slot.w_br = in.moment_r;
+
+    const int size = static_cast<int>(slots.size());
+    if (size >= 1) {
+      slot.du = slot.u_applied - from_back(0).u_applied;
+      slot.du_valid = true;
+    }
+    if (size >= 3) {
+      const Eigen::Vector2d u1 = from_back(0).u_applied;
+      const Eigen::Vector2d u2 = from_back(1).u_applied;
+      const Eigen::Vector2d u3 = from_back(2).u_applied;
+      slot.df0 = ((u1[0] + u1[1]) - (u2[0] + u2[1])) / 10.0;
+      slot.dt0 = ((u1[1] - u1[0]) - (u2[1] - u2[0])) / 10.0;
+      slot.dt1 = ((u2[1] - u2[0]) - (u3[1] - u3[0])) / 10.0;
+      slot.f_cm = (u1[0] + u1[1]) / 20.0;
+      slot.lag_valid = true;
+    }
+
+    slots.push_back(slot);
+    while (static_cast<int>(slots.size()) > kMaxLen) {
+      slots.pop_front();
+    }
+  }
+
+  Eigen::Matrix<double, 16, 1> compute_extra16(
+    const RefObsSample & sample,
+    const Eigen::Vector4d & eff_weight_action) const
+  {
+    Eigen::Matrix<double, 16, 1> extra = Eigen::Matrix<double, 16, 1>::Zero();
+    const int size = static_cast<int>(slots.size());
+    const int n5 = std::min(size, 5);
+
+    std::array<Eigen::Vector2d, 5> u_pts{};
+    std::array<Eigen::Vector2d, 5> vr_pts{};
+    for (int i = 0; i < n5; ++i) {
+      const RefObsSlot & slot = from_back(n5 - 1 - i);
+      u_pts[static_cast<std::size_t>(i)] = slot.u_applied;
+      vr_pts[static_cast<std::size_t>(i)] = slot.vr;
+    }
+
+    std::array<Eigen::Vector2d, 4> du{};
+    int du_len = 0;
+    double tv_rms = 0.0;
+    double jerk_rms = 0.0;
+    double flip_rate = 0.0;
+    if (n5 >= 2) {
+      double sq_sum = 0.0;
+      for (int i = 0; i < n5 - 1; ++i) {
+        const Eigen::Vector2d d =
+          u_pts[static_cast<std::size_t>(i + 1)] - u_pts[static_cast<std::size_t>(i)];
+        du[static_cast<std::size_t>(du_len++)] = d;
+        sq_sum += d[0] * d[0] + d[1] * d[1];
+      }
+      tv_rms = std::sqrt(sq_sum / static_cast<double>(2 * du_len));
+    }
+    if (du_len >= 2) {
+      const int m = du_len - 1;
+      double j_sq = 0.0;
+      int flips = 0;
+      for (int i = 0; i < m; ++i) {
+        const Eigen::Vector2d d0 = du[static_cast<std::size_t>(i)];
+        const Eigen::Vector2d d1 = du[static_cast<std::size_t>(i + 1)];
+        const Eigen::Vector2d dd = d1 - d0;
+        j_sq += dd[0] * dd[0] + dd[1] * dd[1];
+        if (d0[0] * d1[0] < -1e-4) ++flips;
+        if (d0[1] * d1[1] < -1e-4) ++flips;
+      }
+      jerk_rms = std::sqrt(j_sq / static_cast<double>(2 * m));
+      flip_rate = static_cast<double>(flips) / static_cast<double>(2 * m);
+    }
+
+    double vr_jitter = 0.0;
+    if (n5 >= 2) {
+      double sq_sum = 0.0;
+      int cnt = 0;
+      for (int i = 0; i < n5 - 1; ++i) {
+        const Eigen::Vector2d d =
+          vr_pts[static_cast<std::size_t>(i + 1)] - vr_pts[static_cast<std::size_t>(i)];
+        const double dr_scaled = 2.0 * d[1];
+        sq_sum += d[0] * d[0] + dr_scaled * dr_scaled;
+        ++cnt;
+      }
+      vr_jitter = std::sqrt(sq_sum / static_cast<double>(2 * cnt));
+    }
+
+    const int n_ect = std::min(size, 4);
+    double ect_abs_mean = std::abs(sample.e_ct);
+    if (n_ect > 0) {
+      double sum = 0.0;
+      for (int i = 0; i < n_ect; ++i) {
+        sum += std::abs(from_back(i).e_ct);
+      }
+      ect_abs_mean = sum / static_cast<double>(n_ect);
+    }
+    const double delta_ect = (size >= 2) ?
+      (from_back(0).e_ct - from_back(1).e_ct) : 0.0;
+
+    const int n_wb = std::min(size, 4);
+    double wb_mag = 0.0;
+    if (n_wb > 0) {
+      double sum = 0.0;
+      for (int i = 0; i < n_wb; ++i) {
+        const RefObsSlot & slot = from_back(i);
+        sum += Eigen::Vector2d(slot.w_bu, slot.w_bv).norm();
+      }
+      wb_mag = sum / static_cast<double>(n_wb);
+    }
+    double delta_w_bu = 0.0;
+    double delta_w_bv = 0.0;
+    if (size >= 2) {
+      delta_w_bu = from_back(0).w_bu - from_back(1).w_bu;
+      delta_w_bv = from_back(0).w_bv - from_back(1).w_bv;
+    }
+
+    extra[0] = ref_f32_clip20(sample.e_ct / 0.25);
+    extra[1] = ref_f32_clip20(sample.e_lag / 0.50);
+    extra[2] = ref_f32_clip20(eff_weight_action[0]);
+    extra[3] = ref_f32_clip20(eff_weight_action[1]);
+    extra[4] = ref_f32_clip20(eff_weight_action[2]);
+    extra[5] = ref_f32_clip20(eff_weight_action[3]);
+    extra[6] = ref_f32_clip20(tv_rms / 5.0);
+    extra[7] = ref_f32_clip20(jerk_rms / 5.0);
+    extra[8] = ref_f32_clip20(flip_rate);
+    extra[9] = ref_f32_clip20(vr_jitter / 0.25);
+    extra[10] = ref_f32_clip20(ect_abs_mean / 0.25);
+    extra[11] = ref_f32_clip20(delta_ect / 0.10);
+    extra[12] = ref_f32_clip20(wb_mag / 10.0);
+    extra[13] = ref_f32_clip20(delta_w_bu / 5.0);
+    extra[14] = ref_f32_clip20(delta_w_bv / 5.0);
+    extra[15] = ref_f32_clip20(
+      std::abs(sample.kappa_ahead - sample.kappa_now) / 0.25);
+    return extra;
+  }
+
+  Eigen::Matrix<double, 8, 1> compute_delay8() const
+  {
+    Eigen::Matrix<double, 8, 1> vals = Eigen::Matrix<double, 8, 1>::Zero();
+    const int size = static_cast<int>(slots.size());
+
+    std::array<const RefObsSlot *, kWindowV5> selected{};
+    int n_j = 0;
+    for (int back = 0; back < size && n_j < kWindowV5; ++back) {
+      const RefObsSlot & slot = from_back(back);
+      if (slot.lag_valid) {
+        selected[static_cast<std::size_t>(n_j++)] = &slot;
+      }
+    }
+    std::reverse(selected.begin(), selected.begin() + n_j);
+
+    if (n_j > 0) {
+      double num_u0 = 0.0;
+      double den_u0 = 0.0;
+      double num_r0 = 0.0;
+      double den_r0 = 0.0;
+      double num_r1 = 0.0;
+      double den_r1 = 0.0;
+      double num_asym = 0.0;
+      double den_asym = 0.0;
+      double e_sq_sum = 0.0;
+      for (int j = 0; j < n_j; ++j) {
+        const RefObsSlot & slot = *selected[static_cast<std::size_t>(j)];
+        const double e_u = slot.eps0[0] / 0.05;
+        const double e_v = slot.eps0[1] / 0.05;
+        const double e_r = slot.eps0[2] / 0.05;
+        e_sq_sum += e_u * e_u + e_v * e_v + e_r * e_r;
+        num_u0 += e_u * slot.df0;
+        den_u0 += slot.df0 * slot.df0;
+        num_r0 += e_r * slot.dt0;
+        den_r0 += slot.dt0 * slot.dt0;
+        num_r1 += e_r * slot.dt1;
+        den_r1 += slot.dt1 * slot.dt1;
+        num_asym += (slot.w_br / 2.0) * slot.f_cm;
+        den_asym += slot.f_cm * slot.f_cm;
+      }
+      vals[0] = num_u0 / (den_u0 + 0.25);
+      vals[1] = num_r0 / (den_r0 + 0.25);
+      vals[2] = num_r1 / (den_r1 + 0.25);
+      vals[3] = num_asym / (den_asym + 0.25);
+      vals[4] = std::sqrt(e_sq_sum / static_cast<double>(3 * n_j));
+
+      if (n_j >= 2) {
+        int flips = 0;
+        double ac_num = 0.0;
+        double ac_den = 0.0;
+        for (int i = 0; i + 1 < n_j; ++i) {
+          const RefObsSlot & s0 = *selected[static_cast<std::size_t>(i)];
+          const RefObsSlot & s1 = *selected[static_cast<std::size_t>(i + 1)];
+          for (int c = 0; c < 3; ++c) {
+            if (s0.eps0[c] * s1.eps0[c] < -1e-6) ++flips;
+          }
+          const Eigen::Vector3d es0 = s0.eps0 / 0.05;
+          const Eigen::Vector3d es1 = s1.eps0 / 0.05;
+          ac_num += es0.dot(es1);
+          ac_den += es0.squaredNorm();
+        }
+        vals[5] = static_cast<double>(flips) / static_cast<double>(3 * (n_j - 1));
+        vals[6] = ac_num / (ac_den + 0.25);
+
+        std::array<Eigen::Vector2d, kWindowV5> du_w{};
+        int ndu = 0;
+        for (int back = 0; back < size && ndu < kWindowV5; ++back) {
+          const RefObsSlot & slot = from_back(back);
+          if (slot.du_valid) {
+            du_w[static_cast<std::size_t>(ndu++)] = slot.du;
+          }
+        }
+        std::reverse(du_w.begin(), du_w.begin() + ndu);
+        if (ndu >= 2) {
+          double du_num = 0.0;
+          double du_den = 0.0;
+          for (int i = 0; i + 1 < ndu; ++i) {
+            const Eigen::Vector2d & a = du_w[static_cast<std::size_t>(i)];
+            const Eigen::Vector2d & b = du_w[static_cast<std::size_t>(i + 1)];
+            du_num += a.dot(b);
+            du_den += a.squaredNorm();
+          }
+          vals[7] = du_num / (du_den + 1.0);
+        }
+      }
+    }
+    for (int i = 0; i < 8; ++i) {
+      vals[i] = ref_f32_clip10(vals[i]);
+    }
+    return vals;
+  }
+
+  PolicyObservation build(const PolicyInput & in)
+  {
+    push(in);
+    const RefObsSample sample = ref_obs_sample(in);
+    const Vector6d & s = in.state6;
+    const double xs = s[0];
+    const double ys = s[1];
+    const double psi = s[2];
+    const double u = s[3];
+    const double v = s[4];
+    const double r = s[5];
+    const double c_p = std::cos(psi);
+    const double s_p = std::sin(psi);
+    const double e_psi = normalize_angle(psi - sample.psi_ref);
+    const double w_bu = c_p * in.force_world[0] + s_p * in.force_world[1];
+    const double w_bv = -s_p * in.force_world[0] + c_p * in.force_world[1];
+    const Eigen::Vector2d prev_u = in.prev_thrust;
+
+    const Eigen::Matrix<double, 16, 1> extra16 = compute_extra16(sample, prev_action);
+    const Eigen::Matrix<double, 8, 1> delay8 = compute_delay8();
+
+    PolicyObservation obs;
+    int idx = 0;
+    auto push_value = [&](double value) noexcept {
+        obs[idx++] = ref_f32_round(value);
+      };
+    push_value(u);
+    push_value(v);
+    push_value(r);
+    push_value(s_p);
+    push_value(c_p);
+    push_value(std::sin(e_psi));
+    push_value(std::cos(e_psi));
+    push_value(sample.v_ref);
+    push_value(sample.r_ref);
+
+    const ReferenceCache * cache = in.cache;
+    if (sample.valid && cache != nullptr) {
+      const int n = static_cast<int>(cache->size());
+      for (int k = 0; k < kPpoLookaheadDim; ++k) {
+        const double arc = sample.s0 + in.lookahead[static_cast<std::size_t>(k)];
+        const auto it = std::upper_bound(cache->arcs.begin(), cache->arcs.end(), arc);
+        const int raw_ik = static_cast<int>(it - cache->arcs.begin()) - 1;
+        const int ik = std::clamp(raw_ik, 0, n - 1);
+        const std::size_t ski = static_cast<std::size_t>(ik);
+        const double dx_w = cache->xs[ski] - xs;
+        const double dy_w = cache->ys[ski] - ys;
+        push_value(c_p * dx_w + s_p * dy_w);
+        push_value(-s_p * dx_w + c_p * dy_w);
+        push_value(cache->kappas[ski]);
+        push_value(cache->vs[ski]);
+      }
+    } else {
+      for (int k = 0; k < kPpoLookaheadDim; ++k) {
+        push_value(0.0);
+        push_value(0.0);
+        push_value(0.0);
+        push_value(0.0);
+      }
+    }
+
+    push_value(prev_u[0]);
+    push_value(prev_u[1]);
+    push_value(std::log1p(std::max(0.0, in.last_r0)));
+    push_value(std::log1p(std::max(0.0, in.last_r1)));
+    push_value(std::log1p(std::max(0.0, in.last_d2)));
+    push_value(in.score);
+    push_value(in.beta_gp);
+    push_value(w_bu / 10.0);
+    push_value(w_bv / 10.0);
+    push_value(in.moment_r / 2.0);
+    push_value(in.gp_step_res[0] / 0.1);
+    push_value(in.gp_step_res[1] / 0.1);
+    push_value(in.gp_step_res[2] / 0.1);
+    push_value(in.last_eps0[1] / 0.1);
+    push_value(in.last_eps0[2] / 0.1);
+
+    for (int i = 0; i < 16; ++i) {
+      obs[56 + i] = extra16[i];
+    }
+    for (int i = 0; i < 8; ++i) {
+      obs[72 + i] = delay8[i];
+    }
+    return obs;
+  }
+
+  Eigen::Vector4d update_action(const Eigen::Vector4d & raw)
+  {
+    Eigen::Vector4d clipped;
+    for (int i = 0; i < 4; ++i) {
+      const double target = std::clamp(raw[i], -1.0, 1.0);
+      const double delta = std::clamp(
+        target - prev_action[i], -kBoxMaxDeltaAction, kBoxMaxDeltaAction);
+      prev_action[i] = std::clamp(prev_action[i] + delta, -1.0, 1.0);
+      clipped[i] = prev_action[i];
+    }
+    return clipped;
+  }
+};
+
+PolicyInput make_varied_policy_input(
+  const ReferenceCache & cache, int tick)
+{
+  const double t = static_cast<double>(tick);
+  PolicyInput in;
+  in.state6 <<
+    0.3 * t,
+    0.05 * std::sin(0.4 * t),
+    0.1 * std::cos(0.3 * t),
+    0.9 + 0.1 * std::sin(0.7 * t),
+    0.05 * std::cos(0.5 * t),
+    0.08 * std::sin(0.6 * t);
+  in.cache = &cache;
+  in.prog_idx = tick % static_cast<int>(cache.size());
+  in.prev_thrust <<
+    1.5 + 0.8 * std::sin(0.45 * t),
+    -1.2 + 0.7 * std::cos(0.35 * t);
+  in.force_world << 0.4 * std::sin(0.2 * t), 0.3 * std::cos(0.25 * t);
+  in.moment_r = 0.2 * std::sin(0.35 * t);
+  in.beta_gp = 0.2 + 0.05 * t;
+  in.score = 0.1 * std::cos(0.3 * t);
+  in.last_r0 = 0.5 + 0.1 * t;
+  in.last_r1 = 0.3 + 0.05 * std::sin(t);
+  in.last_d2 = 0.2 + 0.04 * t;
+  in.last_eps0 <<
+    0.05 * std::sin(0.5 * t),
+    0.03 * std::cos(0.4 * t),
+    0.02 * std::sin(0.6 * t);
+  in.gp_step_res <<
+    0.04 * std::sin(0.3 * t),
+    0.03 * std::cos(0.2 * t),
+    0.02 * std::sin(0.4 * t);
+  return in;
+}
+
 }  // namespace
 
 TEST(NmpcCoreTest, AcadosMultiInstanceIsolation)
@@ -209,7 +699,7 @@ TEST(NmpcCoreTest, AcadosMultiInstanceIsolation)
     state << 0.0, 0.0, 0.0, 1.0, 0.0, 0.0;
     for (int step = 0; step < 5; ++step) {
       const auto idx = static_cast<std::size_t>(step);
-      outputs[idx] = core.step(state, ref, cache, 1.0);
+      outputs[idx] = core.step(state, ref, cache, 1.0, kNmpcDt);
       ASSERT_TRUE(outputs[idx].valid)
         << "isolated step " << step << " failed: " << outputs[idx].error;
       state = model.forward(
@@ -232,8 +722,8 @@ TEST(NmpcCoreTest, AcadosMultiInstanceIsolation)
 
   for (int step = 0; step < 5; ++step) {
     const auto idx = static_cast<std::size_t>(step);
-    const auto out_a = core_a.step(state_a, ref, cache, 1.0);
-    const auto out_b = core_b.step(state_b, ref, cache, 1.0);
+    const auto out_a = core_a.step(state_a, ref, cache, 1.0, kNmpcDt);
+    const auto out_b = core_b.step(state_b, ref, cache, 1.0, kNmpcDt);
     ASSERT_TRUE(out_a.valid) << "A interleaved step " << step << ": " << out_a.error;
     ASSERT_TRUE(out_b.valid) << "B interleaved step " << step << ": " << out_b.error;
     expect_outputs_near(out_a, iso_a[idx], "A[" + std::to_string(step) + "]");
@@ -385,7 +875,7 @@ TEST(NmpcCoreTest, Mc1HydroPriorityAndHashMismatch)
   state << 0.0, 0.0, 0.0, 0.8, 0.0, 0.0;
 
   for (int step = 0; step < 5; ++step) {
-    const auto out = core.step(state, ref, cache, 0.9);
+    const auto out = core.step(state, ref, cache, 0.9, kNmpcDt);
     EXPECT_TRUE(out.valid) << "step " << step << ": " << out.error;
     EXPECT_TRUE(std::isfinite(out.T_left)) << "step " << step;
     EXPECT_TRUE(std::isfinite(out.T_right)) << "step " << step;
@@ -418,7 +908,7 @@ TEST(NmpcCoreTest, ClosedLoopSmokePAndL)
     double distance = 0.0;
 
     for (int tick = 0; tick < 25; ++tick) {
-      const auto out = core.step(state, ref, cache, 1.2);
+      const auto out = core.step(state, ref, cache, 1.2, kNmpcDt);
       ASSERT_TRUE(out.valid) << "tick " << tick << ": " << out.error;
       ASSERT_TRUE(std::isfinite(out.T_left)) << "tick " << tick;
       ASSERT_TRUE(std::isfinite(out.T_right)) << "tick " << tick;
@@ -463,7 +953,7 @@ TEST(NmpcCoreTest, HeadingJumpResetGuard)
   state << 0.0, 0.0, 0.0, 1.0, 0.0, 0.0;
 
   for (int tick = 0; tick < 3; ++tick) {
-    const auto out = core.step(state, ref, cache, 1.0);
+    const auto out = core.step(state, ref, cache, 1.0, kNmpcDt);
     ASSERT_TRUE(out.valid) << "pre-jump tick " << tick << ": " << out.error;
     ASSERT_TRUE(std::isfinite(out.T_left));
     ASSERT_TRUE(std::isfinite(out.T_right));
@@ -472,7 +962,7 @@ TEST(NmpcCoreTest, HeadingJumpResetGuard)
   }
 
   state(2) += kPi;
-  const auto jump_out = core.step(state, ref, cache, 1.0);
+  const auto jump_out = core.step(state, ref, cache, 1.0, kNmpcDt);
   EXPECT_TRUE(jump_out.valid) << "jump step: " << jump_out.error;
   EXPECT_TRUE(std::isfinite(jump_out.T_left));
   EXPECT_TRUE(std::isfinite(jump_out.T_right));
@@ -486,7 +976,7 @@ TEST(NmpcCoreTest, HeadingJumpResetGuard)
   core.reset();
   core.reset_path_progress();
   for (int tick = 0; tick < 5; ++tick) {
-    const auto out = core.step(state, ref, cache, 1.0);
+    const auto out = core.step(state, ref, cache, 1.0, kNmpcDt);
     EXPECT_TRUE(out.valid) << "post-reset tick " << tick << ": " << out.error;
     EXPECT_TRUE(std::isfinite(out.T_left));
     EXPECT_TRUE(std::isfinite(out.T_right));
@@ -499,6 +989,235 @@ TEST(NmpcCoreTest, HeadingJumpResetGuard)
     state = model.forward(
       state, Eigen::Vector2d(out.T_left, out.T_right));
     ASSERT_TRUE(state.allFinite());
+  }
+}
+
+TEST(NmpcCoreTest, PpoHistoryMultiStepNoDoublePushAnd11SlotDelay)
+{
+  const auto ref = make_curved_reference(1.0);
+  const auto cache = ReferenceCache::build(ref, 1.0, 0.6);
+
+  PpoWeightPolicy policy;
+  policy.reset();
+  RefObsV4HistoryBuffer reference;
+  std::vector<Eigen::Vector2d> expected_u;
+  expected_u.reserve(15);
+
+  for (int tick = 1; tick <= 15; ++tick) {
+    const PolicyInput in = make_varied_policy_input(cache, tick);
+    expected_u.push_back(in.prev_thrust);
+    const bool probe_tick =
+      (tick == 4 || tick == 8 || tick == 11 || tick == 15);
+
+    PolicyObservation probe_obs = PolicyObservation::Zero();
+    if (probe_tick) {
+      // build_observation() pushes exactly one tick onto a copy of the
+      // committed history and uses the committed weight state, matching the
+      // observation that step_ppo(in) computes before updating the weights.
+      PpoWeightPolicy probe = policy;
+      probe_obs = probe.build_observation(in);
+    }
+
+    const PolicyOutput out = policy.step_ppo(in);
+    const PolicyObservation ref_obs = reference.build(in);
+    const Eigen::Vector4d ref_raw =
+      PpoWeightPolicy::infer_raw_action(ref_obs);
+    const Eigen::Vector4d ref_clipped = reference.update_action(ref_raw);
+
+    if (probe_tick) {
+      const std::string label = "tick " + std::to_string(tick);
+      for (int i = 0; i < kPpoObsDim; ++i) {
+        EXPECT_NEAR(probe_obs(i), ref_obs(i), kTol)
+          << label << " obs[" << i << "]";
+      }
+      // step_ppo() must push exactly once (not twice): a double push would
+      // grow the history twice as fast and change raw_action at these ticks.
+      expect_vector_near<4>(
+        out.raw_action, ref_raw, kTol, label + ".raw_action");
+      expect_vector_near<4>(
+        out.clipped_action, ref_clipped, kTol, label + ".clipped_action");
+    }
+  }
+
+  ASSERT_EQ(static_cast<int>(reference.slots.size()),
+            RefObsV4HistoryBuffer::kMaxLen);
+  EXPECT_NEAR(reference.slots.front().u_applied[0], expected_u[4][0], kTol);
+  EXPECT_NEAR(reference.slots.front().u_applied[1], expected_u[4][1], kTol);
+  EXPECT_NEAR(reference.slots.back().u_applied[0], expected_u[14][0], kTol);
+  EXPECT_NEAR(reference.slots.back().u_applied[1], expected_u[14][1], kTol);
+
+  const PolicyInput in16 = make_varied_policy_input(cache, 16);
+  const PolicyObservation policy_obs16 = policy.build_observation(in16);
+  const PolicyObservation ref_obs16 = reference.build(in16);
+  for (int i = 0; i < kPpoObsDim; ++i) {
+    EXPECT_NEAR(policy_obs16(i), ref_obs16(i), kTol)
+      << "tick 16 obs[" << i << "]";
+  }
+}
+
+TEST(NmpcCoreTest, CandidateRollbackOnCollisionPreservesPolicyAndWarmStart)
+{
+  const auto ref = make_curved_reference(1.0);
+  const auto cache = ReferenceCache::build(ref, 1.0, 0.6);
+  NmpcConfig cfg;
+  cfg.cruise_speed = 1.0;
+  cfg.ppo_enabled = true;
+
+  NmpcCore core(cfg);
+  NmpcCore shadow(cfg);
+  USVDynamicModel model(kNmpcCtrlDt, 2, cfg.hydro);
+
+  Vector6d state;
+  state << 0.0, 0.0, 0.0, 1.0, 0.0, 0.0;
+  for (int step = 0; step < 5; ++step) {
+    const auto out = core.step(state, ref, cache, 1.0, kNmpcCtrlDt);
+    const auto shadow_out = shadow.step(state, ref, cache, 1.0, kNmpcCtrlDt);
+    ASSERT_TRUE(out.valid) << "warmup " << step << ": " << out.error;
+    ASSERT_TRUE(shadow_out.valid)
+      << "shadow warmup " << step << ": " << shadow_out.error;
+    expect_outputs_near(out, shadow_out, "warmup[" + std::to_string(step) + "]");
+    state = model.forward(state, Eigen::Vector2d(out.T_left, out.T_right));
+    ASSERT_TRUE(state.allFinite());
+  }
+
+  const auto collided = core.step(
+    state, ref, cache, 1.0, kNmpcCtrlDt,
+    [](const Eigen::Matrix<double, 6, kNmpcN + 1> &) {return true;});
+  EXPECT_FALSE(collided.valid);
+  EXPECT_TRUE(collided.collision_blocked);
+  EXPECT_FALSE(collided.error.empty());
+  EXPECT_GT(collided.q_ct, 0.0);
+  EXPECT_GT(collided.q_psi, 0.0);
+  EXPECT_GT(collided.rd, 0.0);
+  EXPECT_GT(collided.rho_eso, 0.0);
+  EXPECT_GE(collided.beta_gp, 0.0);
+  EXPECT_LE(collided.beta_gp, 1.0);
+
+  const auto next_core = core.step(state, ref, cache, 1.0, kNmpcCtrlDt);
+  const auto next_shadow = shadow.step(state, ref, cache, 1.0, kNmpcCtrlDt);
+  ASSERT_TRUE(next_core.valid) << "post-rollback: " << next_core.error;
+  ASSERT_TRUE(next_shadow.valid)
+    << "shadow post-rollback: " << next_shadow.error;
+  expect_outputs_near(next_core, next_shadow, "post_rollback");
+}
+
+TEST(NmpcCoreTest, Stage0RateConstraint20HzEnforcesDtCtrl)
+{
+  const auto ref = make_curved_reference(1.2, 200, 0.25, 4.0);
+  const auto cache = ReferenceCache::build(ref, 1.2, 0.6);
+  NmpcConfig cfg;
+  cfg.cruise_speed = 1.2;
+  cfg.dT_max = 80.0;
+  NmpcCore core(cfg);
+  USVDynamicModel model(kNmpcCtrlDt, 2, cfg.hydro);
+
+  Vector6d state;
+  state << 0.0, 0.0, 0.5, 1.2, 0.2, 0.6;
+  double prev_t_left = 0.0;
+  double prev_t_right = 0.0;
+  double max_delta = 0.0;
+  for (int tick = 0; tick < 20; ++tick) {
+    const auto out = core.step(state, ref, cache, 1.2, kNmpcCtrlDt);
+    ASSERT_TRUE(out.valid) << "tick " << tick << ": " << out.error;
+    ASSERT_TRUE(std::isfinite(out.T_left)) << "tick " << tick;
+    ASSERT_TRUE(std::isfinite(out.T_right)) << "tick " << tick;
+    const double delta_left = std::abs(out.T_left - prev_t_left);
+    const double delta_right = std::abs(out.T_right - prev_t_right);
+    EXPECT_LE(delta_left, cfg.dT_max * kNmpcCtrlDt + 1e-3)
+      << "tick " << tick << " left slew";
+    EXPECT_LE(delta_right, cfg.dT_max * kNmpcCtrlDt + 1e-3)
+      << "tick " << tick << " right slew";
+    max_delta = std::max(max_delta, std::max(delta_left, delta_right));
+    state = model.forward(state, Eigen::Vector2d(out.T_left, out.T_right));
+    ASSERT_TRUE(state.allFinite()) << "tick " << tick;
+    prev_t_left = out.T_left;
+    prev_t_right = out.T_right;
+  }
+  EXPECT_GT(max_delta, 1.0);
+}
+
+TEST(NmpcCoreTest, EsoDisabledGpEnabledUsesFullBetaGpOne)
+{
+  const auto ref = make_straight_reference(1.0);
+  const auto cache = ReferenceCache::build(ref, 1.0, 0.6);
+  NmpcConfig cfg;
+  cfg.cruise_speed = 1.0;
+  cfg.eso_enabled = false;
+  cfg.gp_enabled = true;
+  cfg.ppo_enabled = true;
+  NmpcCore core(cfg);
+  USVDynamicModel model(kNmpcCtrlDt, 2, cfg.hydro);
+
+  Vector6d state;
+  state << 0.0, 0.0, 0.0, 1.0, 0.0, 0.0;
+  for (int tick = 0; tick < 24; ++tick) {
+    const auto out = core.step(state, ref, cache, 1.0, kNmpcCtrlDt);
+    ASSERT_TRUE(out.valid) << "tick " << tick << ": " << out.error;
+    EXPECT_DOUBLE_EQ(out.beta_gp, 1.0) << "tick " << tick;
+    state = model.forward(state, Eigen::Vector2d(out.T_left, out.T_right));
+    ASSERT_TRUE(state.allFinite()) << "tick " << tick;
+  }
+}
+
+TEST(NmpcCoreTest, ClosedLoop20HzSmokePAndL)
+{
+  const auto ref = make_curved_reference(1.2);
+  const auto cache = ReferenceCache::build(ref, 1.2, 0.6);
+
+  for (const bool ppo_enabled : {false, true}) {
+    SCOPED_TRACE(ppo_enabled ? "ppo_enabled=true (L)" : "ppo_enabled=false (P)");
+    NmpcConfig cfg;
+    cfg.ppo_enabled = ppo_enabled;
+    cfg.cruise_speed = 1.2;
+    NmpcCore core(cfg);
+    USVDynamicModel model(kNmpcCtrlDt, 2, cfg.hydro);
+
+    Vector6d state;
+    state << 0.0, 0.0, 0.0, 1.2, 0.0, 0.0;
+    double prev_t_left = 0.0;
+    double prev_t_right = 0.0;
+    double prev_x = state(0);
+    double prev_y = state(1);
+    double distance = 0.0;
+    double max_cte = 0.0;
+
+    for (int tick = 0; tick < 100; ++tick) {
+      const auto out = core.step(state, ref, cache, 1.2, kNmpcCtrlDt);
+      ASSERT_TRUE(out.valid) << "tick " << tick << ": " << out.error;
+      ASSERT_TRUE(std::isfinite(out.T_left)) << "tick " << tick;
+      ASSERT_TRUE(std::isfinite(out.T_right)) << "tick " << tick;
+      EXPECT_GE(out.T_left, cfg.T_min - 1e-9) << "tick " << tick;
+      EXPECT_LE(out.T_left, cfg.T_max + 1e-9) << "tick " << tick;
+      EXPECT_GE(out.T_right, cfg.T_min - 1e-9) << "tick " << tick;
+      EXPECT_LE(out.T_right, cfg.T_max + 1e-9) << "tick " << tick;
+      EXPECT_LE(
+        std::abs(out.T_left - prev_t_left), cfg.dT_max * kNmpcCtrlDt + 1e-2)
+        << "tick " << tick << " left slew";
+      EXPECT_LE(
+        std::abs(out.T_right - prev_t_right), cfg.dT_max * kNmpcCtrlDt + 1e-2)
+        << "tick " << tick << " right slew";
+      EXPECT_GE(out.beta_gp, 0.0) << "tick " << tick;
+      EXPECT_LE(out.beta_gp, 1.0) << "tick " << tick;
+      EXPECT_TRUE(out.gp_hash_matched) << "tick " << tick;
+      EXPECT_TRUE(core.gp_hash_matched()) << "tick " << tick;
+
+      state = model.forward(state, Eigen::Vector2d(out.T_left, out.T_right));
+      ASSERT_TRUE(state.allFinite()) << "tick " << tick;
+      distance += std::hypot(state(0) - prev_x, state(1) - prev_y);
+      prev_x = state(0);
+      prev_y = state(1);
+      prev_t_left = out.T_left;
+      prev_t_right = out.T_right;
+      const double cte = std::abs(
+        std::hypot(state(0), state(1) - 15.0) - 15.0);
+      max_cte = std::max(max_cte, cte);
+    }
+
+    EXPECT_GT(distance, 5.0);
+    EXPECT_LT(max_cte, 1.5);
+    const double final_cte = std::abs(
+      std::hypot(state(0), state(1) - 15.0) - 15.0);
+    EXPECT_LT(final_cte, 0.5);
   }
 }
 
