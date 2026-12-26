@@ -490,6 +490,53 @@ def test_build_fcu_bridge_params_matches_merged_nav2(share, vehicle):
     assert bridge['require_battery'] is True
 
 
+def test_build_fcu_bridge_params_projects_optional_fallback_thrust_caps(share, vehicle):
+    merged_nav2, _ = param_builder.build_nav2_params(
+        share,
+        vehicle,
+        str(share / 'config/nav2/profiles/real_safe.yaml'),
+        sim_time=False,
+        collision_monitor=True,
+        enable_shore_map=False,
+        enable_dynamic_tracker=False,
+        mppi_motion_model='lag_diffdrive',
+        mppi_backend='auto',
+    )
+
+    vehicle_with_caps = deepcopy(vehicle)
+    vehicle_with_caps['hold_reverse']['max_reverse_thrust_n'] = 5.5
+    vehicle_with_caps['hold_reverse']['spin_max_thrust_n'] = 7.5
+    bridge = param_builder.build_fcu_bridge_params(
+        vehicle_with_caps,
+        merged_nav2,
+        output_mode='mavros_rc_thrust',
+        thrust_input_mode='mppi_thrust',
+    )
+    assert bridge['hold_reverse_max_thrust_n'] == 5.5
+    assert bridge['spin_max_thrust_n'] == 7.5
+
+    guided = param_builder.build_fcu_bridge_params(
+        vehicle_with_caps,
+        merged_nav2,
+        output_mode='mavros_guided_vel',
+        thrust_input_mode='inverse_dynamics',
+    )
+    assert 'hold_reverse_max_thrust_n' not in guided
+    assert 'spin_max_thrust_n' not in guided
+
+    vehicle_without_caps = deepcopy(vehicle)
+    vehicle_without_caps['hold_reverse'].pop('max_reverse_thrust_n', None)
+    vehicle_without_caps['hold_reverse'].pop('spin_max_thrust_n', None)
+    bridge_without_caps = param_builder.build_fcu_bridge_params(
+        vehicle_without_caps,
+        merged_nav2,
+        output_mode='mavros_rc_thrust',
+        thrust_input_mode='mppi_thrust',
+    )
+    assert 'hold_reverse_max_thrust_n' not in bridge_without_caps
+    assert 'spin_max_thrust_n' not in bridge_without_caps
+
+
 def test_build_mission_adapter_params_matches_merged_nav2(
     share, vehicle, mission_defaults,
 ):

@@ -341,6 +341,10 @@ def build_fcu_bridge_params(
             'd_thruster': vehicle['vehicle']['d_thruster'],
             'thrust_input_mode': thrust_input_mode,
         })
+        if hold_reverse and 'max_reverse_thrust_n' in hold_reverse:
+            bridge['hold_reverse_max_thrust_n'] = hold_reverse['max_reverse_thrust_n']
+        if hold_reverse and 'spin_max_thrust_n' in hold_reverse:
+            bridge['spin_max_thrust_n'] = hold_reverse['spin_max_thrust_n']
 
     if require_battery_arg:
         bridge['require_battery'] = require_battery_arg == 'true'

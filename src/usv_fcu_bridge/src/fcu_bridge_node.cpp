@@ -146,6 +146,23 @@ public:
       "propulsion_fault_triggers_failsafe", config.propulsion_fault_triggers_failsafe);
     monitor_ = std::make_unique<SafetyMonitor>(config, mode, modes);
 
+    direct_fallback_delay_s_ = declare_parameter("direct_fallback_delay_s", 0.25);
+    if (!std::isfinite(direct_fallback_delay_s_) || direct_fallback_delay_s_ <= 0.0 ||
+      direct_fallback_delay_s_ >= config.cmd_timeout_s)
+    {
+      throw std::invalid_argument("direct_fallback_delay_s must be in (0, cmd_timeout_s)");
+    }
+    hold_reverse_max_thrust_n_ = declare_parameter("hold_reverse_max_thrust_n", 6.0);
+    if (!std::isfinite(hold_reverse_max_thrust_n_) || hold_reverse_max_thrust_n_ < 0.0) {
+      throw std::invalid_argument("hold_reverse_max_thrust_n must be finite and nonnegative");
+    }
+    spin_max_thrust_n_ = declare_parameter("spin_max_thrust_n", 8.0);
+    if (!std::isfinite(spin_max_thrust_n_) || spin_max_thrust_n_ < 0.0) {
+      throw std::invalid_argument("spin_max_thrust_n must be finite and nonnegative");
+    }
+    direct_allow_unpermitted_reverse_ = declare_parameter(
+      "direct_allow_unpermitted_reverse", false);
+
     PropulsionMonitorConfig pcfg;
     pcfg.enabled = declare_parameter("propulsion_monitor_enabled", !vrx_);
     pcfg.esc_left_index = declare_parameter("propulsion_esc_left_index", pcfg.esc_left_index);
@@ -279,12 +296,17 @@ public:
       rc_config.max_reverse = declare_parameter("T_max_reverse", rc_config.max_reverse);
       rc_config.max_rate = declare_parameter("dT_max", rc_config.max_rate);
     }
-    if (vrx_ || (mode == "mavros_rc_thrust" && !direct_thrust_)) {
+    if (vrx_ || mode == "mavros_rc_thrust") {
+      const double fallback_max_rev = direct_thrust_ ?
+        std::min(
+          rc_config.max_reverse,
+          std::max({hold_reverse_max_thrust_n_, spin_max_thrust_n_, 1e-3})) :
+        rc_config.max_reverse;
       const ThrustConfig inverse{
         declare_parameter("d_thruster", missing),
         declare_parameter("Xu", missing), declare_parameter("Xuu", missing),
         declare_parameter("Nr", missing), declare_parameter("Nrr", missing),
-        rc_config.max_forward, rc_config.max_reverse, rc_config.max_rate,
+        rc_config.max_forward, fallback_max_rev, rc_config.max_rate,
         declare_parameter("kp_u", 12.0), declare_parameter("kp_r", 9.0),
         config.cmd_timeout_s, config.odom_timeout_s};
       inverse_ = std::make_unique<VrxThrust>(inverse);
@@ -316,9 +338,9 @@ public:
     if (direct_thrust_) {
       thrust_sub_ = create_subscription<geometry_msgs::msg::Vector3Stamped>(
         "/usv/mppi_thrust", 1, [this](const geometry_msgs::msg::Vector3Stamped & msg) {
-          cmd_time_ = {stampNs(msg.header.stamp), Steady::now()};
-          inputs_.command_valid = msg.header.frame_id == "base_link" && cmd_time_.source_ns > 0 &&
-            finite(msg.vector);
+          direct_thrust_time_ = {stampNs(msg.header.stamp), Steady::now()};
+          direct_thrust_valid_ = msg.header.frame_id == "base_link" &&
+            direct_thrust_time_.source_ns > 0 && finite(msg.vector);
           thrust_demand_ = {msg.vector.x, msg.vector.y};
         });
       smooth_cmd_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
@@ -461,6 +483,18 @@ private:
         vel_gate_, msg.header.frame_id == "base_link", vel_gate_time_.source_ns > 0,
         finite(msg.twist.linear) && finite(msg.twist.angular),
         msg.twist.linear.x, msg.twist.angular.z, vel_gate_time_.source_ns);
+      velocity_demand_ = {msg.twist.linear.x, msg.twist.angular.z};
+      if (thrust_controller_) {
+        if (vel_gate_.valid) {
+          auto command = msg;
+          velocity_demand_ = velocity_->output({SafetyState::Active}, velocity_demand_);
+          command.twist.linear.x = velocity_demand_.u;
+          command.twist.angular.z = velocity_demand_.r;
+          thrust_controller_->setCommand(command, now().nanoseconds());
+        } else {
+          thrust_controller_->setCommand(msg, now().nanoseconds());
+        }
+      }
       return;
     }
     cmd_time_ = {stampNs(msg.header.stamp), Steady::now()};
@@ -529,10 +563,57 @@ private:
   {
     const auto time = now().nanoseconds();
     const auto steady = Steady::now();
+    double direct_age = missing;
+    double vel_age = missing;
+    bool source_changed = false;
     inputs_.mode = fcu_mode_;
     inputs_.state_age_s = sampleAge(state_time_, time, steady, use_sim_time_);
     inputs_.odom_age_s = sampleAge(odom_time_, time, steady, use_sim_time_);
-    inputs_.cmd_age_s = sampleAge(cmd_time_, time, steady, use_sim_time_);
+    if (direct_thrust_) {
+      direct_age = sampleAge(direct_thrust_time_, time, steady, use_sim_time_);
+      vel_age = sampleAge(vel_gate_time_, time, steady, use_sim_time_);
+      const auto previous_source = active_thrust_source_;
+      active_thrust_source_ = selectDirectThrustSource(
+        direct_thrust_valid_, direct_age, direct_fallback_delay_s_, vel_gate_, vel_age,
+        cmd_timeout_s_);
+      source_changed = active_thrust_source_ != previous_source;
+      switch (active_thrust_source_) {
+        case DirectThrustSource::DirectActive:
+          inputs_.cmd_age_s = direct_age;
+          inputs_.command_valid = direct_thrust_valid_;
+          break;
+        case DirectThrustSource::InverseFallback:
+          inputs_.cmd_age_s = vel_age;
+          inputs_.command_valid = vel_gate_.valid;
+          break;
+        case DirectThrustSource::Stopped:
+          if (vel_gate_.valid && std::isfinite(vel_age) && vel_age >= 0.0 &&
+            vel_age < cmd_timeout_s_)
+          {
+            inputs_.cmd_age_s = vel_age;
+            inputs_.command_valid = true;
+          } else if (!vel_gate_.valid && vel_gate_time_.source_ns > 0) {
+            inputs_.cmd_age_s = vel_age;
+            inputs_.command_valid = false;
+          } else {
+            const bool direct_age_finite = std::isfinite(direct_age);
+            const bool vel_age_finite = std::isfinite(vel_age);
+            if (direct_age_finite && vel_age_finite) {
+              inputs_.cmd_age_s = std::min(direct_age, vel_age);
+            } else if (direct_age_finite) {
+              inputs_.cmd_age_s = direct_age;
+            } else if (vel_age_finite) {
+              inputs_.cmd_age_s = vel_age;
+            } else {
+              inputs_.cmd_age_s = missing;
+            }
+            inputs_.command_valid = true;
+          }
+          break;
+      }
+    } else {
+      inputs_.cmd_age_s = sampleAge(cmd_time_, time, steady, use_sim_time_);
+    }
     inputs_.battery_age_s = sampleAge(battery_time_, time, steady, use_sim_time_);
     inputs_.hold_age_s = sampleAge(hold_time_, time, steady, use_sim_time_);
 
@@ -625,13 +706,13 @@ private:
       h_in.pitch_rad = latest_pitch_rad_;
       h_in.pitch_rate_radps = latest_pitch_rate_radps_;
       if (direct_thrust_) {
-        const double vel_gate_age = sampleAge(vel_gate_time_, time, steady, use_sim_time_);
-        const bool vel_gate_valid_fresh = vel_gate_.valid && std::isfinite(vel_gate_age) &&
-          vel_gate_age >= 0.0 && vel_gate_age < cmd_timeout_s_;
+        const bool vel_gate_valid_fresh = vel_gate_.valid && std::isfinite(vel_age) &&
+          vel_age >= 0.0 && vel_age < cmd_timeout_s_;
         h_in.cmd_u_mps = vel_gate_valid_fresh ? vel_gate_.linear_x : 0.0;
-        h_in.direct_reverse_thrust_active = inputs_.command_valid &&
-          std::isfinite(inputs_.cmd_age_s) && inputs_.cmd_age_s >= 0.0 &&
-          inputs_.cmd_age_s < cmd_timeout_s_ &&
+        h_in.direct_reverse_thrust_active =
+          (active_thrust_source_ == DirectThrustSource::DirectActive) &&
+          direct_thrust_valid_ && std::isfinite(direct_age) && direct_age >= 0.0 &&
+          direct_age < cmd_timeout_s_ &&
           (thrust_demand_.left < -1e-3 || thrust_demand_.right < -1e-3);
       } else {
         h_in.cmd_u_mps = (std::isfinite(inputs_.cmd_age_s) && inputs_.cmd_age_s >= 0.0 &&
@@ -652,13 +733,25 @@ private:
         velocity_->setMinSpeed(next_rev.effective_min_u);
         if (velocity_demand_.u < velocity_->minSpeed()) {
           velocity_demand_.u = velocity_->minSpeed();
-          if (thrust_controller_ && cmd_time_.source_ns > 0) {
-            geometry_msgs::msg::TwistStamped clamped;
-            clamped.header.stamp = now();
-            clamped.header.frame_id = "base_link";
-            clamped.twist.linear.x = velocity_demand_.u;
-            clamped.twist.angular.z = velocity_demand_.r;
-            thrust_controller_->setCommand(clamped, time);
+          if (thrust_controller_) {
+            if (direct_thrust_) {
+              if (vel_gate_.valid && vel_gate_time_.source_ns > 0) {
+                geometry_msgs::msg::TwistStamped clamped;
+                clamped.header.stamp = rclcpp::Time(
+                  vel_gate_time_.source_ns, get_clock()->get_clock_type());
+                clamped.header.frame_id = "base_link";
+                clamped.twist.linear.x = velocity_demand_.u;
+                clamped.twist.angular.z = velocity_demand_.r;
+                thrust_controller_->setCommand(clamped, time);
+              }
+            } else if (cmd_time_.source_ns > 0) {
+              geometry_msgs::msg::TwistStamped clamped;
+              clamped.header.stamp = now();
+              clamped.header.frame_id = "base_link";
+              clamped.twist.linear.x = velocity_demand_.u;
+              clamped.twist.angular.z = velocity_demand_.r;
+              thrust_controller_->setCommand(clamped, time);
+            }
           }
         }
       } else {
@@ -692,7 +785,7 @@ private:
     previous_tick_ = time;
     const auto next = monitor_->evaluate(inputs_);
     const bool changed = next.state != report_.state || next.reasons != report_.reasons ||
-      reverse_status_changed;
+      reverse_status_changed || source_changed;
     report_ = next;
     publishOutput(report_, vrx_ ? elapsed : std::min(elapsed, cycle_seconds_));
     if (changed) {
@@ -712,30 +805,60 @@ private:
     }
 
     Thrust thrust{};
-    if (thrust_controller_) {
-      if (report.active() && (vrx_ || velocity_demand_.u != 0.0 || velocity_demand_.r != 0.0)) {
-        thrust = thrust_controller_->update(previous_tick_, dt);
-      } else {
-        inverse_->reset();
-      }
-    } else {
-      thrust = thrust_demand_;
-    }
     bool immediate_stop = false;
     if (direct_thrust_) {
       const auto now_ns = now().nanoseconds();
       const auto now_steady = Steady::now();
-      const double vel_gate_age = sampleAge(vel_gate_time_, now_ns, now_steady, use_sim_time_);
+      const double vel_gate_age = sampleAge(
+        vel_gate_time_, now_ns, now_steady, use_sim_time_);
       const bool vel_gate_fresh = velocityGateFresh(vel_gate_, vel_gate_age, cmd_timeout_s_);
-      const bool stamps_ok = stampsAligned(cmd_time_.source_ns, vel_gate_time_.source_ns, 0.20);
-      const bool direct_gate_ok = vel_gate_fresh && stamps_ok;
       const double smooth_age = sampleAge(
         smooth_vel_gate_time_, now_ns, now_steady, use_sim_time_);
-      const double slowdown_scale = computeSlowdownScale(
-        vel_gate_, smooth_vel_gate_, smooth_age, cmd_timeout_s_);
-      thrust = gateDirectThrust(
-        thrust, report.active(), direct_gate_ok, hold_reverse_report_, inputs_.u, slowdown_scale);
-      immediate_stop = !direct_gate_ok || slowdown_scale <= 0.0;
+      switch (active_thrust_source_) {
+        case DirectThrustSource::DirectActive: {
+          inverse_->reset();
+          const bool stamps_ok = stampsAligned(
+            direct_thrust_time_.source_ns, vel_gate_time_.source_ns, 0.20);
+          const bool direct_gate_ok = vel_gate_fresh && stamps_ok;
+          const double slowdown_scale = computeSlowdownScale(
+            vel_gate_, smooth_vel_gate_, smooth_age, cmd_timeout_s_);
+          thrust = gateDirectThrust(
+            thrust_demand_, report.active(), direct_gate_ok, hold_reverse_report_,
+            inputs_.u, slowdown_scale, direct_allow_unpermitted_reverse_);
+          immediate_stop = !direct_gate_ok || slowdown_scale <= 0.0;
+          break;
+        }
+        case DirectThrustSource::InverseFallback:
+          if (report.active() && vel_gate_fresh) {
+            thrust = thrust_controller_->update(previous_tick_, dt);
+            thrust = capFallbackThrust(
+              thrust, velocity_demand_.u, velocity_demand_.r, hold_reverse_report_,
+              hold_reverse_max_thrust_n_, spin_max_thrust_n_);
+            if (hold_reverse_report_.attitude_tripped || hold_reverse_report_.rpm_tripped) {
+              inverse_->reset();
+            }
+          } else {
+            inverse_->reset();
+            thrust = {};
+            immediate_stop = true;
+          }
+          break;
+        case DirectThrustSource::Stopped:
+          inverse_->reset();
+          thrust = {};
+          immediate_stop = true;
+          break;
+      }
+    } else {
+      if (thrust_controller_) {
+        if (report.active() && (vrx_ || velocity_demand_.u != 0.0 || velocity_demand_.r != 0.0)) {
+          thrust = thrust_controller_->update(previous_tick_, dt);
+        } else {
+          inverse_->reset();
+        }
+      } else {
+        thrust = thrust_demand_;
+      }
     }
 
     if (rc_pub_) {
@@ -773,6 +896,9 @@ private:
     auto mode = fcu_mode_;
     mode.erase(std::remove_if(mode.begin(), mode.end(), [](unsigned char c) {return c < 32;}), mode.end());
     json << "],\"fcu_mode\":" << std::quoted(mode) << ",\"armed\":" << std::boolalpha << inputs_.armed;
+    json << ",\"thrust_source\":" << std::quoted(
+      direct_thrust_ ? toString(active_thrust_source_) :
+      (guided_pub_ ? "guided_vel" : "inverse_dynamics"));
     jsonNumber(json, "distance_from_home_m", report_.distance_from_home_m);
     jsonNumber(json, "battery_v", inputs_.battery_v);
     jsonNumber(json, "odom_age_s", inputs_.odom_age_s);
@@ -812,10 +938,15 @@ private:
 
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
-  bool vrx_{}, direct_thrust_{}, use_sim_time_{};
+  bool vrx_{}, direct_thrust_{}, direct_allow_unpermitted_reverse_{}, use_sim_time_{};
   VelocityGateState vel_gate_;
   VelocityGateState smooth_vel_gate_;
   double cmd_timeout_s_{0.5};
+  double direct_fallback_delay_s_{0.25};
+  double hold_reverse_max_thrust_n_{6.0};
+  double spin_max_thrust_n_{8.0};
+  DirectThrustSource active_thrust_source_{DirectThrustSource::Stopped};
+  bool direct_thrust_valid_{true};
   double cycle_seconds_{};
   double default_vx_min_{0.0}, default_vx_max_{0.8}, max_override_vx_{0.8};
   int64_t previous_tick_{};
@@ -839,6 +970,7 @@ private:
   double latest_roll_rad_{missing}, latest_pitch_rad_{missing}, latest_pitch_rate_radps_{0.0};
   double latest_yaw_rate_{0.0};
   SampleTime state_time_, odom_time_, cmd_time_, battery_time_, hold_time_, reverse_permit_time_;
+  SampleTime direct_thrust_time_;
   SampleTime vel_gate_time_;
   SampleTime smooth_vel_gate_time_;
   std::string fcu_mode_, odom_frame_, fence_frame_;

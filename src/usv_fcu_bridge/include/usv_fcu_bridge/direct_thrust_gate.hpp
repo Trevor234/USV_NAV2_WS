@@ -9,6 +9,23 @@
 
 namespace usv_fcu_bridge
 {
+enum class DirectThrustSource
+{
+  DirectActive,
+  InverseFallback,
+  Stopped,
+};
+
+inline const char * toString(DirectThrustSource source)
+{
+  switch (source) {
+    case DirectThrustSource::DirectActive: return "direct_active";
+    case DirectThrustSource::InverseFallback: return "inverse_fallback";
+    case DirectThrustSource::Stopped: return "stopped";
+  }
+  return "stopped";
+}
+
 struct VelocityGateState
 {
   bool valid{false};
@@ -34,6 +51,19 @@ inline bool velocityGateFresh(
 {
   return state.valid && state.moving && std::isfinite(age_s) && age_s >= 0.0 &&
          age_s < timeout_s;
+}
+
+inline DirectThrustSource selectDirectThrustSource(
+  bool direct_valid, double direct_age_s, double fallback_delay_s,
+  const VelocityGateState & vel_gate, double vel_age_s, double cmd_timeout_s)
+{
+  if ((std::isfinite(direct_age_s) && direct_age_s < fallback_delay_s) || !direct_valid) {
+    return DirectThrustSource::DirectActive;
+  }
+  if (velocityGateFresh(vel_gate, vel_age_s, cmd_timeout_s)) {
+    return DirectThrustSource::InverseFallback;
+  }
+  return DirectThrustSource::Stopped;
 }
 
 inline bool stampsAligned(int64_t a_ns, int64_t b_ns, double max_skew_s = 0.20)
@@ -74,10 +104,39 @@ inline double computeSlowdownScale(
   return std::clamp(after / before, 0.0, 1.0);
 }
 
+inline Thrust capFallbackThrust(
+  const Thrust & raw, double u_cmd, double r_cmd,
+  const HoldReverseReport & reverse_report,
+  double hold_reverse_max_thrust_n, double spin_max_thrust_n)
+{
+  if (!std::isfinite(raw.left) || !std::isfinite(raw.right)) {
+    return {};
+  }
+  const double rev_cap = std::isfinite(hold_reverse_max_thrust_n) ?
+    std::max(0.0, hold_reverse_max_thrust_n) : 0.0;
+  const double spin_cap = std::isfinite(spin_max_thrust_n) ?
+    std::max(0.0, spin_max_thrust_n) : 0.0;
+  if (reverse_report.attitude_tripped || reverse_report.rpm_tripped) {
+    return {std::max(0.0, raw.left), std::max(0.0, raw.right)};
+  }
+  if (u_cmd < -1e-4) {
+    if (!reverse_report.permitted) {
+      return {std::max(0.0, raw.left), std::max(0.0, raw.right)};
+    }
+    return {std::max(-rev_cap, raw.left), std::max(-rev_cap, raw.right)};
+  }
+  if (std::abs(u_cmd) <= 1e-4 && std::abs(r_cmd) > 1e-5) {
+    return {
+      std::clamp(raw.left, -spin_cap, spin_cap),
+      std::clamp(raw.right, -spin_cap, spin_cap)};
+  }
+  return {std::max(0.0, raw.left), std::max(0.0, raw.right)};
+}
+
 inline Thrust gateDirectThrust(
   const Thrust & requested, bool report_active, bool vel_gate_fresh,
   const HoldReverseReport & reverse_report, double u_mps,
-  double slowdown_scale = 1.0)
+  double slowdown_scale = 1.0, bool allow_unpermitted_reverse = false)
 {
   if (!report_active || !vel_gate_fresh) {
     return {};
@@ -92,13 +151,20 @@ inline Thrust gateDirectThrust(
     out.right = std::max(0.0, out.right);
     return out;
   }
-  if (!reverse_report.permitted && (out.left + out.right) < 0.0 && u_mps <= 0.10) {
-    if (out.left < 0.0 && out.right < 0.0) {
-      out = {};
-    } else if (out.left < 0.0) {
-      out.left = -out.right;
-    } else if (out.right < 0.0) {
-      out.right = -out.left;
+  if (!reverse_report.permitted) {
+    if (!allow_unpermitted_reverse) {
+      out.left = std::max(0.0, out.left);
+      out.right = std::max(0.0, out.right);
+      return out;
+    }
+    if ((out.left + out.right) < 0.0 && u_mps <= 0.10) {
+      if (out.left < 0.0 && out.right < 0.0) {
+        out = {};
+      } else if (out.left < 0.0) {
+        out.left = -out.right;
+      } else if (out.right < 0.0) {
+        out.right = -out.left;
+      }
     }
   }
   return out;
