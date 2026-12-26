@@ -189,6 +189,15 @@ def build_nav2_params(
             'half_beam': hull['beam'] / 2,
             'cruise_speed': min(kinematics['u_max'], cruise['u_max']),
             'max_override_speed': min(kinematics['u_max'], safety['max_speed_mps']),
+            'wz_max': min(
+                kinematics['r_max'],
+                params['velocity_smoother']['ros__parameters']['max_velocity'][2],
+            ),
+            'accel_max': min(
+                kinematics['du_max'],
+                params['velocity_smoother']['ros__parameters']['max_accel'][0],
+            ),
+            'curvature_decel_mps2': cruise['decel_max'],
         })
         nmpc.update({
             key: value
@@ -204,6 +213,11 @@ def build_nav2_params(
         for key in (
             'eso_enabled', 'gp_enabled', 'ppo_enabled',
             'approach_distance', 'min_approach_speed',
+            'approach_stop_distance', 'wz_max', 'accel_max',
+            'curvature_speed_limit_enabled', 'lat_accel_max',
+            'curvature_wz_margin', 'min_curvature_speed',
+            'curvature_decel_mps2', 'inflation_slowdown_cost',
+            'min_inflation_speed_scale',
             'transform_tolerance', 'enable_costmap_collision_check',
             'cruise_speed', 'max_override_speed',
             'cruise_max_reverse_thrust',

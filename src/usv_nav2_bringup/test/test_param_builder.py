@@ -260,9 +260,21 @@ def test_build_nav2_params_projects_nmpc_controller_from_vehicle(share, vehicle)
     assert 'nmpc_controller' in base_params['controller_plugins']
     assert set(base_params['nmpc_controller']) == {
         'plugin', 'eso_enabled', 'gp_enabled', 'ppo_enabled', 'approach_distance',
-        'min_approach_speed', 'transform_tolerance', 'enable_costmap_collision_check',
-        'cruise_max_reverse_thrust',
+        'min_approach_speed', 'approach_stop_distance',
+        'curvature_speed_limit_enabled', 'lat_accel_max', 'curvature_wz_margin',
+        'min_curvature_speed', 'curvature_decel_mps2', 'inflation_slowdown_cost',
+        'min_inflation_speed_scale', 'transform_tolerance',
+        'enable_costmap_collision_check', 'cruise_max_reverse_thrust',
     }
+    base_nmpc = base_params['nmpc_controller']
+    assert base_nmpc['approach_stop_distance'] == 0.50
+    assert base_nmpc['curvature_speed_limit_enabled'] is True
+    assert base_nmpc['lat_accel_max'] == 0.38
+    assert base_nmpc['curvature_wz_margin'] == 0.80
+    assert base_nmpc['min_curvature_speed'] == 0.35
+    assert base_nmpc['curvature_decel_mps2'] == 0.25
+    assert base_nmpc['inflation_slowdown_cost'] == 128
+    assert base_nmpc['min_inflation_speed_scale'] == 0.45
 
     merged_nav2, _ = param_builder.build_nav2_params(
         share,
@@ -280,6 +292,7 @@ def test_build_nav2_params_projects_nmpc_controller_from_vehicle(share, vehicle)
     kinematics = vehicle['kinematic_limits']
     cruise = vehicle['cruise_safe_limits']
     safety = vehicle['safety']
+    smoother = merged_nav2['velocity_smoother']['ros__parameters']
     expected_hydro = {
         'mass': hull['mass'],
         'Iz': hull['Iz'],
@@ -301,6 +314,9 @@ def test_build_nav2_params_projects_nmpc_controller_from_vehicle(share, vehicle)
     assert nmpc['half_beam'] == hull['beam'] / 2
     assert nmpc['cruise_speed'] == min(kinematics['u_max'], cruise['u_max'])
     assert nmpc['max_override_speed'] == min(kinematics['u_max'], safety['max_speed_mps'])
+    assert nmpc['wz_max'] == min(kinematics['r_max'], smoother['max_velocity'][2])
+    assert nmpc['accel_max'] == min(kinematics['du_max'], smoother['max_accel'][0])
+    assert nmpc['curvature_decel_mps2'] == cruise['decel_max']
     for key in ('T_max_forward', 'T_max_reverse', 'dT_max'):
         assert nmpc[key] == vehicle['thruster'][key]
     assert nmpc['plugin'] == 'usv_nmpc_controller::NmpcController'
@@ -324,6 +340,16 @@ def test_build_nav2_params_preserves_nmpc_overlay_overrides(share, vehicle, tmp_
                     'eso_enabled': False,
                     'cruise_speed': 0.55,
                     'cruise_max_reverse_thrust': 3.0,
+                    'approach_stop_distance': 0.41,
+                    'wz_max': 0.37,
+                    'accel_max': 0.29,
+                    'curvature_speed_limit_enabled': False,
+                    'lat_accel_max': 0.26,
+                    'curvature_wz_margin': 0.65,
+                    'min_curvature_speed': 0.31,
+                    'curvature_decel_mps2': 0.19,
+                    'inflation_slowdown_cost': 173,
+                    'min_inflation_speed_scale': 0.55,
                 },
             },
         },
@@ -345,6 +371,16 @@ def test_build_nav2_params_preserves_nmpc_overlay_overrides(share, vehicle, tmp_
     assert nmpc['eso_enabled'] is False
     assert nmpc['cruise_speed'] == 0.55
     assert nmpc['cruise_max_reverse_thrust'] == 3.0
+    assert nmpc['approach_stop_distance'] == 0.41
+    assert nmpc['wz_max'] == 0.37
+    assert nmpc['accel_max'] == 0.29
+    assert nmpc['curvature_speed_limit_enabled'] is False
+    assert nmpc['lat_accel_max'] == 0.26
+    assert nmpc['curvature_wz_margin'] == 0.65
+    assert nmpc['min_curvature_speed'] == 0.31
+    assert nmpc['curvature_decel_mps2'] == 0.19
+    assert nmpc['inflation_slowdown_cost'] == 173
+    assert nmpc['min_inflation_speed_scale'] == 0.55
     assert nmpc['Nv_dot'] == -0.363545
     assert nmpc['T_max_forward'] == vehicle['thruster']['T_max_forward']
     assert nmpc['T_max_reverse'] == vehicle['thruster']['T_max_reverse']
@@ -384,6 +420,9 @@ def test_build_nav2_params_nmpc_overlay_cannot_override_vehicle_hydro_mc1(
                     'half_beam': 0.99,
                     'ppo_enabled': False,
                     'cruise_speed': 0.55,
+                    'approach_stop_distance': 0.42,
+                    'curvature_speed_limit_enabled': False,
+                    'inflation_slowdown_cost': 190,
                 },
             },
         },
@@ -429,6 +468,9 @@ def test_build_nav2_params_nmpc_overlay_cannot_override_vehicle_hydro_mc1(
     assert nmpc['half_beam'] == hull['beam'] / 2
     assert nmpc['ppo_enabled'] is False
     assert nmpc['cruise_speed'] == 0.55
+    assert nmpc['approach_stop_distance'] == 0.42
+    assert nmpc['curvature_speed_limit_enabled'] is False
+    assert nmpc['inflation_slowdown_cost'] == 190
 
 
 def test_build_nav2_params_large_lake_inherits_lake_trials(share, vehicle):

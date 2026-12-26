@@ -49,6 +49,10 @@ struct ReferenceOptions
   int search_start_index = -1;
   int search_window_back = kReplayHorizonWindowBack;
   int search_window_ahead = kReplayHorizonWindowAhead;
+  bool use_exact_projection = false;
+  int projected_index = 0;
+  double projected_fraction = 0.0;
+  double speed_scale = 1.0;
 };
 
 struct ReferenceInput

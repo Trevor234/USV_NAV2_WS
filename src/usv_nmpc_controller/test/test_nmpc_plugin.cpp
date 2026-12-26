@@ -20,6 +20,7 @@
 #include "lifecycle_msgs/msg/state.hpp"
 #include "nav2_core/controller.hpp"
 #include "nav2_core/controller_exceptions.hpp"
+#include "nav2_core/goal_checker.hpp"
 #include "nav2_costmap_2d/costmap_2d.hpp"
 #include "nav2_costmap_2d/costmap_2d_ros.hpp"
 #include "nav_msgs/msg/path.hpp"
@@ -35,12 +36,55 @@
 
 namespace
 {
+constexpr double kPi = 3.14159265358979323846;
 using ClockMsg = rosgraph_msgs::msg::Clock;
 using ThrustMsg = geometry_msgs::msg::Vector3Stamped;
 using StatusMsg = std_msgs::msg::String;
 using PathMsg = nav_msgs::msg::Path;
 
 std::atomic<int> g_node_counter{0};
+
+class MockGoalChecker final : public nav2_core::GoalChecker
+{
+public:
+  explicit MockGoalChecker(double xy_tolerance)
+  : xy_tolerance_(xy_tolerance)
+  {
+  }
+
+  void initialize(
+    const rclcpp_lifecycle::LifecycleNode::WeakPtr &,
+    const std::string &,
+    const std::shared_ptr<nav2_costmap_2d::Costmap2DROS>) override
+  {
+  }
+
+  void reset() override
+  {
+  }
+
+  bool isGoalReached(
+    const geometry_msgs::msg::Pose &,
+    const geometry_msgs::msg::Pose &,
+    const geometry_msgs::msg::Twist &) override
+  {
+    return false;
+  }
+
+  bool getTolerances(
+    geometry_msgs::msg::Pose & pose_tolerance,
+    geometry_msgs::msg::Twist & velocity_tolerance) override
+  {
+    pose_tolerance = geometry_msgs::msg::Pose{};
+    velocity_tolerance = geometry_msgs::msg::Twist{};
+    pose_tolerance.position.x = xy_tolerance_;
+    pose_tolerance.position.y = xy_tolerance_;
+    return true;
+  }
+
+private:
+  double xy_tolerance_;
+};
 
 class NmpcPluginTest : public ::testing::Test
 {
@@ -269,6 +313,59 @@ protected:
     pose.pose.position.x = x;
     pose.pose.orientation.w = 1.0;
     return pose;
+  }
+
+  geometry_msgs::msg::PoseStamped makeRobotPose(
+    double x, double y, double yaw, std::int64_t stamp_ns) const
+  {
+    geometry_msgs::msg::PoseStamped pose;
+    pose.header.frame_id = "odom";
+    pose.header.stamp = rclcpp::Time(stamp_ns);
+    pose.pose.position.x = x;
+    pose.pose.position.y = y;
+    pose.pose.orientation.z = std::sin(0.5 * yaw);
+    pose.pose.orientation.w = std::cos(0.5 * yaw);
+    return pose;
+  }
+
+  nav_msgs::msg::Path makeTightTurnPath() const
+  {
+    nav_msgs::msg::Path path;
+    path.header.frame_id = "odom";
+    constexpr double kStraightM = 10.0;
+    constexpr double kRadiusM = 3.0;
+    constexpr double kExitM = 8.0;
+    constexpr double kSpacingM = 0.25;
+    const double arc_length = 0.5 * kPi * kRadiusM;
+    const double total_length = kStraightM + arc_length + kExitM;
+    const int count = static_cast<int>(std::ceil(total_length / kSpacingM));
+    for (int i = 0; i <= count; ++i) {
+      const double s = std::min(
+        total_length, static_cast<double>(i) * kSpacingM);
+      double x = 0.0;
+      double y = 0.0;
+      double yaw = 0.0;
+      if (s <= kStraightM) {
+        x = s;
+      } else if (s <= kStraightM + arc_length) {
+        const double phi = (s - kStraightM) / kRadiusM;
+        x = kStraightM + kRadiusM * std::sin(phi);
+        y = kRadiusM * (1.0 - std::cos(phi));
+        yaw = phi;
+      } else {
+        x = kStraightM + kRadiusM;
+        y = kRadiusM + (s - kStraightM - arc_length);
+        yaw = 0.5 * kPi;
+      }
+      geometry_msgs::msg::PoseStamped pose;
+      pose.header.frame_id = path.header.frame_id;
+      pose.pose.position.x = x;
+      pose.pose.position.y = y;
+      pose.pose.orientation.z = std::sin(0.5 * yaw);
+      pose.pose.orientation.w = std::cos(0.5 * yaw);
+      path.poses.push_back(pose);
+    }
+    return path;
   }
 
   bool setMapToOdom(double x, std::int64_t stamp_ns)
@@ -621,6 +718,109 @@ TEST_F(NmpcPluginTest, TransformJumpResetsPathProgress)
   ASSERT_TRUE(has_status_);
   const auto status = nlohmann::json::parse(latest_status_);
   EXPECT_EQ(status.at("solve_count").get<std::uint64_t>(), 4u);
+
+  deactivateAndCleanupController();
+}
+
+TEST_F(NmpcPluginTest, CurvatureSpeedProfileDeceleratesBeforeTightTurn)
+{
+  (void)node_->declare_parameter<double>("FollowPath.lat_accel_max", 0.12);
+  ASSERT_TRUE(configureAndActivate());
+  ASSERT_TRUE(setClockNs(1000000000LL));
+  const auto path = makeTightTurnPath();
+  controller_->setPlan(path);
+
+  constexpr double kArcStartX = 10.0;
+  constexpr double kArcRadius = 3.0;
+  constexpr double kArcSample = 0.25;
+  const double entry_phi = kArcSample / kArcRadius;
+  const auto pose = makeRobotPose(
+    kArcStartX + kArcRadius * std::sin(entry_phi),
+    kArcRadius * (1.0 - std::cos(entry_phi)),
+    entry_phi, 1000000000LL);
+  geometry_msgs::msg::Twist velocity;
+  velocity.linear.x = 0.8;
+  thrust_messages_.clear();
+  geometry_msgs::msg::TwistStamped command;
+  ASSERT_NO_THROW(
+    command = controller_->computeVelocityCommands(pose, velocity, nullptr));
+  EXPECT_EQ(command.header.frame_id, "base_link");
+  EXPECT_TRUE(std::isfinite(command.twist.linear.x));
+  EXPECT_LT(command.twist.linear.x, 0.8);
+  ASSERT_TRUE(waitUntil(
+    [this]() {
+      return !thrust_messages_.empty();
+    }, std::chrono::milliseconds(500)));
+  const auto & thrust = thrust_messages_.back();
+  EXPECT_GE(thrust.vector.x, 0.0);
+  EXPECT_GE(thrust.vector.y, 0.0);
+
+  deactivateAndCleanupController();
+}
+
+TEST_F(NmpcPluginTest, InflationZoneTriggersPreventiveSlowdownAndGoalCheckerTaper)
+{
+  ASSERT_TRUE(configureAndActivate());
+  ASSERT_TRUE(setClockNs(1000000000LL));
+  controller_->setPlan(makeStraightPath(10.0));
+  const auto pose = makeRobotPose();
+  const geometry_msgs::msg::Twist velocity;
+  ASSERT_TRUE(paintObstacle(1.0, -0.5, 2.0, 0.5, 200));
+  thrust_messages_.clear();
+  geometry_msgs::msg::TwistStamped command;
+  ASSERT_NO_THROW(
+    command = controller_->computeVelocityCommands(pose, velocity, nullptr));
+  EXPECT_TRUE(std::isfinite(command.twist.linear.x));
+  ASSERT_TRUE(waitForStatusSolveCount(1u, std::chrono::milliseconds(1000)));
+  ASSERT_TRUE(waitUntil(
+    [this]() {
+      return !thrust_messages_.empty();
+    }, std::chrono::milliseconds(500)));
+  EXPECT_GE(thrust_messages_.back().vector.x, 0.0);
+  EXPECT_GE(thrust_messages_.back().vector.y, 0.0);
+  ASSERT_TRUE(has_status_);
+  const auto status = nlohmann::json::parse(latest_status_);
+  EXPECT_EQ(status.at("max_cost").get<unsigned int>(), 200u);
+  const double inflation_scale = status.at("inflation_speed_scale").get<double>();
+  EXPECT_LT(inflation_scale, 1.0);
+  EXPECT_GE(inflation_scale, 0.45);
+
+  ASSERT_TRUE(paintObstacle(1.0, -0.5, 2.0, 0.5, 254));
+  ASSERT_TRUE(setClockNs(1050000000LL));
+  thrust_messages_.clear();
+  bool threw_no_valid_control = false;
+  try {
+    (void)controller_->computeVelocityCommands(pose, velocity, nullptr);
+  } catch (const nav2_core::NoValidControl &) {
+    threw_no_valid_control = true;
+  } catch (const std::exception & error) {
+    ADD_FAILURE() << "Unexpected exception: " << error.what();
+  }
+  EXPECT_TRUE(threw_no_valid_control);
+  ASSERT_TRUE(waitUntil(
+    [this]() {
+      return !thrust_messages_.empty();
+    }, std::chrono::milliseconds(500)));
+  EXPECT_DOUBLE_EQ(thrust_messages_.back().vector.x, 0.0);
+  EXPECT_DOUBLE_EQ(thrust_messages_.back().vector.y, 0.0);
+
+  ASSERT_TRUE(paintObstacle(1.0, -0.5, 2.0, 0.5, 0));
+  ASSERT_TRUE(setClockNs(1100000000LL));
+  thrust_messages_.clear();
+  MockGoalChecker goal_checker(0.7);
+  const auto near_goal_pose = makeRobotPose(9.75, 0.0, 0.0, 1100000000LL);
+  geometry_msgs::msg::TwistStamped goal_command;
+  ASSERT_NO_THROW(
+    goal_command = controller_->computeVelocityCommands(
+      near_goal_pose, velocity, &goal_checker));
+  EXPECT_EQ(goal_command.header.frame_id, "base_link");
+  EXPECT_TRUE(std::isfinite(goal_command.twist.linear.x));
+  ASSERT_TRUE(waitUntil(
+    [this]() {
+      return !thrust_messages_.empty();
+    }, std::chrono::milliseconds(500)));
+  EXPECT_GE(thrust_messages_.back().vector.x, 0.0);
+  EXPECT_GE(thrust_messages_.back().vector.y, 0.0);
 
   deactivateAndCleanupController();
 }

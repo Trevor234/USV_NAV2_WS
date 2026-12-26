@@ -58,6 +58,14 @@ struct Telemetry
   std::uint64_t solve_count{};
   bool collision_blocked{};
   bool pending{};
+  std::uint8_t max_cost{0};
+  double inflation_speed_scale{1.0};
+};
+
+struct CostmapEval
+{
+  bool lethal{false};
+  std::uint8_t max_cost{0};
 };
 
 bool transformsApproxEqual(const tf2::Transform & a, const tf2::Transform & b)
@@ -134,6 +142,17 @@ public:
       c.ppo_enabled = param("ppo_enabled", true);
       approach_distance_ = param("approach_distance", 3.5);
       min_approach_speed_ = param("min_approach_speed", 0.25);
+      wz_max_ = param("wz_max", 0.50);
+      accel_max_ = param("accel_max", 0.45);
+      approach_stop_distance_ = param("approach_stop_distance", 0.50);
+      curvature_speed_limit_enabled_ = param("curvature_speed_limit_enabled", true);
+      lat_accel_max_ = param("lat_accel_max", 0.38);
+      curvature_wz_margin_ = param("curvature_wz_margin", 0.80);
+      min_curvature_speed_ = param("min_curvature_speed", 0.35);
+      curvature_decel_mps2_ = param("curvature_decel_mps2", 0.25);
+      inflation_slowdown_cost_ = param(
+        "inflation_slowdown_cost", static_cast<std::int64_t>(128));
+      min_inflation_speed_scale_ = param("min_inflation_speed_scale", 0.45);
       const double transform_tolerance = param("transform_tolerance", 0.25);
       enable_costmap_collision_check_ = param("enable_costmap_collision_check", true);
 
@@ -144,7 +163,10 @@ public:
         h.Xuu, h.Yvv, h.Yrr, h.Nvv, h.Nrr,
         half_length_, half_beam_, c.T_max, t_max_reverse, c.T_min, c.dT_max,
         c.cruise_speed, cruise_max_reverse_thrust, max_override_speed_,
-        approach_distance_, min_approach_speed_, transform_tolerance
+        approach_distance_, min_approach_speed_, wz_max_, accel_max_,
+        approach_stop_distance_, lat_accel_max_, curvature_wz_margin_,
+        min_curvature_speed_, curvature_decel_mps2_, min_inflation_speed_scale_,
+        transform_tolerance
       };
       for (double value : numeric_values) {
         if (!std::isfinite(value)) {
@@ -154,7 +176,13 @@ public:
       if (transform_tolerance < 0.0 || approach_distance_ < 0.0 ||
         min_approach_speed_ < 0.0 || c.cruise_speed < 0.0 ||
         max_override_speed_ <= 0.0 || half_length_ < 0.0 || half_beam_ < 0.0 ||
-        cruise_max_reverse_thrust < 0.0 || t_max_reverse < 0.0)
+        cruise_max_reverse_thrust < 0.0 || t_max_reverse < 0.0 ||
+        wz_max_ <= 0.0 || accel_max_ <= 0.0 || approach_stop_distance_ < 0.0 ||
+        lat_accel_max_ <= 0.0 || curvature_wz_margin_ <= 0.0 ||
+        curvature_wz_margin_ > 1.0 || min_curvature_speed_ < 0.0 ||
+        curvature_decel_mps2_ <= 0.0 || inflation_slowdown_cost_ < 1 ||
+        inflation_slowdown_cost_ > 252 || min_inflation_speed_scale_ <= 0.0 ||
+        min_inflation_speed_scale_ > 1.0)
       {
         throw std::invalid_argument("Invalid USV NMPC configuration bounds");
       }
@@ -176,6 +204,9 @@ public:
       reference_dirty_ = true;
       reference_error_.clear();
       telemetry_ = Telemetry{};
+      active_stop_distance_ = approach_stop_distance_;
+      inflation_speed_scale_ = 1.0;
+      last_max_cost_ = 0;
       plan_ = Path{};
       ref_cache_ = ReferenceCache{};
       path_transform_ = PathTransform{};
@@ -228,6 +259,9 @@ public:
     path_transform_ = PathTransform{};
     trajectory_msg_ = Path{};
     telemetry_ = Telemetry{};
+    active_stop_distance_ = approach_stop_distance_;
+    inflation_speed_scale_ = 1.0;
+    last_max_cost_ = 0;
     has_prev_tick_ = false;
     last_tick_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
     reference_dirty_ = true;
@@ -247,6 +281,9 @@ public:
     has_prev_tick_ = false;
     last_tick_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
     telemetry_.pending = false;
+    active_stop_distance_ = approach_stop_distance_;
+    inflation_speed_scale_ = 1.0;
+    last_max_cost_ = 0;
     solve_count_ = 0;
     if (traj_pub_) {
       traj_pub_->on_activate();
@@ -274,6 +311,9 @@ public:
     has_prev_tick_ = false;
     last_tick_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
     telemetry_.pending = false;
+    active_stop_distance_ = approach_stop_distance_;
+    inflation_speed_scale_ = 1.0;
+    last_max_cost_ = 0;
     if (core_) {
       core_->reset();
     }
@@ -336,6 +376,8 @@ public:
       core_->reset();
       has_prev_tick_ = false;
       last_tick_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+      inflation_speed_scale_ = 1.0;
+      last_max_cost_ = 0;
     }
     plan_ = plan;
     reference_dirty_ = true;
@@ -386,7 +428,7 @@ public:
   geometry_msgs::msg::TwistStamped computeVelocityCommands(
     const geometry_msgs::msg::PoseStamped & pose,
     const geometry_msgs::msg::Twist & velocity,
-    nav2_core::GoalChecker * /*goal_checker*/) override
+    nav2_core::GoalChecker * goal_checker) override
   {
     const std::lock_guard<std::mutex> lock(mutex_);
     if (!active_ || !core_ || plan_.poses.empty() || plan_.header.frame_id.empty()) {
@@ -437,6 +479,23 @@ public:
       throw nav2_core::NoValidControl("Non-finite odometry in USV NMPC");
     }
 
+    if (goal_checker != nullptr) {
+      geometry_msgs::msg::Pose pose_tolerance{};
+      geometry_msgs::msg::Twist velocity_tolerance{};
+      (void)goal_checker->getTolerances(pose_tolerance, velocity_tolerance);
+      const double xy_tolerance = std::max(
+        std::abs(pose_tolerance.position.x),
+        std::abs(pose_tolerance.position.y));
+      if (std::isfinite(xy_tolerance) && xy_tolerance > 1e-3) {
+        const double desired_stop_dist =
+          std::min(approach_stop_distance_, 0.5 * xy_tolerance);
+        if (std::abs(desired_stop_dist - active_stop_distance_) > 1e-3) {
+          active_stop_distance_ = desired_stop_dist;
+          reference_dirty_ = true;
+        }
+      }
+    }
+
     if (reference_dirty_ || transform_updated) {
       if (!rebuildReferenceLocked()) {
         throw nav2_core::NoValidControl(
@@ -459,23 +518,42 @@ public:
     }
     dt_ctrl = std::clamp(dt_ctrl, 1e-3, kNmpcDt);
 
-    const auto collision_cb = [this](
+    const CostmapEval cur_eval = evaluateFootprintCost(px, py, psi);
+    const double step_speed_scale = std::min(
+      inflation_speed_scale_,
+      computeInflationTargetScale(cur_eval.max_cost));
+    CostmapEval pred_eval;
+    const auto collision_cb = [this, &pred_eval](
       const Eigen::Matrix<double, 6, kNmpcN + 1> & x_pred) {
-        return trajectoryCollides(x_pred);
+        pred_eval = evaluateTrajectoryCostmap(x_pred);
+        return pred_eval.lethal;
+      };
+
+    const auto record_failure = [&](const NmpcStepOutput & failure) {
+        if (failure.collision_blocked) {
+          telemetry_.max_cost = pred_eval.max_cost;
+          inflation_speed_scale_ = std::min(
+            inflation_speed_scale_, min_inflation_speed_scale_);
+        } else {
+          telemetry_.max_cost = cur_eval.max_cost;
+        }
+        telemetry_.inflation_speed_scale = inflation_speed_scale_;
+        telemetry_.out = failure;
+        telemetry_.stamp = now;
+        telemetry_.solve_count = solve_count_;
+        telemetry_.collision_blocked = failure.collision_blocked;
+        telemetry_.pending = true;
       };
 
     NmpcStepOutput out;
     try {
       out = core_->step(
-        state6, ref_cache_, effective_cruise, dt_ctrl, collision_cb);
+        state6, ref_cache_, effective_cruise, dt_ctrl, collision_cb,
+        step_speed_scale);
     } catch (const std::exception & e) {
       out = NmpcStepOutput{};
       out.error = e.what();
-      telemetry_.out = out;
-      telemetry_.stamp = now;
-      telemetry_.solve_count = solve_count_;
-      telemetry_.collision_blocked = out.collision_blocked;
-      telemetry_.pending = true;
+      record_failure(out);
       publishThrust(now, 0.0, 0.0);
       core_->notify_zero_thrust_applied();
       last_tick_time_ = now;
@@ -483,11 +561,7 @@ public:
       throw nav2_core::NoValidControl(e.what());
     }
     if (!out.valid) {
-      telemetry_.out = out;
-      telemetry_.stamp = now;
-      telemetry_.solve_count = solve_count_;
-      telemetry_.collision_blocked = out.collision_blocked;
-      telemetry_.pending = true;
+      record_failure(out);
       publishThrust(now, 0.0, 0.0);
       core_->notify_zero_thrust_applied();
       last_tick_time_ = now;
@@ -499,10 +573,17 @@ public:
     last_tick_time_ = now;
     has_prev_tick_ = true;
     ++solve_count_;
+    const std::uint8_t combined_cost =
+      std::max(cur_eval.max_cost, pred_eval.max_cost);
+    last_max_cost_ = combined_cost;
+    inflation_speed_scale_ = filterInflationScale(
+      step_speed_scale, computeInflationTargetScale(combined_cost));
     telemetry_.out = out;
     telemetry_.stamp = now;
     telemetry_.solve_count = solve_count_;
     telemetry_.collision_blocked = false;
+    telemetry_.max_cost = combined_cost;
+    telemetry_.inflation_speed_scale = inflation_speed_scale_;
     telemetry_.pending = true;
 
     publishThrust(now, out.T_left, out.T_right);
@@ -615,14 +696,51 @@ private:
     footprint_points_.emplace_back(0.0, 0.0);
   }
 
-  bool trajectoryCollides(const Eigen::Matrix<double, 6, 21> & x_pred) const
+  CostmapEval evaluateFootprintCost(double x, double y, double psi) const
   {
+    CostmapEval eval;
     if (!enable_costmap_collision_check_ || !costmap_) {
-      return false;
+      return eval;
     }
     auto * map = costmap_->getCostmap();
     if (map == nullptr || map->getSizeInCellsX() == 0 || map->getSizeInCellsY() == 0) {
-      return false;
+      return eval;
+    }
+    const std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*map->getMutex());
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(psi)) {
+      eval.lethal = true;
+      return eval;
+    }
+    const double c = std::cos(psi);
+    const double s = std::sin(psi);
+    for (const auto & point : footprint_points_) {
+      const double wx = x + c * point.first - s * point.second;
+      const double wy = y + s * point.first + c * point.second;
+      unsigned int mx = 0;
+      unsigned int my = 0;
+      if (map->worldToMap(wx, wy, mx, my)) {
+        const auto cost = static_cast<std::uint8_t>(map->getCost(mx, my));
+        if (cost > eval.max_cost) {
+          eval.max_cost = cost;
+        }
+        if (cost >= 253) {
+          eval.lethal = true;
+        }
+      }
+    }
+    return eval;
+  }
+
+  CostmapEval evaluateTrajectoryCostmap(
+    const Eigen::Matrix<double, 6, kNmpcN + 1> & x_pred) const
+  {
+    CostmapEval eval;
+    if (!enable_costmap_collision_check_ || !costmap_) {
+      return eval;
+    }
+    auto * map = costmap_->getCostmap();
+    if (map == nullptr || map->getSizeInCellsX() == 0 || map->getSizeInCellsY() == 0) {
+      return eval;
     }
     const std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*map->getMutex());
     for (int k = 1; k <= kNmpcN; ++k) {
@@ -630,7 +748,8 @@ private:
       const double y = x_pred(1, k);
       const double psi = x_pred(2, k);
       if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(psi)) {
-        return true;
+        eval.lethal = true;
+        continue;
       }
       const double c = std::cos(psi);
       const double s = std::sin(psi);
@@ -639,12 +758,39 @@ private:
         const double wy = y + s * point.first + c * point.second;
         unsigned int mx = 0;
         unsigned int my = 0;
-        if (map->worldToMap(wx, wy, mx, my) && map->getCost(mx, my) >= 253) {
-          return true;
+        if (map->worldToMap(wx, wy, mx, my)) {
+          const auto cost = static_cast<std::uint8_t>(map->getCost(mx, my));
+          if (cost > eval.max_cost) {
+            eval.max_cost = cost;
+          }
+          if (cost >= 253) {
+            eval.lethal = true;
+          }
         }
       }
     }
-    return false;
+    return eval;
+  }
+
+  double computeInflationTargetScale(std::uint8_t max_cost) const
+  {
+    const double cost = static_cast<double>(max_cost);
+    const double low = static_cast<double>(inflation_slowdown_cost_);
+    if (cost < low) {
+      return 1.0;
+    }
+    if (max_cost >= 252 || low >= 252.0) {
+      return min_inflation_speed_scale_;
+    }
+    const double ratio = (cost - low) / (252.0 - low);
+    return 1.0 + ratio * (min_inflation_speed_scale_ - 1.0);
+  }
+
+  double filterInflationScale(double cur, double target) const
+  {
+    const double alpha = target < cur ? 0.5 : 0.2;
+    return std::clamp(
+      cur + alpha * (target - cur), min_inflation_speed_scale_, 1.0);
   }
 
   void publishThrust(const rclcpp::Time & stamp, double left, double right)
@@ -781,6 +927,8 @@ private:
     const double target_speed = std::max(
       0.0, std::min(cfg_.cruise_speed, speed_limit_));
     const double approach_distance = std::max(0.0, approach_distance_);
+    const double stop_dist = std::min(
+      std::max(0.0, active_stop_distance_), approach_distance);
     const double end_speed = std::min(
       std::max(0.0, min_approach_speed_), target_speed);
     std::vector<double> speeds(count, target_speed);
@@ -788,9 +936,59 @@ private:
       for (std::size_t i = 0; i < count; ++i) {
         const double remaining = std::max(0.0, total_arc - arcs[i]);
         if (remaining < approach_distance) {
-          const double ratio = std::clamp(remaining / approach_distance, 0.0, 1.0);
-          speeds[i] = end_speed + ratio * (target_speed - end_speed);
+          const double linear_target = target_speed *
+            std::clamp(remaining / approach_distance, 0.0, 1.0);
+          if (stop_dist > 1e-4 && remaining < stop_dist) {
+            const double taper = std::clamp(remaining / stop_dist, 0.0, 1.0);
+            speeds[i] = std::min(
+              target_speed, std::max(linear_target, end_speed * taper));
+          } else {
+            speeds[i] = std::min(
+              target_speed, std::max(end_speed, linear_target));
+          }
         }
+      }
+    }
+
+    if (curvature_speed_limit_enabled_ && count >= 7 && total_arc >= 2.0) {
+      constexpr std::size_t kSpan = 3;
+      std::vector<double> smooth_kappa(count, 0.0);
+      for (std::size_t i = kSpan; i + kSpan < count; ++i) {
+        const double ds = arcs[i + kSpan] - arcs[i - kSpan];
+        if (ds > 1e-6) {
+          smooth_kappa[i] = std::abs(wrap_to_pi(
+            headings[i + kSpan] - headings[i - kSpan])) / ds;
+        }
+      }
+      for (std::size_t i = 0; i < kSpan; ++i) {
+        smooth_kappa[i] = smooth_kappa[kSpan];
+      }
+      for (std::size_t i = count - kSpan; i < count; ++i) {
+        smooth_kappa[i] = smooth_kappa[count - kSpan - 1];
+      }
+      for (std::size_t i = 0; i < count; ++i) {
+        const double kappa = smooth_kappa[i];
+        if (kappa <= 1e-4) {
+          continue;
+        }
+        const double u_lat = std::sqrt(lat_accel_max_ / kappa);
+        const double u_wz = (curvature_wz_margin_ * wz_max_) / kappa;
+        const double u_pt = std::max(
+          std::min(min_curvature_speed_, target_speed),
+          std::min(u_lat, u_wz));
+        speeds[i] = std::min(speeds[i], u_pt);
+      }
+      for (std::size_t i = count - 1; i > 0; --i) {
+        const double ds = arcs[i] - arcs[i - 1];
+        speeds[i - 1] = std::min(
+          speeds[i - 1],
+          std::sqrt(speeds[i] * speeds[i] + 2.0 * curvature_decel_mps2_ * ds));
+      }
+      for (std::size_t i = 1; i < count; ++i) {
+        const double ds = arcs[i] - arcs[i - 1];
+        speeds[i] = std::min(
+          speeds[i],
+          std::sqrt(speeds[i - 1] * speeds[i - 1] + 2.0 * accel_max_ * ds));
       }
     }
 
@@ -818,7 +1016,8 @@ private:
     std::vector<double> times(count, 0.0);
     for (std::size_t i = 1; i < count; ++i) {
       const double ds = arcs[i] - arcs[i - 1];
-      const double average_speed = std::max(1e-3, 0.5 * (speeds[i - 1] + speeds[i]));
+      const double average_speed = std::max(
+        0.05, 0.5 * (speeds[i - 1] + speeds[i]));
       times[i] = times[i - 1] + ds / average_speed;
     }
 
@@ -918,7 +1117,9 @@ private:
         {"rho_eso", sample.out.rho_eso},
         {"T_left", sample.out.T_left},
         {"T_right", sample.out.T_right},
-        {"collision_blocked", sample.collision_blocked}
+        {"collision_blocked", sample.collision_blocked},
+        {"max_cost", static_cast<unsigned int>(sample.max_cost)},
+        {"inflation_speed_scale", sample.inflation_speed_scale}
       }.dump();
       status_pub_->publish(status);
     }
@@ -944,6 +1145,19 @@ private:
   double speed_limit_{1.2};
   double approach_distance_{3.5};
   double min_approach_speed_{0.25};
+  double wz_max_{0.50};
+  double accel_max_{0.45};
+  double approach_stop_distance_{0.50};
+  bool curvature_speed_limit_enabled_{true};
+  double lat_accel_max_{0.38};
+  double curvature_wz_margin_{0.80};
+  double min_curvature_speed_{0.35};
+  double curvature_decel_mps2_{0.25};
+  std::int64_t inflation_slowdown_cost_{128};
+  double min_inflation_speed_scale_{0.45};
+  double active_stop_distance_{0.50};
+  double inflation_speed_scale_{1.0};
+  std::uint8_t last_max_cost_{0};
   bool enable_costmap_collision_check_{true};
   std::vector<std::pair<double, double>> footprint_points_;
   Path plan_;

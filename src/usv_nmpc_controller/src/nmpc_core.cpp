@@ -38,24 +38,6 @@ Eigen::Matrix<double, 5, 1> make_gp_input(
   return z;
 }
 
-int nearest_index(
-  const ReferenceCache & cache,
-  const Vector6d & state)
-{
-  int best_idx = 0;
-  double best_d2 = std::numeric_limits<double>::infinity();
-  for (std::size_t i = 0; i < cache.size(); ++i) {
-    const double dx = state(0) - cache.xs[i];
-    const double dy = state(1) - cache.ys[i];
-    const double d2 = dx * dx + dy * dy;
-    if (d2 < best_d2) {
-      best_d2 = d2;
-      best_idx = static_cast<int>(i);
-    }
-  }
-  return best_idx;
-}
-
 }  // namespace
 
 NmpcCore::NmpcCore(const NmpcConfig & cfg)
@@ -73,7 +55,8 @@ NmpcStepOutput NmpcCore::step(
   const ReferenceCache & ref_cache,
   double cruise_override,
   double dt_ctrl,
-  const CollisionCheckFn & collision_check)
+  const CollisionCheckFn & collision_check,
+  double dynamic_speed_scale)
 {
   NmpcStepOutput out;
   out.gp_hash_matched = gp_hash_matched_;
@@ -90,17 +73,28 @@ NmpcStepOutput NmpcCore::step(
     out.error = "invalid control dt";
     return out;
   }
+  if (!std::isfinite(dynamic_speed_scale) || dynamic_speed_scale <= 0.0 ||
+    dynamic_speed_scale > 1.0)
+  {
+    out.error = "invalid dynamic_speed_scale";
+    return out;
+  }
 
   const double dt_step = std::clamp(dt_ctrl, 1e-3, kNmpcDt);
   const int last_index = static_cast<int>(ref_cache.size()) - 1;
 
-  int prog_cand = prog_idx_;
-  if (prog_cand < 0) {
-    prog_cand = nearest_index(ref_cache, current_state);
-  }
-  prog_cand = std::clamp(
-    advance_progress(ref_cache, current_state(0), current_state(1), prog_cand),
-    0, last_index);
+  PathProjectionTracker tracker_cand = projection_tracker_;
+  const auto point_fn = [&ref_cache](std::size_t i) -> ProjectionPoint {
+      return {ref_cache.xs[i], ref_cache.ys[i]};
+    };
+  tracker_cand.syncPlan(ref_cache.size(), point_fn);
+  const ProjectionResult proj = tracker_cand.project(
+    ref_cache.size(), point_fn, current_state(0), current_state(1),
+    current_state(2), projection_cfg_);
+  int prog_cand = static_cast<int>(proj.segment_index) +
+    ((proj.segment_fraction >= 0.5 &&
+    static_cast<int>(proj.segment_index) < last_index) ? 1 : 0);
+  prog_cand = std::clamp(prog_cand, 0, last_index);
 
   DualHypothesisGpTrustGate gate_cand = trust_gate_;
   bool win_active = window_active_;
@@ -243,6 +237,10 @@ NmpcStepOutput NmpcCore::step(
   options.projection_mode = "polyline_time";
   options.lead_s = pol.lead_s;
   options.search_start_index = prog_cand;
+  options.use_exact_projection = true;
+  options.projected_index = static_cast<int>(proj.segment_index);
+  options.projected_fraction = proj.segment_fraction;
+  options.speed_scale = dynamic_speed_scale;
   Eigen::Matrix<double, 6, kNmpcN + 1> ref = build_frozen_reference_cached(
     current_state, ref_cache, kNmpcDt, kReferenceStartOffset,
     cruise, options, nullptr);
@@ -348,6 +346,7 @@ NmpcStepOutput NmpcCore::step(
     policy_.reset();
   }
   prog_idx_ = prog_cand;
+  projection_tracker_ = tracker_cand;
   trust_gate_ = gate_cand;
   window_active_ = win_active;
   window_start_state_ = win_start;
@@ -382,6 +381,7 @@ void NmpcCore::reset()
   trust_gate_.reset();
   policy_.reset();
   prog_idx_ = -1;
+  projection_tracker_.reset();
   window_active_ = false;
   window_start_state_.setZero();
   window_elapsed_s_ = 0.0;
@@ -397,6 +397,7 @@ void NmpcCore::reset()
 void NmpcCore::reset_path_progress()
 {
   prog_idx_ = -1;
+  projection_tracker_.reset();
 }
 
 void NmpcCore::notify_zero_thrust_applied()

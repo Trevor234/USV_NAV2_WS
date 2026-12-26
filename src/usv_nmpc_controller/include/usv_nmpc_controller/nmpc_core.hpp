@@ -8,6 +8,7 @@
 #include "usv_nmpc_controller/acados_dynamic_backend.hpp"
 #include "usv_nmpc_controller/gp_trust_gate.hpp"
 #include "usv_nmpc_controller/nmpc_constants.hpp"
+#include "usv_nmpc_controller/path_projection.hpp"
 #include "usv_nmpc_controller/ppo_weight_policy.hpp"
 #include "usv_nmpc_controller/reference_trajectory.hpp"
 #include "usv_nmpc_controller/usv_model_dynamic.hpp"
@@ -59,13 +60,15 @@ public:
     const ReferenceCache & ref_cache,
     double cruise_override = -1.0,
     double dt_ctrl = kNmpcCtrlDt,
-    const CollisionCheckFn & collision_check = {});
+    const CollisionCheckFn & collision_check = {},
+    double dynamic_speed_scale = 1.0);
 
   void reset();
   void reset_path_progress();
   void notify_zero_thrust_applied();
 
   const NmpcConfig & config() const noexcept {return cfg_;}
+  int progress_index() const noexcept {return prog_idx_;}
   bool gp_hash_matched() const noexcept {return gp_hash_matched_;}
   Eigen::Matrix<double, kPGSize, 1> backend_p_global() const;
 
@@ -76,6 +79,8 @@ private:
   PpoWeightPolicy policy_;
   bool gp_hash_matched_ = true;
   int prog_idx_ = -1;
+  ProjectionConfig projection_cfg_{};
+  PathProjectionTracker projection_tracker_{};
   bool window_active_ = false;
   Vector6d window_start_state_ = Vector6d::Zero();
   double window_elapsed_s_ = 0.0;

@@ -205,6 +205,14 @@ controller_server:
       ppo_enabled: true
       approach_distance: 3.5
       min_approach_speed: 0.25
+      approach_stop_distance: 0.50
+      curvature_speed_limit_enabled: true
+      lat_accel_max: 0.38
+      curvature_wz_margin: 0.80
+      min_curvature_speed: 0.35
+      curvature_decel_mps2: 0.25
+      inflation_slowdown_cost: 128
+      min_inflation_speed_scale: 0.45
       transform_tolerance: 0.25
       enable_costmap_collision_check: true
       cruise_max_reverse_thrust: 0.0

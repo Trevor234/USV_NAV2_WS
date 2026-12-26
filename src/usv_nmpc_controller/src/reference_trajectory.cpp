@@ -124,6 +124,11 @@ Eigen::MatrixXd build_frozen_reference(
   if (options.search_window_back < 0 || options.search_window_ahead < 1) {
     throw std::invalid_argument("reference window requires back >= 0 and ahead >= 1");
   }
+  if (!std::isfinite(options.speed_scale) || options.speed_scale <= 0.0 ||
+    options.speed_scale > 1.0)
+  {
+    throw std::invalid_argument("reference speed_scale must be in (0, 1]");
+  }
 
   Eigen::MatrixXd ref = Eigen::MatrixXd::Zero(6, N + 1);
   const auto & path = input.path;
@@ -318,6 +323,11 @@ Eigen::Matrix<double, 6, kNmpcN + 1> build_frozen_reference_cached(
   if (options.search_window_back < 0 || options.search_window_ahead < 1) {
     throw std::invalid_argument("reference window requires back >= 0 and ahead >= 1");
   }
+  if (!std::isfinite(options.speed_scale) || options.speed_scale <= 0.0 ||
+    options.speed_scale > 1.0)
+  {
+    throw std::invalid_argument("reference speed_scale must be in (0, 1]");
+  }
 
   constexpr int N = kNmpcN;
   Eigen::Matrix<double, 6, N + 1> ref = Eigen::Matrix<double, 6, N + 1>::Zero();
@@ -351,46 +361,58 @@ Eigen::Matrix<double, 6, kNmpcN + 1> build_frozen_reference_cached(
     first_allowed = std::clamp(start - options.search_window_back, 0, last);
     last_allowed = start + std::min(options.search_window_ahead, last - start);
   }
-  const double px = current_state(0);
-  const double py = current_state(1);
-  double best_d = project ? std::numeric_limits<double>::infinity() : 1e18;
   int nearest = first_allowed;
-  for (int i = first_allowed; i <= last_allowed; ++i) {
-    const std::size_t ui = static_cast<std::size_t>(i);
-    const double dx = cache.xs[ui] - px;
-    const double dy = cache.ys[ui] - py;
-    const double d = project ? dx * dx + dy * dy : std::hypot(dx, dy);
-    if (d < best_d) {best_d = d; nearest = i;}
-  }
-  int idx = std::min(nearest + std::max(1, offset), last);
+  int idx = 0;
   double alpha = 0.0;
   double lead = -1.0;
-  if (project) {
-    idx = nearest;
-    const int first_segment = std::max(first_allowed, nearest - 1);
-    double best_segment_d2 = std::numeric_limits<double>::infinity();
-    for (int i = first_segment; i <= std::min(nearest, last_allowed - 1); ++i) {
-      const std::size_t ui = static_cast<std::size_t>(i);
-      const std::size_t ui1 = ui + 1;
-      const double dx = cache.xs[ui1] - cache.xs[ui];
-      const double dy = cache.ys[ui1] - cache.ys[ui];
-      const double length2 = dx * dx + dy * dy;
-      const double fraction = length2 <= 1e-12 ? 0.0 :
-        std::clamp(((px - cache.xs[ui]) * dx + (py - cache.ys[ui]) * dy) / length2,
-          0.0, 1.0);
-      const double ex = length2 <= 1e-12 ? px - cache.xs[ui] :
-        px - (cache.xs[ui] + fraction * dx);
-      const double ey = length2 <= 1e-12 ? py - cache.ys[ui] :
-        py - (cache.ys[ui] + fraction * dy);
-      const double d2 = ex * ex + ey * ey;
-      if (i == first_segment || d2 < best_segment_d2) {
-        best_segment_d2 = d2;
-        idx = i;
-        alpha = fraction;
-      }
-    }
+  if (options.use_exact_projection && project) {
+    idx = (last > 0) ? std::clamp(options.projected_index, 0, last - 1) : 0;
+    alpha = (idx < last) ? std::clamp(options.projected_fraction, 0.0, 1.0) : 0.0;
+    nearest = idx;
     lead = options.lead_s >= 0.0 ? options.lead_s :
       static_cast<double>(std::max(1, offset)) * dt;
+  } else if (options.use_exact_projection && !project) {
+    nearest = std::clamp(options.projected_index, 0, last);
+    idx = nearest;
+  } else {
+    const double px = current_state(0);
+    const double py = current_state(1);
+    double best_d = project ? std::numeric_limits<double>::infinity() : 1e18;
+    for (int i = first_allowed; i <= last_allowed; ++i) {
+      const std::size_t ui = static_cast<std::size_t>(i);
+      const double dx = cache.xs[ui] - px;
+      const double dy = cache.ys[ui] - py;
+      const double d = project ? dx * dx + dy * dy : std::hypot(dx, dy);
+      if (d < best_d) {best_d = d; nearest = i;}
+    }
+    idx = std::min(nearest + std::max(1, offset), last);
+    if (project) {
+      idx = nearest;
+      const int first_segment = std::max(first_allowed, nearest - 1);
+      double best_segment_d2 = std::numeric_limits<double>::infinity();
+      for (int i = first_segment; i <= std::min(nearest, last_allowed - 1); ++i) {
+        const std::size_t ui = static_cast<std::size_t>(i);
+        const std::size_t ui1 = ui + 1;
+        const double dx = cache.xs[ui1] - cache.xs[ui];
+        const double dy = cache.ys[ui1] - cache.ys[ui];
+        const double length2 = dx * dx + dy * dy;
+        const double fraction = length2 <= 1e-12 ? 0.0 :
+          std::clamp(((px - cache.xs[ui]) * dx + (py - cache.ys[ui]) * dy) / length2,
+            0.0, 1.0);
+        const double ex = length2 <= 1e-12 ? px - cache.xs[ui] :
+          px - (cache.xs[ui] + fraction * dx);
+        const double ey = length2 <= 1e-12 ? py - cache.ys[ui] :
+          py - (cache.ys[ui] + fraction * dy);
+        const double d2 = ex * ex + ey * ey;
+        if (i == first_segment || d2 < best_segment_d2) {
+          best_segment_d2 = d2;
+          idx = i;
+          alpha = fraction;
+        }
+      }
+      lead = options.lead_s >= 0.0 ? options.lead_s :
+        static_cast<double>(std::max(1, offset)) * dt;
+    }
   }
 
   if (evidence != nullptr) {
@@ -407,32 +429,35 @@ Eigen::Matrix<double, 6, kNmpcN + 1> build_frozen_reference_cached(
   }
 
   if (synced) {
+    const double speed_scale = options.speed_scale;
+    const int interp_last = options.use_exact_projection ? last : last_allowed;
     double t0 = cache.times[static_cast<std::size_t>(idx)];
-    if (project && idx < last_allowed) {
+    if (project && idx < interp_last) {
       t0 += alpha * (cache.times[static_cast<std::size_t>(idx + 1)] - t0);
     }
-    if (project) {t0 += lead;}
+    if (project) {t0 += lead * speed_scale;}
     if (evidence != nullptr) {
       evidence->profile_t0_known = true;
       evidence->profile_t0 = t0;
     }
     int j = idx;
     for (int k = 0; k <= N; ++k) {
-      const double tk = t0 + k * dt;
+      const double tk = t0 + static_cast<double>(k) * (dt * speed_scale);
       const RefSample s = sample_cached_at_time(cache, tk, j);
       ref(0, k) = s.x;
       ref(1, k) = s.y;
       ref(2, k) = s.psi;
-      ref(3, k) = s.v;
+      ref(3, k) = s.v * speed_scale;
       ref(4, k) = 0.0;
-      ref(5, k) = s.r;
+      ref(5, k) = s.r * speed_scale;
       j = s.j;
     }
   } else {
+    const double effective_cruise = cruise * options.speed_scale;
     const double arc_base = cache.arcs[static_cast<std::size_t>(idx)];
     const int arc_last = last - idx;
     for (int k = 0; k <= N; ++k) {
-      const double s_des = cruise * dt * k;
+      const double s_des = effective_cruise * dt * k;
       int j = 0;
       while (j < arc_last &&
         (cache.arcs[static_cast<std::size_t>(idx + j + 1)] - arc_base) < s_des)
@@ -464,7 +489,7 @@ Eigen::Matrix<double, 6, kNmpcN + 1> build_frozen_reference_cached(
         ref(1, k) = cache.ys[ui];
         ref(2, k) = cache.psis[ui];
       }
-      ref(3, k) = cruise;
+      ref(3, k) = effective_cruise;
       ref(4, k) = 0.0;
       ref(5, k) = 0.0;
     }

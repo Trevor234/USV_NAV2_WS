@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <deque>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -1471,6 +1472,122 @@ TEST(NmpcCoreTest, HeadingJumpCollisionRollbackIsSideEffectFreeAndCommitResetsPo
   EXPECT_LE(
     committed.rho_eso,
     lin_decode(init_a_rho + kBoxMaxDeltaAction, kBoxRhoEsoMin, kBoxRhoEsoMax) + kTol);
+}
+
+TEST(NmpcCoreTest, PathProjectionPreservesBranchOnCrossingPath)
+{
+  constexpr double kSpeed = 0.8;
+  ReferenceInput ref;
+  ref.path_stamp = {0, 0};
+  ref.profile_stamp = {0, 0};
+  ref.path_sequence = 1;
+  ref.profile_sequence = 1;
+  double cumulative_arc = 0.0;
+  double previous_x = 0.0;
+  double previous_y = 0.0;
+  bool has_previous = false;
+  const auto add_point = [&](double x, double y, double psi) {
+      if (has_previous) {
+        cumulative_arc += std::hypot(x - previous_x, y - previous_y);
+      }
+      ref.path.push_back({x, y, psi});
+      ref.profile.push_back(
+        {kSpeed, 0.0, 0.0, cumulative_arc / kSpeed});
+      previous_x = x;
+      previous_y = y;
+      has_previous = true;
+    };
+
+  for (int i = 0; i <= 40; ++i) {
+    add_point(static_cast<double>(i) * 0.25, 0.0, 0.0);
+  }
+  add_point(10.05, 0.01, 0.5 * kPi);
+  add_point(10.05, 0.04, kPi);
+  add_point(10.0, 0.05, kPi);
+  for (int i = 39; i >= 0; --i) {
+    add_point(static_cast<double>(i) * 0.25, 0.05, kPi);
+  }
+
+  const auto cache = ReferenceCache::build(ref, kSpeed, 0.6);
+  ASSERT_GE(cache.size(), 80u);
+  NmpcConfig cfg;
+  cfg.cruise_speed = kSpeed;
+  cfg.T_min = 0.0;
+  cfg.eso_enabled = false;
+  cfg.gp_enabled = false;
+  cfg.ppo_enabled = false;
+  NmpcCore core(cfg);
+
+  Vector6d state;
+  state << 5.0, 0.0, 0.0, kSpeed, 0.0, 0.0;
+  const auto out = core.step(state, cache, kSpeed, kNmpcCtrlDt);
+  ASSERT_TRUE(out.valid) << out.error;
+  const int outgoing_progress = core.progress_index();
+  EXPECT_GE(outgoing_progress, 0);
+  EXPECT_LT(outgoing_progress, static_cast<int>(cache.size() / 2));
+
+  const auto blocked = core.step(
+    state, cache, kSpeed, kNmpcCtrlDt,
+    [](const Eigen::Matrix<double, 6, kNmpcN + 1> &) {return true;});
+  EXPECT_FALSE(blocked.valid);
+  EXPECT_TRUE(blocked.collision_blocked);
+  EXPECT_EQ(core.progress_index(), outgoing_progress);
+}
+
+TEST(NmpcCoreTest, DynamicSpeedScaleScalesPositionAndVelocityConsistently)
+{
+  constexpr double kSpeed = 0.8;
+  const auto ref = make_straight_reference(kSpeed);
+  const auto cache = ReferenceCache::build(ref, kSpeed, 0.6);
+  Vector6d state;
+  state << 0.0, 0.0, 0.0, kSpeed, 0.0, 0.0;
+
+  ReferenceOptions full_options;
+  full_options.projection_mode = "polyline_time";
+  full_options.search_start_index = 0;
+  full_options.use_exact_projection = true;
+  full_options.projected_index = 0;
+  full_options.projected_fraction = 0.0;
+  full_options.lead_s = 0.0;
+  full_options.speed_scale = 1.0;
+  ReferenceOptions half_options = full_options;
+  half_options.speed_scale = 0.5;
+
+  const auto full_ref = build_frozen_reference_cached(
+    state, cache, kNmpcDt, kReferenceStartOffset, kSpeed, full_options);
+  const auto half_ref = build_frozen_reference_cached(
+    state, cache, kNmpcDt, kReferenceStartOffset, kSpeed, half_options);
+  EXPECT_GT(full_ref(3, kNmpcN), 0.0);
+  for (int k = 0; k <= kNmpcN; ++k) {
+    EXPECT_NEAR(half_ref(3, k), 0.5 * full_ref(3, k), kTol);
+  }
+  const double full_span = full_ref(0, kNmpcN) - full_ref(0, 0);
+  const double half_span = half_ref(0, kNmpcN) - half_ref(0, 0);
+  EXPECT_GT(full_span, 0.5);
+  EXPECT_NEAR(half_span, 0.5 * full_span, 1e-9);
+
+  NmpcConfig cfg;
+  cfg.cruise_speed = kSpeed;
+  cfg.T_min = 0.0;
+  const std::array<double, 3> invalid_scales = {
+    0.0, 1.5, std::numeric_limits<double>::quiet_NaN()};
+  for (double scale : invalid_scales) {
+    NmpcCore invalid_core(cfg);
+    const auto out = invalid_core.step(
+      state, cache, kSpeed, kNmpcCtrlDt, {}, scale);
+    EXPECT_FALSE(out.valid);
+    EXPECT_EQ(out.error, "invalid dynamic_speed_scale");
+  }
+
+  NmpcCore full_core(cfg);
+  NmpcCore half_core(cfg);
+  const auto full_out = full_core.step(
+    state, cache, kSpeed, kNmpcCtrlDt, {}, 1.0);
+  const auto half_out = half_core.step(
+    state, cache, kSpeed, kNmpcCtrlDt, {}, 0.5);
+  ASSERT_TRUE(full_out.valid) << full_out.error;
+  ASSERT_TRUE(half_out.valid) << half_out.error;
+  EXPECT_LT(half_out.X_pred(3, 1), full_out.X_pred(3, 1));
 }
 
 }  // namespace usv_nmpc_controller
