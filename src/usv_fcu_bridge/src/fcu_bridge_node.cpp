@@ -735,10 +735,15 @@ private:
         vel_gate_, smooth_vel_gate_, smooth_age, cmd_timeout_s_);
       thrust = gateDirectThrust(
         thrust, report.active(), direct_gate_ok, hold_reverse_report_, inputs_.u, slowdown_scale);
-      immediate_stop = !direct_gate_ok;
+      immediate_stop = !direct_gate_ok || slowdown_scale <= 0.0;
     }
 
     if (rc_pub_) {
+      if (direct_thrust_ &&
+        (hold_reverse_report_.attitude_tripped || hold_reverse_report_.rpm_tripped))
+      {
+        rc_->clampNonNegative();
+      }
       mavros_msgs::msg::OverrideRCIn message;
       message.channels = rc_->output(report, thrust, dt, immediate_stop);
       rc_pub_->publish(message);

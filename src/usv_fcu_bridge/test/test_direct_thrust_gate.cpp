@@ -214,6 +214,81 @@ TEST(DirectThrustGate, RcThrustImmediateStopBypassesSlewRateFromFullThrust)
   EXPECT_EQ(rc.output(SafetyReport{}, {0.0, 0.0}, 0.05, true), release);
 }
 
+TEST(DirectThrustGate, RcThrustClampNonNegativeCutsReverseImmediatelyOnTrip)
+{
+  RcConfig cfg;
+  const auto steering_idx = static_cast<std::size_t>(cfg.steering_channel);
+  const auto throttle_idx = static_cast<std::size_t>(cfg.throttle_channel);
+  SafetyReport active;
+  active.state = SafetyState::Active;
+
+  // Ramp full reverse braking (-25, -25): throttle is well below center.
+  RcThrust rc(cfg);
+  RcThrust::Channels channels{};
+  for (int i = 0; i < 8; ++i) {
+    channels = rc.output(active, {-25.0, -25.0}, 0.05);
+  }
+  EXPECT_LT(channels[throttle_idx], 1500U);
+
+  // On trip, clampNonNegative() must cut negative last_ first so the very next
+  // output snaps to neutral instead of ramping back over ~0.31 s.
+  rc.clampNonNegative();
+  channels = rc.output(active, {0.0, 0.0}, 0.05);
+  EXPECT_EQ(channels[steering_idx], 1500U);
+  EXPECT_EQ(channels[throttle_idx], 1500U);
+
+  // Forward differential (+10, -25): reverse component is cut immediately while
+  // forward thrust on the other thruster is preserved without reverse lag.
+  RcThrust rc_mixed(cfg);
+  for (int i = 0; i < 8; ++i) {
+    channels = rc_mixed.output(active, {10.0, -25.0}, 0.05);
+  }
+  EXPECT_LT(channels[throttle_idx], 1500U);
+  rc_mixed.clampNonNegative();
+  channels = rc_mixed.output(active, {10.0, 0.0}, 0.05);
+  EXPECT_GT(channels[throttle_idx], 1500U);
+  EXPECT_GT(channels[steering_idx], 1500U);
+}
+
+TEST(DirectThrustGate, SlowdownFailSafeZeroTriggersImmediateStop)
+{
+  constexpr int64_t kMs = 1000000;
+  constexpr int64_t t = 1000 * kMs;
+
+  RcConfig cfg;
+  RcThrust rc(cfg);
+  SafetyReport active;
+  active.state = SafetyState::Active;
+  const auto steering_idx = static_cast<std::size_t>(cfg.steering_channel);
+  const auto throttle_idx = static_cast<std::size_t>(cfg.throttle_channel);
+
+  // Ramp high forward thrust so a slew-limited stop would take ~0.31 s.
+  RcThrust::Channels channels{};
+  for (int i = 0; i < 8; ++i) {
+    channels = rc.output(active, {25.0, 25.0}, 0.05);
+  }
+  EXPECT_GT(channels[throttle_idx], 1800U);
+
+  // Fresh /cmd_vel_smoothed skewed > 200 ms from /cmd_vel -> fail-safe scale 0.0.
+  VelocityGateState safe;
+  updateVelocityGate(safe, true, true, true, 0.4, 0.0, t);
+  VelocityGateState smooth_skewed;
+  updateVelocityGate(smooth_skewed, true, true, true, 0.4, 0.0, t + 250 * kMs);
+  const double scale = computeSlowdownScale(safe, smooth_skewed, 0.05, kCmdTimeout);
+  ASSERT_DOUBLE_EQ(scale, 0.0);
+
+  const bool immediate_stop = scale <= 0.0;
+  ASSERT_TRUE(immediate_stop);
+  const auto gated = gateDirectThrust(
+    {25.0, 25.0}, true, true, makeRevReport(true), 0.0, scale);
+  EXPECT_DOUBLE_EQ(gated.left, 0.0);
+  EXPECT_DOUBLE_EQ(gated.right, 0.0);
+
+  channels = rc.output(active, gated, 0.05, immediate_stop);
+  EXPECT_EQ(channels[steering_idx], 1500U);
+  EXPECT_EQ(channels[throttle_idx], 1500U);
+}
+
 TEST(DirectThrustGate, StampsAlignedChecksSkewBound)
 {
   constexpr int64_t kMs = 1000000;

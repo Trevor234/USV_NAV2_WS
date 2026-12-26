@@ -261,7 +261,7 @@ HoldReverseReport HoldReverseGuard::update(const HoldReverseInput & input)
     return report;
   }
 
-  if (!baseline_valid) {
+  if (!baseline_valid && !input.direct_reverse_thrust_active) {
     att_over_valid_ = false;
     pwm_over_valid_ = false;
     rpm_over_count_ = 0;
@@ -272,7 +272,7 @@ HoldReverseReport HoldReverseGuard::update(const HoldReverseInput & input)
     return report;
   }
 
-  if (!input.permit_fresh && !input.direct_reverse_thrust_active) {
+  if (baseline_valid && !input.permit_fresh && !input.direct_reverse_thrust_active) {
     att_over_valid_ = false;
     pwm_over_valid_ = false;
     rpm_over_count_ = 0;
@@ -284,11 +284,12 @@ HoldReverseReport HoldReverseGuard::update(const HoldReverseInput & input)
   }
 
   // Run dual-channel propulsion & two-stage attitude guards whenever reverse is
-  // permitted or physically/directly attempted (including without permit).
-  const bool att_hard_raw =
+  // permitted or physically/directly attempted (including without baseline/permit).
+  const bool rel_att_hard = baseline_valid && (
     pitch_up_deg > config_.max_pitch_nose_up_delta_deg ||
     pitch_up_pred_deg > config_.max_pitch_nose_up_pred_deg ||
-    pitch_delta_deg > config_.max_pitch_nose_down_delta_deg ||
+    pitch_delta_deg > config_.max_pitch_nose_down_delta_deg);
+  const bool att_hard_raw = rel_att_hard ||
     pitch_deg < config_.max_abs_nose_up_pitch_deg ||
     pitch_deg > config_.max_abs_nose_down_pitch_deg ||
     std::abs(roll_deg) > config_.max_abs_roll_deg;
@@ -359,6 +360,16 @@ HoldReverseReport HoldReverseGuard::update(const HoldReverseInput & input)
     }
   } else if (!input.has_esc) {
     rpm_over_count_ = 0;
+  }
+
+  if (!baseline_valid) {
+    report.permitted = false;
+    report.effective_min_u = 0.0;
+    report.blocked_reason = ReverseBlockReason::BaselineInvalid;
+    if (input.cmd_u_mps < -1e-4) {
+      report.reverse_not_permitted = true;
+    }
+    return report;
   }
 
   if (!input.permit_fresh) {

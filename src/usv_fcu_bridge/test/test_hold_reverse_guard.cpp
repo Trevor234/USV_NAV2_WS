@@ -289,5 +289,96 @@ TEST(HoldReverseGuard, DirectReverseBrakingWithoutPermitTripsAttitudeAndRpmGuard
     EXPECT_EQ(rep.trip_seq, 0U);
   }
 }
+
+TEST(HoldReverseGuard, DirectReverseBrakingWithoutBaselineTripsAbsAttitudePwmAndRpm)
+{
+  auto directBraking = [](double now_s, double pitch_deg) {
+      auto in = makeCalmWater(now_s, pitch_deg);
+      in.u_mps = 0.5;
+      in.cmd_u_mps = 0.5;
+      in.permit_fresh = false;
+      in.direct_reverse_thrust_active = true;
+      return in;
+    };
+
+  HoldReverseGuard guard(makeEnabledConfig());
+
+  // Fresh guard with no calm-water baseline: normal pitch is still denied as
+  // BaselineInvalid without false reverse or attitude warnings.
+  auto rep = guard.update(directBraking(0.0, -8.9));
+  EXPECT_FALSE(rep.permitted);
+  EXPECT_DOUBLE_EQ(rep.effective_min_u, 0.0);
+  EXPECT_EQ(rep.blocked_reason, ReverseBlockReason::BaselineInvalid);
+  EXPECT_FALSE(rep.reverse_not_permitted);
+  EXPECT_FALSE(rep.attitude_tripped);
+  EXPECT_EQ(rep.trip_seq, 0U);
+
+  // Absolute bow-up pitch below -15 deg persisting >= 0.10 s trips AttitudeLimit
+  // even without a baseline.
+  rep = guard.update(directBraking(0.05, -16.0));
+  EXPECT_FALSE(rep.attitude_tripped);
+  EXPECT_EQ(rep.blocked_reason, ReverseBlockReason::BaselineInvalid);
+  rep = guard.update(directBraking(0.15, -16.0));
+  EXPECT_FALSE(rep.permitted);
+  EXPECT_TRUE(rep.attitude_tripped);
+  EXPECT_EQ(rep.blocked_reason, ReverseBlockReason::AttitudeLimit);
+  EXPECT_EQ(rep.trip_seq, 1U);
+  EXPECT_GT(rep.cooldown_remaining_s, 4.9);
+  EXPECT_LE(rep.cooldown_remaining_s, 5.0);
+
+  // After cooldown, two consecutive NEW ESC samples above 1500 rpm trip RpmLimit.
+  auto esc = directBraking(5.20, -8.9);
+  esc.left_pwm = 1420;
+  esc.right_pwm = 1420;
+  esc.has_esc = true;
+  esc.esc_sample_seq = 1;
+  esc.left_rpm = 1620.0;
+  esc.right_rpm = 1400.0;
+  rep = guard.update(esc);
+  EXPECT_FALSE(rep.permitted);
+  EXPECT_FALSE(rep.rpm_tripped);
+  EXPECT_EQ(rep.blocked_reason, ReverseBlockReason::BaselineInvalid);
+  EXPECT_EQ(rep.trip_seq, 1U);
+
+  esc.now_s = 5.45;
+  esc.esc_sample_seq = 2;
+  rep = guard.update(esc);
+  EXPECT_FALSE(rep.permitted);
+  EXPECT_FALSE(rep.attitude_tripped);
+  EXPECT_TRUE(rep.rpm_tripped);
+  EXPECT_EQ(rep.blocked_reason, ReverseBlockReason::RpmLimit);
+  EXPECT_EQ(rep.trip_seq, 2U);
+
+  // After cooldown, RC PWM below 1360 us persisting >= 0.15 s trips PwmLimit.
+  for (int i = 0; i < 4; ++i) {
+    auto low_pwm = directBraking(10.50 + 0.05 * i, -8.9);
+    low_pwm.left_pwm = 1330;
+    low_pwm.right_pwm = 1330;
+    low_pwm.has_esc = false;
+    rep = guard.update(low_pwm);
+  }
+  EXPECT_FALSE(rep.permitted);
+  EXPECT_FALSE(rep.attitude_tripped);
+  EXPECT_TRUE(rep.rpm_tripped);
+  EXPECT_EQ(rep.blocked_reason, ReverseBlockReason::PwmLimit);
+  EXPECT_EQ(rep.trip_seq, 3U);
+
+  // Without direct_reverse_thrust_active and without baseline, extreme pitch must
+  // keep the legacy BaselineInvalid early return and never trip (guided mode).
+  HoldReverseGuard guided_guard(makeEnabledConfig());
+  for (int i = 0; i < 6; ++i) {
+    auto guided = makeCalmWater(0.05 * i, -16.0);
+    guided.u_mps = 0.5;
+    guided.cmd_u_mps = 0.5;
+    guided.permit_fresh = false;
+    guided.direct_reverse_thrust_active = false;
+    const auto guided_rep = guided_guard.update(guided);
+    EXPECT_FALSE(guided_rep.permitted);
+    EXPECT_EQ(guided_rep.blocked_reason, ReverseBlockReason::BaselineInvalid);
+    EXPECT_FALSE(guided_rep.attitude_tripped);
+    EXPECT_FALSE(guided_rep.rpm_tripped);
+    EXPECT_EQ(guided_rep.trip_seq, 0U);
+  }
+}
 }  // namespace
 }  // namespace usv_fcu_bridge

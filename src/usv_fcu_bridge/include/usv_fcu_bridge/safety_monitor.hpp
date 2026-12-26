@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -133,6 +134,11 @@ public:
   Channels output(
     const SafetyReport & safety, Thrust target, double dt, bool immediate_stop = false);
   void reset() {last_ = {};}
+  void clampNonNegative()
+  {
+    last_.left = std::max(0.0, last_.left);
+    last_.right = std::max(0.0, last_.right);
+  }
 
 private:
   RcConfig config_;
