@@ -172,6 +172,7 @@ EDGE_PACKAGE_DIRS = {
     "usv_cloud_filter": ("usv_cloud_filter", "ament_cmake"),
     "point_lio": ("point_lio_ros2", "ament_cmake"),
     "usv_mppi_cuda": ("usv_mppi_cuda", "ament_cmake"),
+    "usv_nmpc_controller": ("usv_nmpc_controller", "ament_cmake"),
     "usv_fcu_bridge": ("usv_fcu_bridge", "ament_cmake"),
     "usv_mission_adapter": ("usv_mission_adapter", "ament_cmake"),
     "usv_navigation": ("usv_navigation", "ament_python"),

@@ -105,6 +105,8 @@ def build_nav2_params(
     enable_dynamic_tracker,
     mppi_motion_model,
     mppi_backend,
+    nmpc_ppo_enabled='',
+    nmpc_gp_enabled='',
 ):
     """Compose the effective Nav2 parameter set and active node mapping."""
     share = Path(share_dir)
@@ -169,6 +171,63 @@ def build_nav2_params(
             mppi['motion_model'] = mppi_motion_model
         if mppi_backend:
             mppi['backend'] = mppi_backend
+
+    nmpc_overlay = controller_overlay.get('nmpc_controller', {}) or {}
+    nmpc = params['controller_server']['ros__parameters'].get('nmpc_controller')
+    nmpc_plugin = nmpc_overlay.get('plugin', nmpc.get('plugin') if nmpc else None)
+    if nmpc and nmpc_plugin == 'usv_nmpc_controller::NmpcController':
+        hull = vehicle['vehicle']
+        kinematics = vehicle['kinematic_limits']
+        cruise = vehicle['cruise_safe_limits']
+        safety = vehicle['safety']
+        nmpc.update({
+            'mass': hull['mass'],
+            'Iz': hull['Iz'],
+            'xg': hull['xg'],
+            'd_thruster': hull['d_thruster'],
+            'half_length': hull['length'] / 2,
+            'half_beam': hull['beam'] / 2,
+            'cruise_speed': min(kinematics['u_max'], cruise['u_max']),
+            'max_override_speed': min(kinematics['u_max'], safety['max_speed_mps']),
+            'wz_max': min(
+                kinematics['r_max'],
+                params['velocity_smoother']['ros__parameters']['max_velocity'][2],
+            ),
+            'accel_max': min(
+                kinematics['du_max'],
+                params['velocity_smoother']['ros__parameters']['max_accel'][0],
+            ),
+            'curvature_decel_mps2': cruise['decel_max'],
+        })
+        nmpc.update({
+            key: value
+            for key, value in vehicle['hydrodynamics'].items()
+            if isinstance(value, (float, int))
+        })
+        nmpc.update({
+            key: vehicle['thruster'][key]
+            for key in ('T_max_forward', 'T_max_reverse', 'dT_max')
+        })
+        # MC-1: An operational profile may override behavior toggles/limits only;
+        # hull, hydrodynamics, and thruster parameters always come from usv_vehicle_params.yaml.
+        for key in (
+            'eso_enabled', 'gp_enabled', 'ppo_enabled',
+            'approach_distance', 'min_approach_speed',
+            'approach_stop_distance', 'wz_max', 'accel_max',
+            'curvature_speed_limit_enabled', 'lat_accel_max',
+            'curvature_wz_margin', 'min_curvature_speed',
+            'curvature_decel_mps2', 'inflation_slowdown_cost',
+            'min_inflation_speed_scale',
+            'transform_tolerance', 'enable_costmap_collision_check',
+            'cruise_speed', 'max_override_speed',
+            'cruise_max_reverse_thrust',
+        ):
+            if key in nmpc_overlay:
+                nmpc[key] = nmpc_overlay[key]
+        if nmpc_ppo_enabled:
+            nmpc['ppo_enabled'] = nmpc_ppo_enabled == 'true'
+        if nmpc_gp_enabled:
+            nmpc['gp_enabled'] = nmpc_gp_enabled == 'true'
 
     for costmap in ('local_costmap', 'global_costmap'):
         node_params = params[costmap][costmap]['ros__parameters']
@@ -296,6 +355,10 @@ def build_fcu_bridge_params(
             'd_thruster': vehicle['vehicle']['d_thruster'],
             'thrust_input_mode': thrust_input_mode,
         })
+        if hold_reverse and 'max_reverse_thrust_n' in hold_reverse:
+            bridge['hold_reverse_max_thrust_n'] = hold_reverse['max_reverse_thrust_n']
+        if hold_reverse and 'spin_max_thrust_n' in hold_reverse:
+            bridge['spin_max_thrust_n'] = hold_reverse['spin_max_thrust_n']
 
     if require_battery_arg:
         bridge['require_battery'] = require_battery_arg == 'true'
@@ -315,6 +378,7 @@ def build_mission_adapter_params(
     enable_telemetry,
     telemetry_rate_hz,
     lidar_enabled,
+    controller_id='',
 ):
     """Project vehicle, Nav2, and launch options into mission_adapter_node params."""
     global_cm = merged_nav2['global_costmap']['global_costmap']['ros__parameters']
@@ -345,6 +409,8 @@ def build_mission_adapter_params(
         'battery_low_v': safety['low_battery_v'],
         'battery_critical_v': safety['critical_battery_v'],
     })
+    if controller_id:
+        mission['standard_controller_id'] = controller_id
     if hold_reverse:
         mission['enable_direct_hold_control'] = True
         mission['hold_reverse_enabled'] = bool(hold_reverse.get('enabled', False))

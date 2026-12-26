@@ -27,6 +27,8 @@ def configure(context):
     sim_time = LaunchConfiguration('use_sim_time').perform(context) == 'true'
     planner = LaunchConfiguration('planner_id').perform(context)
     controller = LaunchConfiguration('controller_id').perform(context)
+    ppo_enabled = LaunchConfiguration('ppo_enabled').perform(context)
+    gp_enabled = LaunchConfiguration('gp_enabled').perform(context)
     mppi_model = LaunchConfiguration('mppi_motion_model').perform(context)
     mppi_backend = LaunchConfiguration('mppi_backend').perform(context)
     with open(vehicle_path or share / 'config/usv_vehicle_params.yaml', encoding='utf-8') as stream:
@@ -42,6 +44,8 @@ def configure(context):
         enable_dynamic_tracker=enable_dynamic_tracker,
         mppi_motion_model=mppi_model,
         mppi_backend=mppi_backend,
+        nmpc_ppo_enabled=ppo_enabled,
+        nmpc_gp_enabled=gp_enabled,
     )
 
     working_dir = TemporaryDirectory(prefix='usv_nav2_')
@@ -137,7 +141,12 @@ def generate_launch_description():
         DeclareLaunchArgument('planner_id', default_value='HybridAStar',
                               choices=['HybridAStar', 'GridAStar2D']),
         DeclareLaunchArgument('controller_id', default_value='FollowPath',
-                              choices=['FollowPath', 'FollowPathSafe', 'FollowPathCPU']),
+                              choices=['FollowPath', 'FollowPathSafe', 'FollowPathCPU',
+                                       'nmpc_controller']),
+        DeclareLaunchArgument('ppo_enabled', default_value='',
+                              choices=['', 'true', 'false']),
+        DeclareLaunchArgument('gp_enabled', default_value='',
+                              choices=['', 'true', 'false']),
         DeclareLaunchArgument('mppi_motion_model', default_value='',
                               choices=['', 'lag_diffdrive', 'fossen_3dof']),
         DeclareLaunchArgument('mppi_backend', default_value='',

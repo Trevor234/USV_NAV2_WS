@@ -119,8 +119,20 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'controller_id',
             default_value='FollowPath',
-            choices=['FollowPath', 'FollowPathSafe', 'FollowPathCPU'],
+            choices=['FollowPath', 'FollowPathSafe', 'FollowPathCPU', 'nmpc_controller'],
             description='Nav2 controller plugin',
+        ),
+        DeclareLaunchArgument(
+            'ppo_enabled',
+            default_value='',
+            choices=['', 'true', 'false'],
+            description='Optional NMPC PPO override (empty uses base.yaml/overlay)',
+        ),
+        DeclareLaunchArgument(
+            'gp_enabled',
+            default_value='',
+            choices=['', 'true', 'false'],
+            description='Optional NMPC GP override (empty uses base.yaml/overlay)',
         ),
         DeclareLaunchArgument(
             'planner_id',
@@ -220,6 +232,8 @@ def generate_launch_description():
                 'shore_map': LaunchConfiguration('shore_map'),
                 'enable_dynamic_tracker': LaunchConfiguration('enable_dynamic_tracker'),
                 'controller_id': LaunchConfiguration('controller_id'),
+                'ppo_enabled': LaunchConfiguration('ppo_enabled'),
+                'gp_enabled': LaunchConfiguration('gp_enabled'),
                 'planner_id': LaunchConfiguration('planner_id'),
                 'mppi_backend': LaunchConfiguration('mppi_backend'),
                 'perception_backend': LaunchConfiguration('perception_backend'),

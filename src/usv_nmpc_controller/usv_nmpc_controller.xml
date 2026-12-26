@@ -1,0 +1,5 @@
+<library path="usv_nmpc_controller">
+  <class type="usv_nmpc_controller::NmpcController" base_class_type="nav2_core::Controller">
+    <description>USV NMPC controller with WF-ESO, GP/TrustGate, and PPO parameter adaptation.</description>
+  </class>
+</library>

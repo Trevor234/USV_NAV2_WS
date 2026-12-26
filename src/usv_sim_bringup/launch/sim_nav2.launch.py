@@ -30,8 +30,12 @@ def launch_sim(context):
         vehicle = yaml.safe_load(stream)
     model = LaunchConfiguration('mppi_motion_model').perform(context)
     controller = LaunchConfiguration('controller_id').perform(context)
-    if model == 'fossen_3dof' and controller != 'FollowPath':
-        raise ValueError('fossen_3dof simulation requires controller_id:=FollowPath')
+    ppo_enabled = LaunchConfiguration('ppo_enabled').perform(context)
+    gp_enabled = LaunchConfiguration('gp_enabled').perform(context)
+    if model == 'fossen_3dof' and controller not in ('FollowPath', 'nmpc_controller'):
+        raise ValueError(
+            'fossen_3dof simulation requires controller_id:=FollowPath or nmpc_controller'
+        )
     hydro = vehicle['hydrodynamics']
     thruster = vehicle['thruster']
     sim_time = {'use_sim_time': True}
@@ -66,7 +70,7 @@ def launch_sim(context):
     ]
     start_navigation = LaunchConfiguration('start_navigation').perform(context)
     if start_navigation == 'true':
-        if model == 'fossen_3dof':
+        if model == 'fossen_3dof' or controller == 'nmpc_controller':
             actions.append(Node(
                 package='usv_sim_bringup', executable='sim_mppi_thrust.py', output='screen',
                 parameters=[sim_time, {key: thruster[key]
@@ -93,6 +97,8 @@ def launch_sim(context):
             'controller_id': controller,
             'mppi_motion_model': model,
             'mppi_backend': LaunchConfiguration('mppi_backend'),
+            'ppo_enabled': ppo_enabled,
+            'gp_enabled': gp_enabled,
         }))
     if LaunchConfiguration('enable_rosbag').perform(context) == 'true':
         metadata = {
@@ -122,7 +128,12 @@ def generate_launch_description():
         DeclareLaunchArgument('planner_id', default_value='HybridAStar',
                               choices=['HybridAStar', 'GridAStar2D']),
         DeclareLaunchArgument('controller_id', default_value='FollowPath',
-                              choices=['FollowPath', 'FollowPathSafe', 'FollowPathCPU']),
+                              choices=['FollowPath', 'FollowPathSafe', 'FollowPathCPU',
+                                       'nmpc_controller']),
+        DeclareLaunchArgument('ppo_enabled', default_value='',
+                              choices=['', 'true', 'false']),
+        DeclareLaunchArgument('gp_enabled', default_value='',
+                              choices=['', 'true', 'false']),
         DeclareLaunchArgument('mppi_motion_model', default_value='lag_diffdrive',
                               choices=['lag_diffdrive', 'fossen_3dof']),
         DeclareLaunchArgument('mppi_backend', default_value='auto',
