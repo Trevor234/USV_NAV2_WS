@@ -363,6 +363,69 @@ def test_build_nav2_params_preserves_nmpc_overlay_overrides(share, vehicle, tmp_
     assert nmpc['eso_enabled'] is False
 
 
+def test_build_nav2_params_nmpc_overlay_cannot_override_vehicle_hydro_mc1(
+    share, vehicle, tmp_path,
+):
+    overlay = _write_yaml(tmp_path / 'nmpc_mc1_overlay.yaml', {
+        'controller_server': {
+            'ros__parameters': {
+                'nmpc_controller': {
+                    'mass': 99.0,
+                    'Iz': 99.0,
+                    'Xu': -99.0,
+                    'Nv_dot': -99.0,
+                    'T_max_forward': 99.0,
+                    'dT_max': 999.0,
+                    'half_beam': 0.99,
+                    'ppo_enabled': False,
+                    'cruise_speed': 0.55,
+                },
+            },
+        },
+    })
+    merged_nav2, _ = param_builder.build_nav2_params(
+        share,
+        vehicle,
+        str(overlay),
+        sim_time=False,
+        collision_monitor=True,
+        enable_shore_map=False,
+        enable_dynamic_tracker=False,
+        mppi_motion_model='lag_diffdrive',
+        mppi_backend='auto',
+    )
+    nmpc = merged_nav2['controller_server']['ros__parameters']['nmpc_controller']
+    hull = vehicle['vehicle']
+    expected_hull = {
+        'mass': hull['mass'],
+        'Iz': hull['Iz'],
+        'xg': hull['xg'],
+        'd_thruster': hull['d_thruster'],
+        'half_length': hull['length'] / 2,
+        'half_beam': hull['beam'] / 2,
+    }
+    expected_thruster = {
+        key: vehicle['thruster'][key]
+        for key in ('T_max_forward', 'T_max_reverse', 'dT_max')
+    }
+    expected_hydro = {
+        key: value
+        for key, value in vehicle['hydrodynamics'].items()
+        if isinstance(value, (float, int))
+    }
+    for key, value in {**expected_hull, **expected_hydro, **expected_thruster}.items():
+        assert nmpc[key] == value
+    assert nmpc['mass'] == hull['mass']
+    assert nmpc['Iz'] == hull['Iz']
+    assert nmpc['Xu'] == vehicle['hydrodynamics']['Xu']
+    assert nmpc['Nv_dot'] == vehicle['hydrodynamics']['Nv_dot']
+    assert nmpc['T_max_forward'] == vehicle['thruster']['T_max_forward']
+    assert nmpc['dT_max'] == vehicle['thruster']['dT_max']
+    assert nmpc['half_beam'] == hull['beam'] / 2
+    assert nmpc['ppo_enabled'] is False
+    assert nmpc['cruise_speed'] == 0.55
+
+
 def test_build_nav2_params_large_lake_inherits_lake_trials(share, vehicle):
     merged_nav2, _ = param_builder.build_nav2_params(
         share,

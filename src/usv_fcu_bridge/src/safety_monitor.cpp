@@ -173,13 +173,21 @@ RcThrust::RcThrust(RcConfig config)
   }
 }
 
-RcThrust::Channels RcThrust::output(const SafetyReport & safety, Thrust target, double dt)
+RcThrust::Channels RcThrust::output(
+  const SafetyReport & safety, Thrust target, double dt, bool immediate_stop)
 {
   Channels channels{};
   if (!safety.active() || !std::isfinite(target.left) || !std::isfinite(target.right) ||
     !positive(dt))
   {
     last_ = {};
+    return channels;
+  }
+  if (immediate_stop) {
+    last_ = {};
+    channels.fill(std::numeric_limits<uint16_t>::max());
+    channels[config_.steering_channel] = static_cast<uint16_t>(config_.center_pwm);
+    channels[config_.throttle_channel] = static_cast<uint16_t>(config_.center_pwm);
     return channels;
   }
   const auto & c = config_;

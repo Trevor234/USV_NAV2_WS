@@ -199,7 +199,16 @@ def build_nav2_params(
             key: vehicle['thruster'][key]
             for key in ('T_max_forward', 'T_max_reverse', 'dT_max')
         })
-        nmpc.update(nmpc_overlay)
+        # MC-1: An operational profile may override behavior toggles/limits only;
+        # hull, hydrodynamics, and thruster parameters always come from usv_vehicle_params.yaml.
+        for key in (
+            'eso_enabled', 'gp_enabled', 'ppo_enabled',
+            'approach_distance', 'min_approach_speed',
+            'transform_tolerance', 'enable_costmap_collision_check',
+            'cruise_speed', 'max_override_speed',
+        ):
+            if key in nmpc_overlay:
+                nmpc[key] = nmpc_overlay[key]
         if nmpc_ppo_enabled:
             nmpc['ppo_enabled'] = nmpc_ppo_enabled == 'true'
         if nmpc_gp_enabled:

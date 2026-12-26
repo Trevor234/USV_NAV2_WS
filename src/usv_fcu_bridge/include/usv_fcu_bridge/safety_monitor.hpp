@@ -130,7 +130,9 @@ class RcThrust
 public:
   using Channels = std::array<uint16_t, 18>;
   explicit RcThrust(RcConfig config);
-  Channels output(const SafetyReport & safety, Thrust target, double dt);
+  Channels output(
+    const SafetyReport & safety, Thrust target, double dt, bool immediate_stop = false);
+  void reset() {last_ = {};}
 
 private:
   RcConfig config_;

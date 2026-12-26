@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cmath>
 #include <csignal>
+#include <cstdint>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
@@ -320,6 +321,15 @@ public:
             finite(msg.vector);
           thrust_demand_ = {msg.vector.x, msg.vector.y};
         });
+      smooth_cmd_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
+        "/cmd_vel_smoothed", 1, [this](const geometry_msgs::msg::TwistStamped & msg) {
+          smooth_vel_gate_time_ = {stampNs(msg.header.stamp), Steady::now()};
+          updateVelocityGate(
+            smooth_vel_gate_, msg.header.frame_id == "base_link",
+            smooth_vel_gate_time_.source_ns > 0,
+            finite(msg.twist.linear) && finite(msg.twist.angular),
+            msg.twist.linear.x, msg.twist.angular.z, smooth_vel_gate_time_.source_ns);
+        });
     }
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
       "/odom", rclcpp::SensorDataQoS().keep_last(1),
@@ -450,7 +460,7 @@ private:
       updateVelocityGate(
         vel_gate_, msg.header.frame_id == "base_link", vel_gate_time_.source_ns > 0,
         finite(msg.twist.linear) && finite(msg.twist.angular),
-        msg.twist.linear.x, msg.twist.angular.z);
+        msg.twist.linear.x, msg.twist.angular.z, vel_gate_time_.source_ns);
       return;
     }
     cmd_time_ = {stampNs(msg.header.stamp), Steady::now()};
@@ -614,8 +624,20 @@ private:
       h_in.roll_rad = latest_roll_rad_;
       h_in.pitch_rad = latest_pitch_rad_;
       h_in.pitch_rate_radps = latest_pitch_rate_radps_;
-      h_in.cmd_u_mps = (std::isfinite(inputs_.cmd_age_s) && inputs_.cmd_age_s >= 0.0 &&
-        inputs_.cmd_age_s < 0.5) ? velocity_demand_.u : 0.0;
+      if (direct_thrust_) {
+        const double vel_gate_age = sampleAge(vel_gate_time_, time, steady, use_sim_time_);
+        const bool vel_gate_valid_fresh = vel_gate_.valid && std::isfinite(vel_gate_age) &&
+          vel_gate_age >= 0.0 && vel_gate_age < cmd_timeout_s_;
+        h_in.cmd_u_mps = vel_gate_valid_fresh ? vel_gate_.linear_x : 0.0;
+        h_in.direct_reverse_thrust_active = inputs_.command_valid &&
+          std::isfinite(inputs_.cmd_age_s) && inputs_.cmd_age_s >= 0.0 &&
+          inputs_.cmd_age_s < cmd_timeout_s_ &&
+          (thrust_demand_.left < -1e-3 || thrust_demand_.right < -1e-3);
+      } else {
+        h_in.cmd_u_mps = (std::isfinite(inputs_.cmd_age_s) && inputs_.cmd_age_s >= 0.0 &&
+          inputs_.cmd_age_s < 0.5) ? velocity_demand_.u : 0.0;
+        h_in.direct_reverse_thrust_active = false;
+      }
       h_in.permit_fresh = permit_fresh;
       h_in.has_rc_out = rc_fresh;
       h_in.left_pwm = latest_rc_left_pwm_;
@@ -699,17 +721,26 @@ private:
     } else {
       thrust = thrust_demand_;
     }
+    bool immediate_stop = false;
     if (direct_thrust_) {
-      const double vel_gate_age = sampleAge(
-        vel_gate_time_, now().nanoseconds(), Steady::now(), use_sim_time_);
+      const auto now_ns = now().nanoseconds();
+      const auto now_steady = Steady::now();
+      const double vel_gate_age = sampleAge(vel_gate_time_, now_ns, now_steady, use_sim_time_);
       const bool vel_gate_fresh = velocityGateFresh(vel_gate_, vel_gate_age, cmd_timeout_s_);
+      const bool stamps_ok = stampsAligned(cmd_time_.source_ns, vel_gate_time_.source_ns, 0.20);
+      const bool direct_gate_ok = vel_gate_fresh && stamps_ok;
+      const double smooth_age = sampleAge(
+        smooth_vel_gate_time_, now_ns, now_steady, use_sim_time_);
+      const double slowdown_scale = computeSlowdownScale(
+        vel_gate_, smooth_vel_gate_, smooth_age, cmd_timeout_s_);
       thrust = gateDirectThrust(
-        thrust, report.active(), vel_gate_fresh, hold_reverse_report_, inputs_.u);
+        thrust, report.active(), direct_gate_ok, hold_reverse_report_, inputs_.u, slowdown_scale);
+      immediate_stop = !direct_gate_ok;
     }
 
     if (rc_pub_) {
       mavros_msgs::msg::OverrideRCIn message;
-      message.channels = rc_->output(report, thrust, dt);
+      message.channels = rc_->output(report, thrust, dt, immediate_stop);
       rc_pub_->publish(message);
     } else {
       std_msgs::msg::Float64 message;
@@ -778,6 +809,7 @@ private:
   tf2_ros::TransformListener tf_listener_;
   bool vrx_{}, direct_thrust_{}, use_sim_time_{};
   VelocityGateState vel_gate_;
+  VelocityGateState smooth_vel_gate_;
   double cmd_timeout_s_{0.5};
   double cycle_seconds_{};
   double default_vx_min_{0.0}, default_vx_max_{0.8}, max_override_vx_{0.8};
@@ -803,6 +835,7 @@ private:
   double latest_yaw_rate_{0.0};
   SampleTime state_time_, odom_time_, cmd_time_, battery_time_, hold_time_, reverse_permit_time_;
   SampleTime vel_gate_time_;
+  SampleTime smooth_vel_gate_time_;
   std::string fcu_mode_, odom_frame_, fence_frame_;
   Thrust thrust_demand_;
   Velocity velocity_demand_;
@@ -817,6 +850,7 @@ private:
   rclcpp::Publisher<mavros_msgs::msg::OverrideRCIn>::SharedPtr rc_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
   rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_sub_;
+  rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr smooth_cmd_sub_;
   rclcpp::Subscription<geometry_msgs::msg::Vector3Stamped>::SharedPtr thrust_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<mavros_msgs::msg::State>::SharedPtr state_sub_;

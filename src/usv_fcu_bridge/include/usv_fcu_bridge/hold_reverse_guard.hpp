@@ -64,6 +64,7 @@ struct HoldReverseInput
   double pitch_rate_radps{0.0};  // FLU angular.y: < 0 means pitching bow up
   double cmd_u_mps{0.0};
   bool permit_fresh{false};
+  bool direct_reverse_thrust_active{false};
   bool has_rc_out{false};
   int left_pwm{1500};
   int right_pwm{1500};

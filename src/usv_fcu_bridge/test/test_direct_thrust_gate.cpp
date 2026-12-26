@@ -178,5 +178,98 @@ TEST(DirectThrustGate, GatedZeroThrustMapsToNeutralPwmWhenReportActive)
   EXPECT_EQ(channels[static_cast<std::size_t>(cfg.steering_channel)], 1500U);
   EXPECT_EQ(channels[static_cast<std::size_t>(cfg.throttle_channel)], 1500U);
 }
+
+TEST(DirectThrustGate, RcThrustImmediateStopBypassesSlewRateFromFullThrust)
+{
+  RcConfig cfg;
+  RcThrust rc(cfg);
+  SafetyReport active;
+  active.state = SafetyState::Active;
+
+  const auto steering_idx = static_cast<std::size_t>(cfg.steering_channel);
+  const auto throttle_idx = static_cast<std::size_t>(cfg.throttle_channel);
+  const RcThrust::Channels release{};
+
+  // Ramp high forward thrust (25 N left, 9 N right) over several ticks so both
+  // throttle and steering move well away from the 1500 us center.
+  RcThrust::Channels channels{};
+  for (int i = 0; i < 7; ++i) {
+    channels = rc.output(active, {25.0, 9.0}, 0.05);
+  }
+  EXPECT_GT(channels[throttle_idx], 1700U);
+  EXPECT_GT(channels[steering_idx], 1500U);
+
+  // Immediate stop must snap to neutral on that single tick (no 0.31 s ramp-down).
+  channels = rc.output(active, {0.0, 0.0}, 0.05, true);
+  EXPECT_EQ(channels[throttle_idx], 1500U);
+  EXPECT_EQ(channels[steering_idx], 1500U);
+
+  // Following zero command stays neutral, confirming last_ was zeroed.
+  channels = rc.output(active, {0.0, 0.0}, 0.05);
+  EXPECT_EQ(channels[throttle_idx], 1500U);
+  EXPECT_EQ(channels[steering_idx], 1500U);
+
+  // Inactive safety state still releases all channels to zero.
+  EXPECT_EQ(rc.output(SafetyReport{}, {25.0, 9.0}, 0.05), release);
+  EXPECT_EQ(rc.output(SafetyReport{}, {0.0, 0.0}, 0.05, true), release);
+}
+
+TEST(DirectThrustGate, StampsAlignedChecksSkewBound)
+{
+  constexpr int64_t kMs = 1000000;
+  constexpr int64_t t = 1000 * kMs;
+
+  EXPECT_TRUE(stampsAligned(t, t + 100 * kMs, 0.20));
+  EXPECT_TRUE(stampsAligned(t, t + 200 * kMs, 0.20));
+  EXPECT_FALSE(stampsAligned(t, t + 250 * kMs, 0.20));
+  EXPECT_FALSE(stampsAligned(0, t, 0.20));
+  EXPECT_FALSE(stampsAligned(t, 0, 0.20));
+  EXPECT_FALSE(stampsAligned(-kMs, t, 0.20));
+  EXPECT_FALSE(stampsAligned(t, -kMs, 0.20));
+}
+
+TEST(DirectThrustGate, SlowdownScaleMatchesCollisionMonitorRatioAndFailSafe)
+{
+  constexpr int64_t kMs = 1000000;
+  constexpr int64_t t = 1000 * kMs;
+
+  VelocityGateState safe;
+  updateVelocityGate(safe, true, true, true, 0.4, 0.0, t);
+
+  // Absent or stale /cmd_vel_smoothed -> pass through at 1.0.
+  VelocityGateState smooth_absent;
+  VelocityGateState smooth_stale;
+  updateVelocityGate(smooth_stale, true, true, true, 0.8, 0.0, t);
+  EXPECT_DOUBLE_EQ(computeSlowdownScale(safe, smooth_absent, 0.0, kCmdTimeout), 1.0);
+  EXPECT_DOUBLE_EQ(computeSlowdownScale(safe, smooth_stale, kCmdTimeout, kCmdTimeout), 1.0);
+
+  // Aligned timestamps -> scale matches collision_monitor output speed ratio.
+  VelocityGateState smooth_aligned;
+  updateVelocityGate(smooth_aligned, true, true, true, 0.8, 0.0, t);
+  const double scale = computeSlowdownScale(safe, smooth_aligned, 0.05, kCmdTimeout);
+  EXPECT_DOUBLE_EQ(scale, 0.5);
+  const auto scaled = gateDirectThrust(
+    {12.0, 8.0}, true, true, makeRevReport(true), 0.0, scale);
+  EXPECT_DOUBLE_EQ(scaled.left, 6.0);
+  EXPECT_DOUBLE_EQ(scaled.right, 4.0);
+
+  // Equal speeds -> scale 1.0.
+  VelocityGateState safe_same;
+  updateVelocityGate(safe_same, true, true, true, 0.8, 0.0, t);
+  EXPECT_DOUBLE_EQ(
+    computeSlowdownScale(safe_same, smooth_aligned, 0.05, kCmdTimeout), 1.0);
+
+  // 150 ms skew is within the 0.20 s default bound -> ratio still applied.
+  VelocityGateState safe_skew_150;
+  updateVelocityGate(safe_skew_150, true, true, true, 0.4, 0.0, t + 150 * kMs);
+  EXPECT_DOUBLE_EQ(
+    computeSlowdownScale(safe_skew_150, smooth_aligned, 0.05, kCmdTimeout), 0.5);
+
+  // Fresh but skewed beyond 200 ms -> fail-safe 0.0, never un-scale past collision_monitor.
+  VelocityGateState safe_skew_250;
+  updateVelocityGate(safe_skew_250, true, true, true, 0.4, 0.0, t + 250 * kMs);
+  EXPECT_DOUBLE_EQ(
+    computeSlowdownScale(safe_skew_250, smooth_aligned, 0.05, kCmdTimeout), 0.0);
+}
 }  // namespace
 }  // namespace usv_fcu_bridge

@@ -180,7 +180,8 @@ HoldReverseReport HoldReverseGuard::update(const HoldReverseInput & input)
   const bool rc_reversing = input.has_rc_out &&
     (input.left_pwm < config_.reverse_pwm_threshold ||
     input.right_pwm < config_.reverse_pwm_threshold);
-  const bool active_reverse_attempt = input.permit_fresh || input.cmd_u_mps < -1e-4;
+  const bool active_reverse_attempt = input.permit_fresh || input.cmd_u_mps < -1e-4 ||
+    input.direct_reverse_thrust_active;
 
   // Update calm on-water pitch baseline only when armed, calm, and not reversing/cooling down.
   const bool calm_water = input.connected && input.armed && !active_reverse_attempt &&
@@ -271,7 +272,7 @@ HoldReverseReport HoldReverseGuard::update(const HoldReverseInput & input)
     return report;
   }
 
-  if (!input.permit_fresh) {
+  if (!input.permit_fresh && !input.direct_reverse_thrust_active) {
     att_over_valid_ = false;
     pwm_over_valid_ = false;
     rpm_over_count_ = 0;
@@ -282,7 +283,8 @@ HoldReverseReport HoldReverseGuard::update(const HoldReverseInput & input)
     return report;
   }
 
-  // Permit is fresh and baseline is valid: run dual-channel propulsion & two-stage attitude guards.
+  // Run dual-channel propulsion & two-stage attitude guards whenever reverse is
+  // permitted or physically/directly attempted (including without permit).
   const bool att_hard_raw =
     pitch_up_deg > config_.max_pitch_nose_up_delta_deg ||
     pitch_up_pred_deg > config_.max_pitch_nose_up_pred_deg ||
@@ -357,6 +359,16 @@ HoldReverseReport HoldReverseGuard::update(const HoldReverseInput & input)
     }
   } else if (!input.has_esc) {
     rpm_over_count_ = 0;
+  }
+
+  if (!input.permit_fresh) {
+    report.permitted = false;
+    report.effective_min_u = 0.0;
+    report.blocked_reason = ReverseBlockReason::NoPermit;
+    if (input.cmd_u_mps < -1e-4) {
+      report.reverse_not_permitted = true;
+    }
+    return report;
   }
 
   // Reverse is permitted: apply Stage-1 soft derate if bow-up begins developing.
