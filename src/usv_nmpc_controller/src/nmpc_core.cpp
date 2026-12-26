@@ -322,13 +322,24 @@ NmpcStepOutput NmpcCore::step(
     return out;
   }
 
-  const double t_left = solve_res.u(0, 0);
-  const double t_right = solve_res.u(1, 0);
+  double t_left = solve_res.u(0, 0);
+  double t_right = solve_res.u(1, 0);
   if (!std::isfinite(t_left) || !std::isfinite(t_right)) {
     restore_backend_weights();
     out.error = "non-finite control output";
     return out;
   }
+  const auto clamp_thrust = [this](double value) {
+      double clamped = std::clamp(value, cfg_.T_min, cfg_.T_max);
+      if ((std::abs(clamped) < 1e-12 && cfg_.T_min == 0.0) ||
+        clamped == 0.0)
+      {
+        clamped = 0.0;
+      }
+      return clamped;
+    };
+  t_left = clamp_thrust(t_left);
+  t_right = clamp_thrust(t_right);
 
   backend_.accept_candidate(solve_res, dt_step);
   if (policy_cand.valid) {

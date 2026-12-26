@@ -120,8 +120,12 @@ public:
       half_beam_ = param("half_beam", 0.31);
       const double t_max_forward = param("T_max_forward", 25.0);
       const double t_max_reverse = param("T_max_reverse", 25.0);
+      const double cruise_max_reverse_thrust =
+        param("cruise_max_reverse_thrust", 0.0);
       c.T_max = t_max_forward;
-      c.T_min = -std::abs(t_max_reverse);
+      const double bounded_rev = std::clamp(
+        cruise_max_reverse_thrust, 0.0, std::abs(t_max_reverse));
+      c.T_min = (bounded_rev > 0.0) ? -bounded_rev : 0.0;
       c.dT_max = param("dT_max", 80.0);
       c.cruise_speed = param("cruise_speed", 0.8);
       max_override_speed_ = param("max_override_speed", 1.2);
@@ -138,8 +142,9 @@ public:
         h.Xu_dot, h.Yv_dot, h.Yr_dot, h.Nv_dot, h.Nr_dot,
         h.Xu, h.Yv, h.Yr, h.Nv, h.Nr,
         h.Xuu, h.Yvv, h.Yrr, h.Nvv, h.Nrr,
-        half_length_, half_beam_, c.T_max, c.T_min, c.dT_max, c.cruise_speed,
-        max_override_speed_, approach_distance_, min_approach_speed_, transform_tolerance
+        half_length_, half_beam_, c.T_max, t_max_reverse, c.T_min, c.dT_max,
+        c.cruise_speed, cruise_max_reverse_thrust, max_override_speed_,
+        approach_distance_, min_approach_speed_, transform_tolerance
       };
       for (double value : numeric_values) {
         if (!std::isfinite(value)) {
@@ -148,7 +153,8 @@ public:
       }
       if (transform_tolerance < 0.0 || approach_distance_ < 0.0 ||
         min_approach_speed_ < 0.0 || c.cruise_speed < 0.0 ||
-        max_override_speed_ <= 0.0 || half_length_ < 0.0 || half_beam_ < 0.0)
+        max_override_speed_ <= 0.0 || half_length_ < 0.0 || half_beam_ < 0.0 ||
+        cruise_max_reverse_thrust < 0.0 || t_max_reverse < 0.0)
       {
         throw std::invalid_argument("Invalid USV NMPC configuration bounds");
       }

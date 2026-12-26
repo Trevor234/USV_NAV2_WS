@@ -261,6 +261,7 @@ def test_build_nav2_params_projects_nmpc_controller_from_vehicle(share, vehicle)
     assert set(base_params['nmpc_controller']) == {
         'plugin', 'eso_enabled', 'gp_enabled', 'ppo_enabled', 'approach_distance',
         'min_approach_speed', 'transform_tolerance', 'enable_costmap_collision_check',
+        'cruise_max_reverse_thrust',
     }
 
     merged_nav2, _ = param_builder.build_nav2_params(
@@ -310,6 +311,7 @@ def test_build_nav2_params_projects_nmpc_controller_from_vehicle(share, vehicle)
     assert nmpc['min_approach_speed'] == 0.25
     assert nmpc['transform_tolerance'] == 0.25
     assert nmpc['enable_costmap_collision_check'] is True
+    assert nmpc['cruise_max_reverse_thrust'] == 0.0
 
 
 def test_build_nav2_params_preserves_nmpc_overlay_overrides(share, vehicle, tmp_path):
@@ -321,6 +323,7 @@ def test_build_nav2_params_preserves_nmpc_overlay_overrides(share, vehicle, tmp_
                     'gp_enabled': False,
                     'eso_enabled': False,
                     'cruise_speed': 0.55,
+                    'cruise_max_reverse_thrust': 3.0,
                 },
             },
         },
@@ -341,8 +344,10 @@ def test_build_nav2_params_preserves_nmpc_overlay_overrides(share, vehicle, tmp_
     assert nmpc['gp_enabled'] is False
     assert nmpc['eso_enabled'] is False
     assert nmpc['cruise_speed'] == 0.55
+    assert nmpc['cruise_max_reverse_thrust'] == 3.0
     assert nmpc['Nv_dot'] == -0.363545
     assert nmpc['T_max_forward'] == vehicle['thruster']['T_max_forward']
+    assert nmpc['T_max_reverse'] == vehicle['thruster']['T_max_reverse']
 
     merged_nav2, _ = param_builder.build_nav2_params(
         share,

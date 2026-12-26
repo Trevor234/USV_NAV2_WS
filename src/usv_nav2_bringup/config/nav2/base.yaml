@@ -207,6 +207,7 @@ controller_server:
       min_approach_speed: 0.25
       transform_tolerance: 0.25
       enable_costmap_collision_check: true
+      cruise_max_reverse_thrust: 0.0
 
 local_costmap:
   local_costmap:

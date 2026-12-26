@@ -83,9 +83,9 @@ struct AcadosDynamicBackend::Impl
   : hydro_params(hydro), t_min(t_min_in), t_max(t_max_in), dt_max(dt_max_in)
   {
     if (!std::isfinite(t_min) || !std::isfinite(t_max) || !std::isfinite(dt_max) ||
-      !(t_min < 0.0) || !(t_max > 0.0) || !(dt_max > 0.0))
+      !(t_min <= 0.0) || !(t_max > 0.0) || !(dt_max > 0.0))
     {
-      throw std::invalid_argument("dynamic backend requires T_min < 0 < T_max and dT_max > 0");
+      throw std::invalid_argument("dynamic backend requires T_min <= 0 < T_max and dT_max > 0");
     }
     validate_hydro(hydro_params);
     p_global = make_nominal_p_global(hydro_params);
@@ -425,6 +425,14 @@ void AcadosDynamicBackend::accept_candidate(
   }
   d.warm_u.col(kNmpcN - 1) = candidate.u.col(kNmpcN - 1);
   d.anchor = candidate.u.col(0);
+  for (int i = 0; i < 2; ++i) {
+    d.anchor(i) = std::clamp(d.anchor(i), d.t_min, d.t_max);
+    if ((std::abs(d.anchor(i)) < 1e-12 && d.t_min == 0.0) ||
+      d.anchor(i) == 0.0)
+    {
+      d.anchor(i) = 0.0;
+    }
+  }
   d.has_warm = true;
 }
 

@@ -206,6 +206,7 @@ def build_nav2_params(
             'approach_distance', 'min_approach_speed',
             'transform_tolerance', 'enable_costmap_collision_check',
             'cruise_speed', 'max_override_speed',
+            'cruise_max_reverse_thrust',
         ):
             if key in nmpc_overlay:
                 nmpc[key] = nmpc_overlay[key]

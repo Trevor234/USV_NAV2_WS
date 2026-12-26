@@ -7,9 +7,11 @@
 #include <cmath>
 #include <cstddef>
 #include <deque>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "usv_nmpc_controller/acados_dynamic_backend.hpp"
 #include "usv_nmpc_controller/gp_mean_predictor.hpp"
 #include "usv_nmpc_controller/nmpc_core.hpp"
 #include "usv_nmpc_controller/nmpc_constants.hpp"
@@ -1218,6 +1220,68 @@ TEST(NmpcCoreTest, ClosedLoop20HzSmokePAndL)
     const double final_cte = std::abs(
       std::hypot(state(0), state(1) - 15.0) - 15.0);
     EXPECT_LT(final_cte, 0.5);
+  }
+}
+
+TEST(NmpcCoreTest, NoReverseCruiseZeroTMinTracksCurvedPath)
+{
+  const HydroParams hydro{};
+  EXPECT_THROW(
+    (void)AcadosDynamicBackend(hydro, 1.0, 25.0, 80.0),
+    std::invalid_argument);
+  EXPECT_NO_THROW(
+    (void)AcadosDynamicBackend(hydro, 0.0, 25.0, 80.0));
+
+  constexpr double kRadius = 8.0;
+  constexpr double kSpeed = 0.8;
+  const auto ref = make_curved_reference(kSpeed, 200, 0.25, kRadius);
+  const auto cache = ReferenceCache::build(ref, kSpeed, 0.6);
+
+  for (const bool ppo_enabled : {false, true}) {
+    SCOPED_TRACE(ppo_enabled ? "ppo_enabled=true (L)" : "ppo_enabled=false (P)");
+    NmpcConfig cfg;
+    cfg.T_min = 0.0;
+    cfg.T_max = 25.0;
+    cfg.dT_max = 80.0;
+    cfg.cruise_speed = kSpeed;
+    cfg.ppo_enabled = ppo_enabled;
+    NmpcCore core(cfg);
+    USVDynamicModel model(kNmpcCtrlDt, 4, cfg.hydro);
+
+    Vector6d state;
+    state << 0.0, 0.0, 0.0, kSpeed, 0.0, 0.0;
+    double prev_t_left = 0.0;
+    double prev_t_right = 0.0;
+    double prev_arc = 0.0;
+
+    for (int step = 0; step < 100; ++step) {
+      const auto out = core.step(state, cache, cfg.cruise_speed, kNmpcCtrlDt);
+      ASSERT_TRUE(out.valid) << "step " << step << ": " << out.error;
+      ASSERT_TRUE(std::isfinite(out.T_left)) << "step " << step;
+      ASSERT_TRUE(std::isfinite(out.T_right)) << "step " << step;
+      EXPECT_GE(out.T_left, 0.0) << "step " << step;
+      EXPECT_GE(out.T_right, 0.0) << "step " << step;
+      EXPECT_LE(out.T_left, cfg.T_max) << "step " << step;
+      EXPECT_LE(out.T_right, cfg.T_max) << "step " << step;
+      EXPECT_LE(
+        std::abs(out.T_left - prev_t_left), cfg.dT_max * kNmpcCtrlDt + 1e-2)
+        << "step " << step << " left slew";
+      EXPECT_LE(
+        std::abs(out.T_right - prev_t_right), cfg.dT_max * kNmpcCtrlDt + 1e-2)
+        << "step " << step << " right slew";
+
+      state = model.forward(state, Eigen::Vector2d(out.T_left, out.T_right));
+      ASSERT_TRUE(state.allFinite()) << "step " << step;
+      const double arc = kRadius * std::atan2(state(0), kRadius - state(1));
+      EXPECT_GT(arc, prev_arc) << "step " << step << " arc progress";
+      prev_arc = arc;
+      prev_t_left = out.T_left;
+      prev_t_right = out.T_right;
+    }
+
+    const double final_cte =
+      std::abs(std::hypot(state(0), state(1) - kRadius) - kRadius);
+    EXPECT_LT(final_cte, 0.6);
   }
 }
 
